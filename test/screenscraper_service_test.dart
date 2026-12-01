@@ -15,9 +15,9 @@ void main() {
   });
 
   test('源码不内置开发者凭据', () {
-    // 未通过 --dart-define 或构造参数提供凭据时，应直接报错而不是使用硬编码值。
+    // 没有用户填写的凭据时应直接报错，而不是回落到任何内置值。
     expect(
-      () => ScreenscraperService(),
+      () => ScreenscraperService(devId: '', devPassword: ''),
       throwsA(isA<SsException>()),
     );
   });
@@ -27,8 +27,8 @@ void main() {
       devId: 'test-dev-id',
       devPassword: 'test-dev-pass',
     );
-    expect(service.devIdOverride, 'test-dev-id');
-    expect(service.devPasswordOverride, 'test-dev-pass');
+    expect(service.devId, 'test-dev-id');
+    expect(service.devPassword, 'test-dev-pass');
     expect(service.preferredLanguage, 'en');
   });
 

@@ -315,6 +315,21 @@ class EmulatorSaveService {
     return size;
   }
 
+  static Future<DateTime?> latestModified(CloudSaveFolder folder) async {
+    final dir = Directory(folder.localPath);
+    if (!await dir.exists()) return null;
+    DateTime? latest;
+    try {
+      await for (final entity in dir.list(recursive: true, followLinks: false)) {
+        if (entity is! File) continue;
+        if (!matchFile(folder, p.basename(entity.path))) continue;
+        final modified = await entity.lastModified();
+        if (latest == null || modified.isAfter(latest)) latest = modified;
+      }
+    } catch (_) {}
+    return latest;
+  }
+
   static bool _isReadableDirectory(String path) {
     try {
       final dir = Directory(path);

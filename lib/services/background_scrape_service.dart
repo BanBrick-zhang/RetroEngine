@@ -1,10 +1,11 @@
+import 'dart:async';
 import 'dart:collection';
 
 import 'package:flutter/foundation.dart';
 
 import '../models/library.dart';
 import '../models/scrape_options.dart';
-import 'preferences_service.dart';
+import 'app_log.dart';
 import 'screenscraper_service.dart';
 
 /// 后台搜刮队列中的一个游戏条目。
@@ -37,12 +38,65 @@ class ScrapeJob {
   String get key => '${platform.directory}/${game.file}';
 }
 
-/// 后台队列的当前状态快照。
+/// 单个任务的状态。
+enum ScrapeTaskState {
+  /// 排队等待执行。
+  queued,
+
+  /// 正在执行。
+  running,
+
+  /// 成功完成。
+  success,
+
+  /// 失败（可重试）。
+  failed,
+
+  /// 用户取消（不再执行）。
+  canceled,
+}
+
+/// 任务中心里展示的一条任务记录。
+class ScrapeTask {
+  ScrapeTask(this.job);
+
+  final ScrapeJob job;
+
+  ScrapeTaskState state = ScrapeTaskState.queued;
+
+  /// 阶段文案，例如「下载封面 40%」。
+  String message = '排队中…';
+
+  /// 当前子步骤进度（0~1）。
+  double progress = 0;
+
+  /// 失败原因（[state] 为 failed 时有值）。
+  String? error;
+
+  /// 结束时间，用于任务中心按时间排序与展示。
+  DateTime? finishedAt;
+
+  String get key => job.key;
+
+  String get name => job.game.name.isEmpty ? job.game.file : job.game.name;
+
+  bool get isRunning => state == ScrapeTaskState.running;
+
+  bool get isFailed => state == ScrapeTaskState.failed;
+
+  bool get isFinished =>
+      state == ScrapeTaskState.success ||
+      state == ScrapeTaskState.failed ||
+      state == ScrapeTaskState.canceled;
+}
+
+/// 后台队列的当前状态快照（保留给首页进度条与详情页使用）。
 class ScrapeStatus {
   final int total;
   final int completed;
   final int success;
   final int failed;
+  final int canceled;
   final String currentName;
   final String message;
   final bool running;
@@ -54,6 +108,7 @@ class ScrapeStatus {
     required this.completed,
     required this.success,
     required this.failed,
+    required this.canceled,
     required this.currentName,
     required this.message,
     required this.running,
@@ -67,38 +122,67 @@ class ScrapeStatus {
 /// 应用级后台搜刮队列。
 ///
 /// 任务提交后不依赖任何页面 State，切换 Tab 或打开其他界面时仍继续执行；
-/// 通过 ChangeNotifier 广播阶段文本与下载百分比，供全局进度条和详情页订阅。
+/// 通过 ChangeNotifier 广播阶段文本与下载百分比，供全局进度条、任务中心
+/// 和详情页订阅。任务记录会保留失败原因，便于在任务中心重试单项。
 class BackgroundScrapeService extends ChangeNotifier {
   static final BackgroundScrapeService instance =
       BackgroundScrapeService._internal();
 
   BackgroundScrapeService._internal();
 
-  final Queue<ScrapeJob> _queue = Queue<ScrapeJob>();
-  final Map<String, String> _statuses = <String, String>{};
-  final Map<String, double> _progresses = <String, double>{};
+  /// 任务记录（按提交顺序），任务中心倒序展示。
+  final List<ScrapeTask> _tasks = <ScrapeTask>[];
+
+  /// 待执行队列。
+  final Queue<ScrapeTask> _pending = Queue<ScrapeTask>();
 
   bool _running = false;
-  int _total = 0;
-  int _completed = 0;
-  int _success = 0;
-  int _failed = 0;
+  bool _cancelRequested = false;
   String _currentName = '';
   String _message = '';
 
-  ScrapeStatus get status => ScrapeStatus(
-        total: _total,
-        completed: _completed,
-        success: _success,
-        failed: _failed,
-        currentName: _currentName,
-        message: _message,
-        running: _running,
-        statuses: Map<String, String>.unmodifiable(_statuses),
-        progresses: Map<String, double>.unmodifiable(_progresses),
-      );
+  /// 任务记录上限，避免长时间使用后无限增长。
+  static const int _maxTasks = 200;
+
+  List<ScrapeTask> get tasks => List<ScrapeTask>.unmodifiable(_tasks);
 
   bool get isRunning => _running;
+
+  int get successCount =>
+      _tasks.where((t) => t.state == ScrapeTaskState.success).length;
+
+  int get failedCount =>
+      _tasks.where((t) => t.state == ScrapeTaskState.failed).length;
+
+  int get canceledCount =>
+      _tasks.where((t) => t.state == ScrapeTaskState.canceled).length;
+
+  int get finishedCount => _tasks.where((t) => t.isFinished).length;
+
+  bool get hasFinished => _tasks.any((t) => t.isFinished);
+
+  ScrapeStatus get status {
+    final statuses = <String, String>{};
+    final progresses = <String, double>{};
+    for (final task in _tasks) {
+      statuses[task.key] = task.state == ScrapeTaskState.failed
+          ? '失败：${task.error ?? '未知错误'}'
+          : task.message;
+      progresses[task.key] = task.progress;
+    }
+    return ScrapeStatus(
+      total: _tasks.length,
+      completed: finishedCount,
+      success: successCount,
+      failed: failedCount,
+      canceled: canceledCount,
+      currentName: _currentName,
+      message: _message,
+      running: _running,
+      statuses: Map<String, String>.unmodifiable(statuses),
+      progresses: Map<String, double>.unmodifiable(progresses),
+    );
+  }
 
   /// 把任务追加到队列；若当前空闲则立即开始处理。
   void enqueue(List<ScrapeJob> jobs, {ScrapeOptions? options}) {
@@ -116,14 +200,20 @@ class BackgroundScrapeService extends ChangeNotifier {
                   nameOverride: job.nameOverride,
                 ))
             .toList();
-    _queue.addAll(effective);
-    _total += effective.length;
+
     for (final job in effective) {
-      _statuses[job.key] = '排队中…';
-      _progresses[job.key] = 0;
+      final task = ScrapeTask(job);
+      _tasks.add(task);
+      _pending.add(task);
+    }
+    // 超出上限时优先丢弃最早的已结束任务。
+    while (_tasks.length > _maxTasks) {
+      final index = _tasks.indexWhere((t) => t.isFinished);
+      if (index < 0) break;
+      _tasks.removeAt(index);
     }
     _notify();
-    if (!_running) _run();
+    if (!_running) unawaited(_run());
   }
 
   /// 手动搜刮：按用户选定的候选在后台下载，提交后立即返回。
@@ -149,67 +239,123 @@ class BackgroundScrapeService extends ChangeNotifier {
     ]);
   }
 
-  /// 清除已完成的历史记录（运行中不可清除）。
+  /// 取消排队中的任务。
+  ///
+  /// 正在下载的那一项无法中断 HTTP 请求，会等它结束后停止；
+  /// 排队中的任务立即标记为已取消。
+  void cancelAll() {
+    if (!_running && _pending.isEmpty) return;
+    _cancelRequested = true;
+    final now = DateTime.now();
+    for (final task in _pending) {
+      task.state = ScrapeTaskState.canceled;
+      task.message = '已取消';
+      task.progress = 0;
+      task.finishedAt = now;
+    }
+    final canceledNow = _pending.length;
+    _pending.clear();
+    _message = _running
+        ? '正在取消，当前任务结束后停止…'
+        : '已取消 $canceledNow 个任务';
+    if (!_running) _cancelRequested = false;
+    _notify();
+  }
+
+  /// 重试全部失败任务（追加到队列尾部，保留原记录）。
+  void retryFailed() {
+    final failed = _tasks.where((t) => t.isFailed).toList();
+    if (failed.isEmpty) return;
+    _requeue(failed);
+  }
+
+  /// 重试单个失败任务。
+  void retryTask(String key) {
+    final task = _tasks.where((t) => t.key == key && t.isFailed).firstOrNull;
+    if (task == null) return;
+    _requeue(<ScrapeTask>[task]);
+  }
+
+  void _requeue(List<ScrapeTask> tasks) {
+    for (final task in tasks) {
+      task.state = ScrapeTaskState.queued;
+      task.message = '排队中…';
+      task.progress = 0;
+      task.error = null;
+      task.finishedAt = null;
+      _pending.add(task);
+    }
+    // 上一轮若处于取消状态，重试需要重新放开。
+    _cancelRequested = false;
+    _notify();
+    if (!_running) unawaited(_run());
+  }
+
+  /// 移除已结束的记录（运行中也能清理历史，不影响队列）。
+  void clearFinished() {
+    _tasks.removeWhere((t) => t.isFinished);
+    if (_tasks.isEmpty) _message = '';
+    _notify();
+  }
+
+  /// 清除全部记录（运行中不可清除）。
   void clear() {
     if (_running) return;
-    _statuses.clear();
-    _progresses.clear();
-    _total = 0;
-    _completed = 0;
-    _success = 0;
-    _failed = 0;
+    _pending.clear();
+    _tasks.clear();
     _currentName = '';
     _message = '';
+    _cancelRequested = false;
     _notify();
   }
 
   Future<void> _run() async {
     _running = true;
+    _cancelRequested = false;
     _message = '正在准备搜刮…';
     _notify();
 
-    final username = await PreferencesService.ssUsername;
-    final password = await PreferencesService.ssPassword;
-    final language = await PreferencesService.language;
-
     final ScreenscraperService service;
     try {
-      service = ScreenscraperService(
-        username: username,
-        password: password,
-        preferredLanguage: language,
-      );
+      // 开发者凭据由用户在设置页填写，缺失时这里会抛出带引导的异常。
+      service = await ScreenscraperService.fromSettings();
     } catch (e) {
       // 缺少开发者凭据等致命配置错误：一次性失败掉所有排队任务。
-      for (final job in _queue) {
-        _statuses[job.key] = '失败：$e';
+      AppLogService.instance.error('后台搜刮', e);
+      final now = DateTime.now();
+      for (final task in _pending) {
+        task.state = ScrapeTaskState.failed;
+        task.error = _friendly(e);
+        task.message = '失败：${task.error}';
+        task.finishedAt = now;
       }
-      _failed += _queue.length;
-      _completed += _queue.length;
-      _queue.clear();
+      _pending.clear();
       _running = false;
       _currentName = '';
-      _message = '后台搜刮未开始：$e';
+      _message = '后台搜刮未开始：${_friendly(e)}';
       _notify();
       return;
     }
 
-    while (_queue.isNotEmpty) {
-      final job = _queue.removeFirst();
-      _currentName = job.game.name.isEmpty ? job.game.file : job.game.name;
-      _statuses[job.key] = '处理中…';
-      _progresses[job.key] = 0;
+    while (_pending.isNotEmpty && !_cancelRequested) {
+      final task = _pending.removeFirst();
+      final job = task.job;
+      task.state = ScrapeTaskState.running;
+      task.message = '处理中…';
+      task.progress = 0;
+      task.error = null;
+      _currentName = task.name;
       _message = '正在搜刮：$_currentName';
       _notify();
 
       void onProgress(String message) {
-        _statuses[job.key] = message;
+        task.message = message;
         _message = '$_currentName：$message';
         _notify();
       }
 
       void onDownloadProgress(int received, int? total) {
-        _progresses[job.key] = (total != null && total > 0)
+        task.progress = (total != null && total > 0)
             ? (received / total).clamp(0.0, 1.0).toDouble()
             : 0.5;
         _notify();
@@ -239,29 +385,62 @@ class BackgroundScrapeService extends ChangeNotifier {
           );
         }
         if (result == null) {
-          _statuses[job.key] = '失败：未找到匹配';
-          _failed++;
+          task.state = ScrapeTaskState.failed;
+          task.error = '未找到匹配的条目';
+          task.message = '失败：未找到匹配';
         } else {
-          _statuses[job.key] = '已完成';
-          _progresses[job.key] = 1;
-          _success++;
+          task.state = ScrapeTaskState.success;
+          task.message = '已完成';
+          task.progress = 1;
         }
       } catch (e) {
-        _statuses[job.key] = '失败：$e';
-        _failed++;
+        task.state = ScrapeTaskState.failed;
+        task.error = _friendly(e);
+        task.message = '失败：${task.error}';
+        AppLogService.instance.error('后台搜刮 · ${task.name}', e);
       }
+      task.finishedAt = DateTime.now();
 
-      _completed++;
       _notify();
       // 给接口和 UI 留出喘息间隔，避免突发请求触发配额限制。
       await Future<void>.delayed(const Duration(milliseconds: 700));
     }
 
+    // 取消后仍在队列里的任务统一标记为已取消。
+    if (_cancelRequested && _pending.isNotEmpty) {
+      final now = DateTime.now();
+      for (final task in _pending) {
+        task.state = ScrapeTaskState.canceled;
+        task.message = '已取消';
+        task.finishedAt = now;
+      }
+      _pending.clear();
+    }
+
+    final canceled = _cancelRequested;
     _running = false;
+    _cancelRequested = false;
     _currentName = '';
-    _message = '后台搜刮完成：成功 $_success，失败 $_failed';
+    _message = canceled
+        ? '后台搜刮已取消'
+        : '后台搜刮完成：成功 $successCount，失败 $failedCount'
+            '${canceledCount > 0 ? '，取消 $canceledCount' : ''}';
     _notify();
   }
 
+  static String _friendly(Object error) {
+    final text = error.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
+    return text.isEmpty ? error.runtimeType.toString() : text;
+  }
+
   void _notify() => notifyListeners();
+}
+
+extension _FirstOrNull<T> on Iterable<T> {
+  T? get firstOrNull {
+    for (final value in this) {
+      return value;
+    }
+    return null;
+  }
 }

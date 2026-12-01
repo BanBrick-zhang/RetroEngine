@@ -47,6 +47,7 @@ class _EmulatorPickerDialogState extends State<_EmulatorPickerDialog> {
 
   EmulatorConfig? _selected;
   List<EmulatorCandidate> _candidates = <EmulatorCandidate>[];
+  List<EmulatorCandidate> _notInstalled = <EmulatorCandidate>[];
   List<InstalledApp> _otherApps = <InstalledApp>[];
   bool _loading = true;
   bool _passRom = true;
@@ -68,14 +69,17 @@ class _EmulatorPickerDialogState extends State<_EmulatorPickerDialog> {
   }
 
   Future<void> _load() async {
+    final allPreset = emulatorCandidates(widget.platformName);
     final candidates = await _service.installedCandidates(widget.platformName);
     final apps = await _service.installedApps(refresh: true);
     if (!mounted) return;
-    final presetPackages = emulatorCandidates(widget.platformName)
-        .map((c) => c.packageName)
-        .toSet();
+    final installedPkgs = apps.map((a) => a.packageName).toSet();
+    final presetPackages = allPreset.map((c) => c.packageName).toSet();
     setState(() {
       _candidates = candidates;
+      _notInstalled = allPreset
+          .where((c) => !installedPkgs.contains(c.packageName))
+          .toList();
       _otherApps = apps
           .where((app) => !presetPackages.contains(app.packageName))
           .toList();
@@ -121,10 +125,10 @@ class _EmulatorPickerDialogState extends State<_EmulatorPickerDialog> {
         mainAxisSize: MainAxisSize.min,
         children: [
           Text('默认模拟器 · ${widget.platformName}',
-              style: const TextStyle(
+              style: TextStyle(
                   color: AppTheme.textPrimary, fontSize: 17)),
           const SizedBox(height: 4),
-          const Text('启动该平台游戏时使用的应用',
+          Text('启动该平台游戏时使用的应用',
               style: TextStyle(color: AppTheme.textSecondary, fontSize: 11)),
         ],
       ),
@@ -148,15 +152,7 @@ class _EmulatorPickerDialogState extends State<_EmulatorPickerDialog> {
                   if (_candidates.isNotEmpty) ...[
                     _sectionTitle('已安装的推荐模拟器'),
                     for (final candidate in _candidates)
-                      _optionTile(
-                        title: candidate.label,
-                        subtitle: candidate.packageName,
-                        selected: _isSelectedPackage(candidate.packageName),
-                        trailing: candidate.mode == LaunchMode.retroArch
-                            ? 'RetroArch'
-                            : null,
-                        onTap: () => _selectCandidate(candidate),
-                      ),
+                      _candidateTile(candidate),
                   ] else if (emulatorCandidates(widget.platformName).isNotEmpty)
                     Padding(
                       padding: const EdgeInsets.fromLTRB(4, 8, 4, 4),
@@ -164,10 +160,16 @@ class _EmulatorPickerDialogState extends State<_EmulatorPickerDialog> {
                         '未检测到该平台的推荐模拟器，请先安装，'
                         '或从下方已安装应用中选择',
                         style: TextStyle(
-                            color: AppTheme.warning.withOpacity(0.9),
+                            color: AppTheme.warning.withValues(alpha: 0.9),
                             fontSize: 11),
                       ),
                     ),
+                  if (_notInstalled.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    _sectionTitle('未安装的推荐模拟器'),
+                    for (final candidate in _notInstalled)
+                      _candidateTile(candidate, installed: false),
+                  ],
                   if (_selected?.mode == LaunchMode.retroArch) ...[
                     const SizedBox(height: 8),
                     _sectionTitle('RetroArch 核心'),
@@ -180,12 +182,12 @@ class _EmulatorPickerDialogState extends State<_EmulatorPickerDialog> {
                     child: SwitchListTile(
                       contentPadding: EdgeInsets.zero,
                       dense: true,
-                      title: const Text('把游戏文件传给所选应用',
+                      title: Text('把游戏文件传给所选应用',
                           style: TextStyle(
                               color: AppTheme.textPrimary, fontSize: 12)),
-                      subtitle: const Text('关闭后仅打开应用主界面',
+                      subtitle: Text('关闭后仅打开应用主界面',
                           style: TextStyle(
-                              color: AppTheme.textSecondary, fontSize: 10)),
+                              color: AppTheme.textSecondary, fontSize: 11)),
                       value: _passRom,
                       onChanged: (value) {
                         setState(() {
@@ -201,7 +203,7 @@ class _EmulatorPickerDialogState extends State<_EmulatorPickerDialog> {
                     ),
                   ),
                   if (_otherApps.isEmpty)
-                    const Padding(
+                    Padding(
                       padding: EdgeInsets.symmetric(vertical: 12),
                       child: Text('未读取到其他应用',
                           style: TextStyle(
@@ -224,7 +226,7 @@ class _EmulatorPickerDialogState extends State<_EmulatorPickerDialog> {
           TextButton(
             onPressed: () => Navigator.pop(
                 context, const EmulatorPickResult(removed: true)),
-            child: const Text('清除设置',
+            child: Text('清除设置',
                 style: TextStyle(color: AppTheme.danger)),
           ),
         TextButton(
@@ -255,11 +257,26 @@ class _EmulatorPickerDialogState extends State<_EmulatorPickerDialog> {
   Widget _sectionTitle(String text) => Padding(
         padding: const EdgeInsets.fromLTRB(4, 8, 4, 4),
         child: Text(text,
-            style: const TextStyle(
+            style: TextStyle(
                 color: AppTheme.textSecondary,
                 fontSize: 11,
                 fontWeight: FontWeight.w600)),
       );
+
+  Widget _candidateTile(EmulatorCandidate c, {bool installed = true}) {
+    return Opacity(
+      opacity: installed ? 1 : 0.6,
+      child: _optionTile(
+        title: c.label,
+        subtitle: c.packageName,
+        selected: _isSelectedPackage(c.packageName),
+        onTap: installed ? () => _selectCandidate(c) : () {},
+        enabled: installed,
+        kind: c.kind,
+        recommended: c.recommended,
+      ),
+    );
+  }
 
   Widget _optionTile({
     required String title,
@@ -267,16 +284,19 @@ class _EmulatorPickerDialogState extends State<_EmulatorPickerDialog> {
     required bool selected,
     required VoidCallback onTap,
     String? trailing,
+    bool enabled = true,
+    EmulatorKind? kind,
+    bool recommended = false,
   }) {
     return InkWell(
       borderRadius: BorderRadius.circular(10),
-      onTap: onTap,
+      onTap: enabled ? onTap : null,
       child: Container(
         margin: const EdgeInsets.symmetric(vertical: 2),
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
         decoration: BoxDecoration(
           color: selected
-              ? AppTheme.accent.withOpacity(0.12)
+              ? AppTheme.accent.withValues(alpha: 0.12)
               : Colors.transparent,
           borderRadius: BorderRadius.circular(10),
           border: Border.all(
@@ -297,25 +317,51 @@ class _EmulatorPickerDialogState extends State<_EmulatorPickerDialog> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text(title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                          color: AppTheme.textPrimary,
-                          fontSize: 13,
-                          fontWeight: FontWeight.w500)),
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                                color: AppTheme.textPrimary,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w500)),
+                      ),
+                      if (recommended) ...[
+                        const SizedBox(width: 6),
+                        const _Tag(text: '推荐', highlight: true),
+                      ],
+                      if (kind != null) ...[
+                        const SizedBox(width: 5),
+                        _Tag(
+                          text: kind == EmulatorKind.retroArch
+                              ? 'RetroArch'
+                              : '独立',
+                        ),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 2),
                   Text(subtitle,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                          color: AppTheme.textSecondary, fontSize: 10)),
+                      style: TextStyle(
+                          color: AppTheme.textSecondary, fontSize: 11)),
                 ],
               ),
             ),
-            if (trailing != null)
+            if (!enabled)
+              Padding(
+                padding: EdgeInsets.only(left: 6),
+                child: Text('未安装',
+                    style:
+                        TextStyle(color: AppTheme.textSecondary, fontSize: 11)),
+              )
+            else if (trailing != null)
               Text(trailing,
-                  style: const TextStyle(
-                      color: AppTheme.textSecondary, fontSize: 10)),
+                  style: TextStyle(
+                      color: AppTheme.textSecondary, fontSize: 11)),
           ],
         ),
       ),
@@ -332,14 +378,27 @@ class _EmulatorPickerDialogState extends State<_EmulatorPickerDialog> {
           spacing: 6,
           runSpacing: 6,
           children: [
-            for (final core in cores)
+            for (var i = 0; i < cores.length; i++)
               ChoiceChip(
-                label: Text(core.replaceAll('_libretro_android.so', ''),
-                    style: const TextStyle(fontSize: 11)),
-                selected: current == core,
+                label: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(cores[i].replaceAll('_libretro_android.so', ''),
+                        style: const TextStyle(fontSize: 11)),
+                    if (i == 0) ...[
+                      const SizedBox(width: 5),
+                      Text('默认',
+                          style: TextStyle(
+                              fontSize: 11,
+                              color: AppTheme.accent,
+                              fontWeight: FontWeight.w700)),
+                    ],
+                  ],
+                ),
+                selected: current == cores[i],
                 onSelected: (_) {
-                  _coreController.text = core;
-                  _applyCore(core);
+                  _coreController.text = cores[i];
+                  _applyCore(cores[i]);
                 },
               ),
           ],
@@ -347,7 +406,7 @@ class _EmulatorPickerDialogState extends State<_EmulatorPickerDialog> {
         const SizedBox(height: 6),
         TextField(
           controller: _coreController,
-          style: const TextStyle(color: AppTheme.textPrimary, fontSize: 12),
+          style: TextStyle(color: AppTheme.textPrimary, fontSize: 12),
           decoration: const InputDecoration(
             isDense: true,
             labelText: '核心文件',
@@ -357,6 +416,39 @@ class _EmulatorPickerDialogState extends State<_EmulatorPickerDialog> {
           onChanged: _applyCore,
         ),
       ],
+    );
+  }
+}
+
+/// 模拟器类型 / 推荐状态的小徽标。
+class _Tag extends StatelessWidget {
+  final String text;
+  final bool highlight;
+
+  const _Tag({required this.text, this.highlight = false});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: highlight
+            ? AppTheme.accent.withValues(alpha: 0.16)
+            : AppTheme.subtleFill,
+        borderRadius: BorderRadius.circular(5),
+        border: Border.all(
+          color: highlight ? AppTheme.accent : AppTheme.border,
+          width: 0.8,
+        ),
+      ),
+      child: Text(
+        text,
+        style: TextStyle(
+          color: highlight ? AppTheme.accent : AppTheme.textSecondary,
+          fontSize: 11,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
     );
   }
 }

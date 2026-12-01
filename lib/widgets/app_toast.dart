@@ -17,14 +17,13 @@ class AppToast {
     IconData? icon,
     Color? color,
   }) {
-    OverlayState? overlay;
+    final OverlayState overlay;
     try {
       overlay = Overlay.of(context, rootOverlay: true);
     } catch (_) {
       // 上下文已失效（页面销毁）时静默忽略。
       return;
     }
-    if (overlay == null) return;
     // 同一时间只保留一条提示，新的提示替换旧的。
     dismiss();
 
@@ -150,12 +149,12 @@ class _ToastLayerState extends State<_ToastLayer>
                       padding: const EdgeInsets.symmetric(
                           horizontal: 14, vertical: 11),
                       decoration: BoxDecoration(
-                        color: Colors.white.withOpacity(0.96),
+                        color: AppTheme.surface.withValues(alpha: 0.96),
                         borderRadius: BorderRadius.circular(14),
                         border: Border.all(color: AppTheme.border),
                         boxShadow: <BoxShadow>[
                           BoxShadow(
-                            color: Colors.black.withOpacity(0.12),
+                            color: Colors.black.withValues(alpha: 0.12),
                             blurRadius: 18,
                             offset: const Offset(0, 6),
                           ),
@@ -168,7 +167,7 @@ class _ToastLayerState extends State<_ToastLayer>
                           Expanded(
                             child: Text(
                               widget.message,
-                              style: const TextStyle(
+                              style: TextStyle(
                                 color: AppTheme.textPrimary,
                                 fontSize: 13,
                                 height: 1.4,

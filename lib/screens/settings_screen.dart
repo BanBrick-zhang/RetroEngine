@@ -6,6 +6,7 @@ import '../services/preferences_service.dart';
 import '../services/screenscraper_service.dart';
 import '../services/version_service.dart';
 import '../theme.dart';
+import '../theme_controller.dart';
 import '../widgets/app_toast.dart';
 import '../widgets/permission_dialog.dart';
 import 'file_browser_screen.dart';
@@ -22,6 +23,8 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen>
     with WidgetsBindingObserver {
+  final _devIdController = TextEditingController();
+  final _devPasswordController = TextEditingController();
   final _userController = TextEditingController();
   final _passwordController = TextEditingController();
   final _translateKeyController = TextEditingController();
@@ -32,7 +35,13 @@ class _SettingsScreenState extends State<SettingsScreen>
   bool _autoId = true;
   bool _renameRom = true;
   bool _renameMedia = true;
+  bool _showRecentCategory = true;
+  bool _showFavoriteCategory = true;
+  bool _backgroundMotion = true;
+  bool _reduceMotion = false;
+  String _gamepadHint = 'auto';
   bool _obscure = true;
+  bool _obscureDev = true;
   bool _testing = false;
   int _videoDelay = 2;
   String _version = '加载中…';
@@ -50,6 +59,8 @@ class _SettingsScreenState extends State<SettingsScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _devIdController.dispose();
+    _devPasswordController.dispose();
     _userController.dispose();
     _passwordController.dispose();
     _translateKeyController.dispose();
@@ -76,6 +87,8 @@ class _SettingsScreenState extends State<SettingsScreen>
 
   Future<void> _load() async {
     final path = await PreferencesService.libraryPath;
+    final devId = await PreferencesService.ssDevId;
+    final devPassword = await PreferencesService.ssDevPassword;
     final user = await PreferencesService.ssUsername;
     final password = await PreferencesService.ssPassword;
     final language = await PreferencesService.language;
@@ -84,21 +97,36 @@ class _SettingsScreenState extends State<SettingsScreen>
     final autoId = await PreferencesService.autoId;
     final renameRom = await PreferencesService.renameRomOnSave;
     final renameMedia = await PreferencesService.renameMediaOnSave;
+    final showRecent = await PreferencesService.showRecentCategory;
+    final showFavorite = await PreferencesService.showFavoriteCategory;
+    final backgroundMotion = await PreferencesService.backgroundMotion;
+    final reduceMotion = await PreferencesService.reduceMotion;
+    final gamepadHint = await PreferencesService.gamepadHint;
     final translateKey = await PreferencesService.translateKey;
     final videoDelay = await PreferencesService.videoAutoPlayDelay;
     final version = await VersionService.load();
     if (!mounted) return;
+    // 偏好是权威值：以它为准确保全局开关与设置页展示一致。
+    AppTheme.backgroundMotion.value = backgroundMotion;
+    AppTheme.reduceMotion.value = reduceMotion;
     setState(() {
       _libraryPath = path;
+      _devIdController.text = devId;
+      _devPasswordController.text = devPassword;
       _userController.text = user ?? '';
-      _passwordController.text = password ?? '';
-      _translateKeyController.text = translateKey ?? '';
+      _passwordController.text = password;
+      _translateKeyController.text = translateKey;
       _language = language;
       _scrapeFields = scrapeFields;
       _detailFields = detailFields;
       _autoId = autoId;
       _renameRom = renameRom;
       _renameMedia = renameMedia;
+      _showRecentCategory = showRecent;
+      _showFavoriteCategory = showFavorite;
+      _backgroundMotion = backgroundMotion;
+      _reduceMotion = reduceMotion;
+      _gamepadHint = gamepadHint;
       _videoDelay = videoDelay;
       _version = version;
     });
@@ -115,6 +143,8 @@ class _SettingsScreenState extends State<SettingsScreen>
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 110),
           children: [
             _libraryCard(),
+            const SizedBox(height: 14),
+            _appearanceCard(),
             const SizedBox(height: 14),
             _accountCard(),
             const SizedBox(height: 14),
@@ -166,11 +196,16 @@ class _SettingsScreenState extends State<SettingsScreen>
             ),
             const SizedBox(width: 10),
             TextButton.icon(
-              onPressed: _libraryPath == null ? null : () => widget.onLibraryChanged(_libraryPath!),
-              icon: const Icon(Icons.link, size: 16),
-              label: const Text('应用绑定'),
+              onPressed: _libraryPath == null ? null : _rescanLibrary,
+              icon: const Icon(Icons.refresh, size: 16),
+              label: const Text('重新扫描'),
             ),
           ],
+        ),
+        const SizedBox(height: 6),
+        Text(
+          '选择目录后立即生效；「重新扫描」用于手动发现新增或删除的 ROM。',
+          style: TextStyle(color: AppTheme.textSecondary, fontSize: 11),
         ),
         const SizedBox(height: 12),
         Material(
@@ -184,7 +219,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                   const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
               child: Row(
                 children: [
-                  const Icon(Icons.tune, size: 18, color: AppTheme.accent),
+                  Icon(Icons.tune, size: 18, color: AppTheme.accent),
                   const SizedBox(width: 10),
                   Expanded(
                     child: Column(
@@ -202,7 +237,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                           ),
                         ),
                         const SizedBox(height: 2),
-                        const Text(
+                        Text(
                           '重命名、排序、添加平台、导入 ROM',
                           style: TextStyle(
                               color: AppTheme.textSecondary, fontSize: 11),
@@ -210,7 +245,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                       ],
                     ),
                   ),
-                  const Icon(Icons.chevron_right,
+                  Icon(Icons.chevron_right,
                       size: 18, color: AppTheme.textSecondary),
                 ],
               ),
@@ -223,9 +258,181 @@ class _SettingsScreenState extends State<SettingsScreen>
 
   Future<void> _openLibraryEdit() async {
     await Navigator.of(context).push<void>(
-      AppPageRoute(builder: (_) => const LibraryEditScreen()),
+      // 平台 / 模拟器变更后同样回传，让游戏库页无需重进立即刷新。
+      AppPageRoute(builder: (_) => LibraryEditScreen(
+            onChanged: widget.onLibraryChanged,
+          )),
     );
     if (mounted) await _load();
+  }
+
+  Widget _appearanceCard() {
+    final controller = ThemeController.instance;
+    final fontOptions = <double, String>{1.0: '标准', 1.15: '较大', 1.3: '特大'};
+    return GlassExpansionCard(
+      title: '外观与可读性',
+      icon: Icons.palette_outlined,
+      children: [
+        Text(
+          '明暗主题、主题色与字号。开启「跟随系统」后随设备深色模式自动切换。',
+          style: TextStyle(
+              color: AppTheme.textSecondary, fontSize: 12, height: 1.5),
+        ),
+        const SizedBox(height: 14),
+        _appearanceLabel('明暗主题'),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final mode in AppThemeMode.values)
+              GlassChip(
+                label: mode.label,
+                selected: controller.mode == mode,
+                onTap: () async {
+                  // 等调色板应用完成再重建，避免先用旧颜色画一帧。
+                  await controller.setMode(mode);
+                  if (mounted) setState(() {});
+                },
+              ),
+          ],
+        ),
+        const SizedBox(height: 16),
+        _appearanceLabel('主题色'),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final option in ThemeController.accents)
+              _accentChip(option, controller.accent.toARGB32() ==
+                  option.color.toARGB32()),
+          ],
+        ),
+        const SizedBox(height: 16),
+        _appearanceLabel('字体大小'),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final entry in fontOptions.entries)
+              GlassChip(
+                label: entry.value,
+                selected: (controller.fontScale - entry.key).abs() < 0.01,
+                onTap: () async {
+                  await controller.setFontScale(entry.key);
+                  if (mounted) setState(() {});
+                },
+              ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        Text(
+          '会与系统字号设置叠加，上限 2 倍，避免超大字号把列表挤坏。',
+          style: TextStyle(
+              color: AppTheme.textSecondary, fontSize: 12, height: 1.5),
+        ),
+        const SizedBox(height: 16),
+        _appearanceLabel('手柄按键提示'),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final option in const <String, String>{
+              'auto': '自动',
+              'always': '始终显示',
+              'off': '关闭',
+            }.entries)
+              GlassChip(
+                label: option.value,
+                selected: _gamepadHint == option.key,
+                onTap: () {
+                  setState(() => _gamepadHint = option.key);
+                  PreferencesService.setGamepadHint(option.key);
+                },
+              ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        Text(
+          '「自动」只在检测到手柄按键后显示底栏提示，手机 / 平板上不占用空间。',
+          style: TextStyle(
+              color: AppTheme.textSecondary, fontSize: 12, height: 1.5),
+        ),
+      ],
+    );
+  }
+
+  Widget _appearanceLabel(String text) {
+    return Text(
+      text,
+      style: TextStyle(
+        color: AppTheme.textPrimary,
+        fontSize: 13,
+        fontWeight: FontWeight.w600,
+      ),
+    );
+  }
+
+  /// 主题色选项：色点 + 名称，选中时附加对勾。
+  Widget _accentChip(AccentOption option, bool selected) {
+    final swatch = AppTheme.isDark
+        ? Color.lerp(option.color, Colors.white, 0.24)!
+        : option.color;
+    final foreground = selected ? AppTheme.onAccent : AppTheme.textSecondary;
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(30),
+        onTap: () async {
+          await ThemeController.instance.setAccent(option.color);
+          if (mounted) setState(() {});
+        },
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(
+            color: selected ? AppTheme.accent : AppTheme.palette.glassFill,
+            borderRadius: BorderRadius.circular(30),
+            border: Border.all(
+              color: selected ? AppTheme.accent : AppTheme.border,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 14,
+                height: 14,
+                decoration: BoxDecoration(
+                  color: swatch,
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: selected
+                        ? AppTheme.onAccent.withValues(alpha: 0.4)
+                        : AppTheme.border,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              Text(
+                option.label,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                  color: foreground,
+                ),
+              ),
+              if (selected) ...[
+                const SizedBox(width: 4),
+                Icon(Icons.check_rounded, size: 16, color: foreground),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   Widget _accountCard() {
@@ -234,21 +441,52 @@ class _SettingsScreenState extends State<SettingsScreen>
       icon: Icons.account_circle_outlined,
       children: [
         Text(
-          ScreenscraperConfig.hasBuildCredentials
-              ? '开发者凭据已随安装包内置。以下为可选的个人账号，'
-                  '填写后可提升每日请求配额；留空则以匿名访客身份调用。'
-              : '当前安装包未内置开发者凭据，搜刮将不可用。请在构建时通过环境变量 '
-                  'SS_DEV_ID / SS_DEV_PASSWORD（写入 android/local.properties 亦可）或 '
-                  '--dart-define 注入后重新打包。\n\n'
-                  '用户账号为可选，填写后可提升每日请求配额。',
-          style: const TextStyle(
+          'ScreenScraper 的 API 要求调用方携带自己的开发者凭据。'
+          '请在 screenscraper.fr 注册开发者账号（免费）后，把获得的 '
+          '开发者 ID / 密码填在下面。应用内不内置、也不随安装包分发任何'
+          '开发者凭据，每个用户使用自己的配额。',
+          style: TextStyle(
+              color: AppTheme.textSecondary, fontSize: 11, height: 1.5),
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _devIdController,
+          style: TextStyle(color: AppTheme.textPrimary, fontSize: 14),
+          decoration: InputDecoration(
+            labelText: '开发者 ID（devid）',
+            prefixIcon: Icon(Icons.badge_outlined,
+                size: 18, color: AppTheme.textSecondary),
+          ),
+        ),
+        const SizedBox(height: 10),
+        TextField(
+          controller: _devPasswordController,
+          obscureText: _obscureDev,
+          style: TextStyle(color: AppTheme.textPrimary, fontSize: 14),
+          decoration: InputDecoration(
+            labelText: '开发者密码（devpassword）',
+            prefixIcon: Icon(Icons.vpn_key_outlined,
+                size: 18, color: AppTheme.textSecondary),
+            suffixIcon: IconButton(
+              tooltip: _obscureDev ? '显示开发者密码' : '隐藏开发者密码',
+              icon: Icon(_obscureDev
+                  ? Icons.visibility_outlined
+                  : Icons.visibility_off_outlined),
+              onPressed: () => setState(() => _obscureDev = !_obscureDev),
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
+        Text(
+          '以下为可选的个人账号，填写后可提升每日请求配额；留空则以匿名访客身份调用。',
+          style: TextStyle(
               color: AppTheme.textSecondary, fontSize: 11, height: 1.5),
         ),
         const SizedBox(height: 12),
         TextField(
           controller: _userController,
-          style: const TextStyle(color: AppTheme.textPrimary, fontSize: 14),
-          decoration: const InputDecoration(
+          style: TextStyle(color: AppTheme.textPrimary, fontSize: 14),
+          decoration: InputDecoration(
             labelText: '用户名 / SSID',
             prefixIcon: Icon(Icons.person_outline, size: 18, color: AppTheme.textSecondary),
           ),
@@ -257,11 +495,12 @@ class _SettingsScreenState extends State<SettingsScreen>
         TextField(
           controller: _passwordController,
           obscureText: _obscure,
-          style: const TextStyle(color: AppTheme.textPrimary, fontSize: 14),
+          style: TextStyle(color: AppTheme.textPrimary, fontSize: 14),
           decoration: InputDecoration(
             labelText: '密码',
-            prefixIcon: const Icon(Icons.lock_outline, size: 18, color: AppTheme.textSecondary),
+            prefixIcon: Icon(Icons.lock_outline, size: 18, color: AppTheme.textSecondary),
             suffixIcon: IconButton(
+              tooltip: _obscure ? '显示密码' : '隐藏密码',
               icon: Icon(_obscure ? Icons.visibility_outlined : Icons.visibility_off_outlined),
               onPressed: () => setState(() => _obscure = !_obscure),
             ),
@@ -276,13 +515,13 @@ class _SettingsScreenState extends State<SettingsScreen>
                 foregroundColor: AppTheme.textPrimary,
                 backgroundColor: AppTheme.subtleFill,
               ),
-              child: const Text('保存账号'),
+              child: const Text('保存凭据'),
             ),
             const SizedBox(width: 10),
             OutlinedButton.icon(
               onPressed: _testing ? null : _testConnection,
               icon: _testing
-                  ? const SizedBox(
+                  ? SizedBox(
                       width: 14,
                       height: 14,
                       child: CircularProgressIndicator(strokeWidth: 2, color: AppTheme.accent),
@@ -290,8 +529,8 @@ class _SettingsScreenState extends State<SettingsScreen>
                   : const Icon(Icons.wifi_tethering, size: 16),
               label: const Text('测试连接'),
               style: OutlinedButton.styleFrom(
-                primary: AppTheme.textPrimary,
-                side: const BorderSide(color: AppTheme.border),
+                foregroundColor: AppTheme.textPrimary,
+                side: BorderSide(color: AppTheme.border),
               ),
             ),
           ],
@@ -305,7 +544,7 @@ class _SettingsScreenState extends State<SettingsScreen>
       title: '翻译',
       icon: Icons.translate,
       children: [
-        const Text(
+        Text(
           '用于翻译游戏名与简介。请填写接口盒子（apihz.cn）用户中心的通讯密钥；'
           '开发者 ID 10021309 已内置。免费账号约 10 次/分钟，请勿频繁请求。',
           style: TextStyle(color: AppTheme.textSecondary, fontSize: 11, height: 1.5),
@@ -313,8 +552,8 @@ class _SettingsScreenState extends State<SettingsScreen>
         const SizedBox(height: 12),
         TextField(
           controller: _translateKeyController,
-          style: const TextStyle(color: AppTheme.textPrimary, fontSize: 14),
-          decoration: const InputDecoration(
+          style: TextStyle(color: AppTheme.textPrimary, fontSize: 14),
+          decoration: InputDecoration(
             labelText: '翻译接口 KEY',
             prefixIcon: Icon(Icons.vpn_key_outlined,
                 size: 18, color: AppTheme.textSecondary),
@@ -340,14 +579,14 @@ class _SettingsScreenState extends State<SettingsScreen>
       children: [
         Row(
           children: [
-            const Icon(Icons.translate_outlined, size: 18, color: AppTheme.textSecondary),
+            Icon(Icons.translate_outlined, size: 18, color: AppTheme.textSecondary),
             const SizedBox(width: 10),
-            const Text('首选语言', style: TextStyle(color: AppTheme.textPrimary, fontSize: 14)),
+            Text('首选语言', style: TextStyle(color: AppTheme.textPrimary, fontSize: 14)),
             const Spacer(),
             DropdownButton<String>(
               value: _language ?? 'en',
               dropdownColor: AppTheme.surface,
-              style: const TextStyle(color: AppTheme.textPrimary),
+              style: TextStyle(color: AppTheme.textPrimary),
               underline: const SizedBox(),
               items: const <DropdownMenuItem<String>>[
                 DropdownMenuItem(value: 'zh', child: Text('中文')),
@@ -365,17 +604,17 @@ class _SettingsScreenState extends State<SettingsScreen>
         const SizedBox(height: 8),
         Row(
           children: [
-            const Icon(Icons.play_circle_outline,
+            Icon(Icons.play_circle_outline,
                 size: 18, color: AppTheme.textSecondary),
             const SizedBox(width: 10),
-            const Expanded(
+            Expanded(
               child: Text('视频自动播放',
                   style: TextStyle(color: AppTheme.textPrimary, fontSize: 14)),
             ),
             DropdownButton<int>(
               value: _videoDelay,
               dropdownColor: AppTheme.surface,
-              style: const TextStyle(color: AppTheme.textPrimary),
+              style: TextStyle(color: AppTheme.textPrimary),
               underline: const SizedBox(),
               items: const <DropdownMenuItem<int>>[
                 DropdownMenuItem(value: 0, child: Text('不自动播放')),
@@ -403,6 +642,28 @@ class _SettingsScreenState extends State<SettingsScreen>
         _switchTile('保存时同步重命名 media 媒体文件夹', _renameMedia,
             (v) => setState(() => _renameMedia = v),
             (v) => PreferencesService.setRenameMediaOnSave(v)),
+        const SizedBox(height: 12),
+        _sectionLabel('首页分类'),
+        _switchTile('顶部显示「最近游玩」分类', _showRecentCategory,
+            (v) => setState(() => _showRecentCategory = v),
+            (v) => PreferencesService.setShowRecentCategory(v)),
+        _switchTile('顶部显示「收藏」分类', _showFavoriteCategory,
+            (v) => setState(() => _showFavoriteCategory = v),
+            (v) => PreferencesService.setShowFavoriteCategory(v)),
+        const SizedBox(height: 12),
+        _sectionLabel('外观 / 性能'),
+        _switchTile('动态背景（光斑缓慢流动，关闭更省电）', _backgroundMotion, (v) {
+          setState(() => _backgroundMotion = v);
+          // 立刻作用于当前页面，无需返回首页或重启。
+          AppTheme.backgroundMotion.value = v;
+        }, (v) => PreferencesService.setBackgroundMotion(v)),
+        _switchTile(
+            '减少动态效果（关闭转场、淡入与加载动画，适合晕动症）',
+            _reduceMotion, (v) {
+          setState(() => _reduceMotion = v);
+          // 全局立即生效：背景动画、页面转场与加载动画同时停止。
+          AppTheme.reduceMotion.value = v;
+        }, (v) => PreferencesService.setReduceMotion(v)),
       ],
     );
   }
@@ -412,7 +673,7 @@ class _SettingsScreenState extends State<SettingsScreen>
       title: '游戏详情页设置',
       icon: Icons.dashboard_customize_outlined,
       children: [
-        const Text(
+        Text(
           '勾选需要在游戏详情页轮播视图左侧信息栏中展示的内容；'
           '轮播视图右侧会展示全部已下载的媒体资源，未勾选的内容仍可随时在右上角「编辑」弹窗中修改。'
           '媒体文件保存为 media/游戏名/<类型>-<游戏UUID>.<扩展名>，例如 '
@@ -430,7 +691,7 @@ class _SettingsScreenState extends State<SettingsScreen>
       padding: const EdgeInsets.only(top: 4, bottom: 2),
       child: Text(
         text,
-        style: const TextStyle(
+        style: TextStyle(
           color: AppTheme.textPrimary,
           fontSize: 13,
           fontWeight: FontWeight.w600,
@@ -484,7 +745,7 @@ class _SettingsScreenState extends State<SettingsScreen>
       activeColor: AppTheme.accent,
       title: Text(
         ResourceFields.labelOf(field),
-        style: const TextStyle(color: AppTheme.textPrimary, fontSize: 13),
+        style: TextStyle(color: AppTheme.textPrimary, fontSize: 13),
       ),
       onChanged: (value) => onChanged(value ?? false),
     );
@@ -498,11 +759,11 @@ class _SettingsScreenState extends State<SettingsScreen>
         children: [
           Expanded(
             child: Text(label,
-                style: const TextStyle(color: AppTheme.textSecondary, fontSize: 12)),
+                style: TextStyle(color: AppTheme.textSecondary, fontSize: 12)),
           ),
           Switch(
             value: value,
-            activeColor: AppTheme.accent,
+            activeThumbColor: AppTheme.accent,
             onChanged: (v) {
               onUiChanged(v);
               persist(v);
@@ -518,7 +779,7 @@ class _SettingsScreenState extends State<SettingsScreen>
       title: '关于',
       icon: Icons.info_outline,
       children: [
-        const Text(
+        Text(
           '本工具完全兼容 SaveDeck 游戏库规范：\n'
           '· 每个平台目录含一份 savedeck.toml\n'
           '· ROM 与 toml 同级，媒体位于 media/游戏名/\n'
@@ -529,7 +790,7 @@ class _SettingsScreenState extends State<SettingsScreen>
         const SizedBox(height: 12),
         Text(
           '当前版本：$_version',
-          style: const TextStyle(
+          style: TextStyle(
               color: AppTheme.textPrimary,
               fontSize: 13,
               fontWeight: FontWeight.w600),
@@ -582,30 +843,65 @@ class _SettingsScreenState extends State<SettingsScreen>
     widget.onLibraryChanged(path);
   }
 
+  /// 「重新扫描」：按当前目录通知游戏库重新扫描，并给出明确反馈。
+  ///
+  /// 目录变更本身已即时生效，这里只承担「手动重新发现 ROM」的职责，
+  /// 避免再出现点了没反应的“应用绑定”式按钮。
+  void _rescanLibrary() {
+    final path = _libraryPath;
+    if (path == null || path.isEmpty) return;
+    widget.onLibraryChanged(path);
+    _showMessage('正在按当前目录重新扫描游戏库');
+  }
+
   Future<void> _saveAccount() async {
-    await PreferencesService.setSsUsername(_userController.text.trim());
-    await PreferencesService.setSsPassword(_passwordController.text.trim());
+    final devId = _devIdController.text.trim();
+    final devPassword = _devPasswordController.text.trim();
+    if (devId.isEmpty != devPassword.isEmpty) {
+      _showMessage('开发者 ID 与开发者密码需要成对填写');
+      return;
+    }
+    try {
+      await PreferencesService.setSsDevId(devId);
+      await PreferencesService.setSsDevPassword(devPassword);
+      await PreferencesService.setSsUsername(_userController.text.trim());
+      await PreferencesService.setSsPassword(_passwordController.text.trim());
+    } catch (e) {
+      debugPrint('[Settings] 保存凭据失败：$e');
+      if (mounted) _showMessage('保存失败：设备加密存储不可用');
+      return;
+    }
     if (mounted) {
-      AppToast.show(context, '账号已保存', icon: Icons.check_circle_outline,
+      AppToast.show(context, '凭据已保存', icon: Icons.check_circle_outline,
           color: AppTheme.success);
     }
   }
 
   Future<void> _saveTranslateKey() async {
-    await PreferencesService.setTranslateKey(_translateKeyController.text.trim());
+    try {
+      await PreferencesService
+          .setTranslateKey(_translateKeyController.text.trim());
+    } catch (e) {
+      debugPrint('[Settings] 保存翻译 KEY 失败：$e');
+      if (mounted) _showMessage('保存失败：设备加密存储不可用');
+      return;
+    }
     if (mounted) {
       _showMessage('翻译 KEY 已保存');
     }
   }
 
   Future<void> _testConnection() async {
-    // 开发者凭据在构建时注入，应用内不再提供填写入口。
-    if (!ScreenscraperConfig.hasBuildCredentials) {
-      _showMessage('当前安装包未内置开发者凭据，请重新打包后再测试连接');
+    final devId = _devIdController.text.trim();
+    final devPassword = _devPasswordController.text.trim();
+    if (devId.isEmpty || devPassword.isEmpty) {
+      _showMessage('请先填写并保存 ScreenScraper 开发者 ID / 密码');
       return;
     }
     setState(() => _testing = true);
     final service = ScreenscraperService(
+      devId: devId,
+      devPassword: devPassword,
       username: _userController.text.trim(),
       password: _passwordController.text.trim(),
       preferredLanguage: _language ?? ScreenscraperConfig.defaultLanguage,
@@ -645,11 +941,11 @@ class _SettingsScreenState extends State<SettingsScreen>
         context: context,
         builder: (context) => AlertDialog(
           backgroundColor: AppTheme.surface,
-          title: const Text('连接失败',
+          title: Text('连接失败',
               style: TextStyle(color: AppTheme.textPrimary, fontSize: 17)),
           content: SingleChildScrollView(
             child: SelectableText(detail,
-                style: const TextStyle(
+                style: TextStyle(
                     color: AppTheme.textSecondary, fontSize: 13, height: 1.6)),
           ),
           actions: [

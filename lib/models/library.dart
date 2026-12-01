@@ -1,4 +1,5 @@
 /// 游戏库数据模型与平台目录。
+library;
 import '../data/platform_extensions.dart';
 import '../data/screenscraper_systems.dart';
 

@@ -205,6 +205,11 @@ class CloudSyncStatus {
   final String currentFile;
   final List<CloudSyncLog> logs;
 
+  /// 本次同步中实际参与比对的文件数（跨目录累计）。
+  ///
+  /// 单游戏同步时用于判断「是否有匹配到该游戏的存档」。
+  final int matched;
+
   const CloudSyncStatus({
     this.running = false,
     this.total = 0,
@@ -216,6 +221,7 @@ class CloudSyncStatus {
     this.message = '',
     this.currentFile = '',
     this.logs = const <CloudSyncLog>[],
+    this.matched = 0,
   });
 
   double get progress => total == 0 ? 0 : completed / total;

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android 11 及以下的自动备份规则。
+
+  应用整体已声明 android:allowBackup="false"，这里再显式排除凭据类数据，
+  作为额外保险：加密存储的密文与 Keystore 密钥分离，备份中的密文本就
+  不可解密，但仍不应被带入云备份。
+-->
+<full-backup-content>
+    <exclude domain="sharedpref" path="FlutterSecureStorage.xml" />
+    <exclude domain="sharedpref" path="FlutterSecureStoragePrefs.xml" />
+</full-backup-content>

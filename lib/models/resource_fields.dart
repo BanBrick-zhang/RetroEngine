@@ -39,19 +39,19 @@ class ResourceFields {
     ...GameResourceTags.tags,
   ];
 
-  /// 设置页 / 弹窗中展示的名称。
+  /// 设置页 / 弹窗中展示的名称（仅中文，不含英文标识）。
   static const Map<String, String> labels = <String, String>{
-    cover: '封面（box2D）',
+    cover: '封面',
     video: '游戏视频',
     description: '游戏简介',
     developer: '开发商',
     releaseDate: '发行日期',
-    'wheel': '轮播图（wheel）',
-    'box-texture': '整体包装（box-texture）',
-    'box-3D': '3D 封面（box-3D）',
-    'support-2D': '游戏卡带（support-2D）',
-    'fanart': '同人图（fanart）',
-    'mixrbv': '全家福（mixrbv）',
+    'wheel': 'Logo',
+    'box-texture': '卡带盒',
+    'box-3D': '3D 封面',
+    'support-2D': '卡带',
+    'fanart': '同人图',
+    'mixrbv': '全家福',
   };
 
   static String labelOf(String field) => labels[field] ?? field;

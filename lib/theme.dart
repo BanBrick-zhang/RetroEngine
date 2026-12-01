@@ -3,13 +3,19 @@ import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
 
+/// 全局路由观察者：供 [GlassBackdrop] 判断自己所在页面是否仍可见。
+final RouteObserver<Route<dynamic>> appRouteObserver =
+    RouteObserver<Route<dynamic>>();
+
 /// 统一的页面弹出动画：淡入 + 轻微上移，约 240ms。
 class AppPageRoute<T> extends MaterialPageRoute<T> {
-  AppPageRoute({required WidgetBuilder builder, RouteSettings? settings})
-      : super(builder: builder, settings: settings ?? const RouteSettings());
+  AppPageRoute({required super.builder, RouteSettings? settings})
+      : super(settings: settings ?? const RouteSettings());
 
   @override
-  Duration get transitionDuration => const Duration(milliseconds: 240);
+  Duration get transitionDuration => AppTheme.reduceMotion.value
+      ? Duration.zero
+      : const Duration(milliseconds: 240);
 
   @override
   Widget buildTransitions(
@@ -18,6 +24,8 @@ class AppPageRoute<T> extends MaterialPageRoute<T> {
     Animation<double> secondaryAnimation,
     Widget child,
   ) {
+    // 「减少动态效果」下不做淡入上移，直接呈现目标页。
+    if (AppTheme.reduceMotion.value) return child;
     final curved = CurvedAnimation(
       parent: animation,
       curve: Curves.easeOutCubic,
@@ -36,86 +44,262 @@ class AppPageRoute<T> extends MaterialPageRoute<T> {
   }
 }
 
-/// 统一的灰白色毛玻璃视觉风格。
-class AppTheme {
-  static const Color background = Color(0xFFF3F5F7);
-  static const Color backgroundLight = Color(0xFFFFFFFF);
-  static const Color surface = Color(0xFFFFFFFF);
-  static const Color accent = Color(0xFF616975);
-  static const Color textPrimary = Color(0xFF272B32);
-  static const Color textSecondary = Color(0xFF737B87);
-  static const Color subtleFill = Color(0xFFEFF1F4);
-  static const Color border = Color(0xFFE0E4E9);
-  static const Color success = Color(0xFF4B9768);
-  static const Color warning = Color(0xFFB1833B);
-  static const Color danger = Color(0xFFC45C5C);
+/// 一套完整的界面配色。
+///
+/// 浅色 / 深色两套调色板共用同一组语义化字段；业务代码只通过
+/// [AppTheme.background]、[AppTheme.textPrimary] 等静态取值，
+/// 由 [AppTheme.apply] 在主题切换时决定返回哪一套。
+class AppPalette {
+  final bool isDark;
+  final Color background;
+  final Color backgroundLight;
+  final Color surface;
+  final Color accent;
+  final Color onAccent;
+  final Color textPrimary;
+  final Color textSecondary;
+  final Color subtleFill;
+  final Color border;
+  final Color success;
+  final Color warning;
+  final Color danger;
 
-  static ThemeData get theme => ThemeData(
+  /// 毛玻璃卡片的填充 / 描边 / 阴影。
+  final Color glassFill;
+  final Color glassBorder;
+  final Color glassShadow;
+
+  /// 背景光斑，以及渐变遮罩的三段颜色。
+  final Color blobPrimary;
+  final Color blobSecondary;
+  final Color blobTertiary;
+  final List<Color> backdropColors;
+
+  const AppPalette({
+    required this.isDark,
+    required this.background,
+    required this.backgroundLight,
+    required this.surface,
+    required this.accent,
+    required this.onAccent,
+    required this.textPrimary,
+    required this.textSecondary,
+    required this.subtleFill,
+    required this.border,
+    required this.success,
+    required this.warning,
+    required this.danger,
+    required this.glassFill,
+    required this.glassBorder,
+    required this.glassShadow,
+    required this.blobPrimary,
+    required this.blobSecondary,
+    required this.blobTertiary,
+    required this.backdropColors,
+  });
+
+  /// 浅色：灰白毛玻璃。
+  ///
+  /// 次要文字由 #737B87 提到 #5C6472：正文在低亮度屏幕上的对比度
+  /// 从约 4.2:1 提升到约 5.6:1。
+  factory AppPalette.light(Color accent) => AppPalette(
+        isDark: false,
+        background: const Color(0xFFF3F5F7),
+        backgroundLight: Colors.white,
+        surface: Colors.white,
+        accent: accent,
+        onAccent: Colors.white,
+        textPrimary: const Color(0xFF272B32),
+        textSecondary: const Color(0xFF5C6472),
+        subtleFill: const Color(0xFFEFF1F4),
+        border: const Color(0xFFE0E4E9),
+        success: const Color(0xFF3D8558),
+        warning: const Color(0xFF8F6516),
+        danger: const Color(0xFFB44747),
+        glassFill: Colors.white.withValues(alpha: 0.78),
+        glassBorder: Colors.white.withValues(alpha: 0.92),
+        glassShadow: Colors.black.withValues(alpha: 0.055),
+        blobPrimary: Colors.white.withValues(alpha: 0.85),
+        blobSecondary: const Color(0xFFE6ECF5).withValues(alpha: 0.55),
+        blobTertiary: Colors.black.withValues(alpha: 0.025),
+        backdropColors: const <Color>[
+          Color(0xFFFAFBFC),
+          Color(0xFFEDEFF3),
+          Color(0xFFF7F8FA),
+        ],
+      );
+
+  /// 深色：近黑底 + 半透明卡片。
+  ///
+  /// 主题色提亮一档以便在深色底上辨认；承载文字的实心按钮改用
+  /// [onAccent]（深色文字），避免白字在提亮后的主题色上发灰。
+  factory AppPalette.dark(Color accentSeed) {
+    final accent = Color.lerp(accentSeed, Colors.white, 0.24)!;
+    return AppPalette(
+      isDark: true,
+      background: const Color(0xFF0F1216),
+      backgroundLight: const Color(0xFF161A20),
+      surface: const Color(0xFF1A1F26),
+      accent: accent,
+      onAccent: const Color(0xFF0B0F14),
+      textPrimary: const Color(0xFFECEEF2),
+      textSecondary: const Color(0xFFAAB2BF),
+      subtleFill: const Color(0xFF232931),
+      border: const Color(0xFF353D48),
+      success: const Color(0xFF74C293),
+      warning: const Color(0xFFDCA55E),
+      danger: const Color(0xFFE38282),
+      glassFill: const Color(0xFF1E242B).withValues(alpha: 0.80),
+      glassBorder: Colors.white.withValues(alpha: 0.10),
+      glassShadow: Colors.black.withValues(alpha: 0.36),
+      blobPrimary: accent.withValues(alpha: 0.10),
+      blobSecondary: const Color(0xFF2A3E58).withValues(alpha: 0.55),
+      blobTertiary: Colors.black.withValues(alpha: 0.20),
+      backdropColors: const <Color>[
+        Color(0xFF151A22),
+        Color(0xFF0D1015),
+        Color(0xFF171C24),
+      ],
+    );
+  }
+}
+
+/// 统一的灰白色毛玻璃视觉风格。
+///
+/// 颜色都是「当前生效主题」的取值，调用方无需关心明暗；
+/// 主题切换时 [AppTheme.apply] 重算调色板并 bump [revision]，
+/// 自绘组件（如 [GlassBackdrop]）监听它即可即时刷新。
+class AppTheme {
+  static const Color defaultAccent = Color(0xFF5B6B85);
+
+  static AppPalette _light = AppPalette.light(defaultAccent);
+  static AppPalette _dark = AppPalette.dark(defaultAccent);
+  static AppPalette _active = _light;
+
+  /// 当前生效的调色板。
+  static AppPalette get palette => _active;
+  static bool get isDark => _active.isDark;
+
+  /// 主题变化通知：自绘背景等无法通过继承主题刷新的组件监听它。
+  static final ValueNotifier<int> revision = ValueNotifier<int>(0);
+
+  static Color get background => _active.background;
+  static Color get backgroundLight => _active.backgroundLight;
+  static Color get surface => _active.surface;
+  static Color get accent => _active.accent;
+  static Color get onAccent => _active.onAccent;
+  static Color get textPrimary => _active.textPrimary;
+  static Color get textSecondary => _active.textSecondary;
+  static Color get subtleFill => _active.subtleFill;
+  static Color get border => _active.border;
+  static Color get success => _active.success;
+  static Color get warning => _active.warning;
+  static Color get danger => _active.danger;
+
+  /// 切换主题色与明暗：重算两套调色板并通知自绘组件。
+  static void apply({
+    bool dark = false,
+    Color accent = defaultAccent,
+  }) {
+    _light = AppPalette.light(accent);
+    _dark = AppPalette.dark(accent);
+    _active = dark ? _dark : _light;
+    revision.value++;
+  }
+
+  static ThemeData get theme => _buildTheme(_light);
+  static ThemeData get darkTheme => _buildTheme(_dark);
+
+  /// 临时把 [_active] 指向要构建的调色板，复用下面的扁平写法。
+  static ThemeData _buildTheme(AppPalette palette) {
+    final previous = _active;
+    _active = palette;
+    try {
+      return _buildThemeData(palette);
+    } finally {
+      _active = previous;
+    }
+  }
+
+  static ThemeData _buildThemeData(AppPalette palette) => ThemeData(
         useMaterial3: true,
-        brightness: Brightness.light,
+        brightness: palette.isDark ? Brightness.dark : Brightness.light,
         scaffoldBackgroundColor: background,
-        colorScheme: const ColorScheme.light(
-          primary: accent,
-          onPrimary: Colors.white,
-          secondary: accent,
-          onSecondary: Colors.white,
-          surface: surface,
-          onSurface: textPrimary,
-          error: danger,
-          onError: Colors.white,
-        ),
-        appBarTheme: const AppBarTheme(
+        colorScheme: palette.isDark
+            ? ColorScheme.dark(
+                primary: palette.accent,
+                onPrimary: palette.onAccent,
+                secondary: palette.accent,
+                onSecondary: palette.onAccent,
+                surface: palette.surface,
+                onSurface: palette.textPrimary,
+                error: palette.danger,
+                onError: palette.isDark ? Colors.black : Colors.white,
+              )
+            : ColorScheme.light(
+                primary: palette.accent,
+                onPrimary: palette.onAccent,
+                secondary: palette.accent,
+                onSecondary: palette.onAccent,
+                surface: palette.surface,
+                onSurface: palette.textPrimary,
+                error: palette.danger,
+                onError: palette.isDark ? Colors.black : Colors.white,
+              ),
+        appBarTheme: AppBarTheme(
           backgroundColor: Colors.transparent,
           surfaceTintColor: Colors.transparent,
           elevation: 0,
           centerTitle: false,
           titleTextStyle: TextStyle(
-            color: textPrimary,
+            color: palette.textPrimary,
             fontSize: 20,
             fontWeight: FontWeight.w600,
           ),
-          iconTheme: IconThemeData(color: textPrimary),
+          iconTheme: IconThemeData(color: palette.textPrimary),
         ),
         inputDecorationTheme: InputDecorationTheme(
           filled: true,
-          fillColor: Colors.white.withOpacity(0.78),
+          fillColor: palette.isDark
+              ? Colors.white.withValues(alpha: 0.06)
+              : Colors.white.withValues(alpha: 0.78),
           contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-          hintStyle: const TextStyle(color: textSecondary, fontSize: 14),
+          hintStyle: TextStyle(color: palette.textSecondary, fontSize: 14),
           border: OutlineInputBorder(
             borderRadius: BorderRadius.circular(12),
-            borderSide: const BorderSide(color: border),
+            borderSide: BorderSide(color: palette.border),
           ),
           enabledBorder: OutlineInputBorder(
             borderRadius: BorderRadius.circular(12),
-            borderSide: const BorderSide(color: border),
+            borderSide: BorderSide(color: palette.border),
           ),
           focusedBorder: OutlineInputBorder(
             borderRadius: BorderRadius.circular(12),
-            borderSide: const BorderSide(color: accent, width: 1.2),
+            borderSide: BorderSide(color: palette.accent, width: 1.2),
           ),
         ),
         elevatedButtonTheme: ElevatedButtonThemeData(
           style: ElevatedButton.styleFrom(
-            primary: accent,
-            onPrimary: Colors.white,
+            backgroundColor: palette.accent,
+            foregroundColor: palette.onAccent,
             padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
             textStyle: const TextStyle(fontWeight: FontWeight.w600),
           ),
         ),
         navigationBarTheme: NavigationBarThemeData(
-          indicatorColor: accent.withOpacity(0.14),
+          indicatorColor: palette.accent.withValues(alpha: 0.14),
           backgroundColor: Colors.transparent,
           elevation: 0,
         ),
         textButtonTheme: TextButtonThemeData(
-          style: TextButton.styleFrom(primary: accent),
+          style: TextButton.styleFrom(foregroundColor: palette.accent),
         ),
-        iconTheme: const IconThemeData(color: textPrimary),
-        dividerTheme: const DividerThemeData(color: border),
+        iconTheme: IconThemeData(color: palette.textPrimary),
+        dividerTheme: DividerThemeData(color: palette.border),
         snackBarTheme: SnackBarThemeData(
-          backgroundColor: surface,
-          contentTextStyle: const TextStyle(color: textPrimary),
+          backgroundColor: palette.surface,
+          contentTextStyle: TextStyle(color: palette.textPrimary),
           behavior: SnackBarBehavior.floating,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
         ),
@@ -123,6 +307,20 @@ class AppTheme {
 
   /// 带缓慢浮动光斑的浅灰渐变背景，作为毛玻璃的衬底。
   static Widget backdrop({required Widget child}) => GlassBackdrop(child: child);
+
+  /// 背景动画总开关（设置页「动态背景」）。
+  ///
+  /// `false` 时 [GlassBackdrop] 只绘制一帧静态渐变，不启动 Ticker；
+  /// 关闭后无需重启页面，正在展示的背景会立即定格。
+  static final ValueNotifier<bool> backgroundMotion =
+      ValueNotifier<bool>(true);
+
+  /// 「减少动态效果」总开关（设置页 / 系统无障碍设置）。
+  ///
+  /// 开启后：背景光斑静止、页面转场与加载动画取消、框架自带动画
+  /// （`MediaQuery.disableAnimations`）一并关闭，适合晕动症或追求
+  /// 稳定画面的用户。
+  static final ValueNotifier<bool> reduceMotion = ValueNotifier<bool>(false);
 
   /// 内容区底部额外留白（底部按键提示条由 Scaffold 自动避开）。
   static const double bottomNavClearance = 14;
@@ -145,73 +343,175 @@ class GlassBackdrop extends StatefulWidget {
 }
 
 class _GlassBackdropState extends State<GlassBackdrop>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver, RouteAware {
   late final AnimationController _controller;
+
+  /// 应用是否在前台：退到后台时停掉 Ticker，避免不可见时仍然 60fps 重绘。
+  bool _foreground = true;
+
+  /// 所在页面是否可见：被新页面覆盖（例如打开详情页）时暂停。
+  bool _routeVisible = true;
+  Route<dynamic>? _route;
+
+  /// 系统级「移除动画」无障碍选项（Android 开发者选项 / iOS 辅助功能）。
+  bool _systemReduceMotion = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    _foreground = lifecycle == null || lifecycle == AppLifecycleState.resumed;
     _controller = AnimationController(
       vsync: this,
       duration: const Duration(seconds: 18),
-    )..repeat();
+    );
+    AppTheme.backgroundMotion.addListener(_syncMotion);
+    AppTheme.reduceMotion.addListener(_syncMotion);
+    AppTheme.revision.addListener(_onPaletteChanged);
+    _syncMotion();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final systemReduceMotion =
+        MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    if (systemReduceMotion != _systemReduceMotion) {
+      _systemReduceMotion = systemReduceMotion;
+      _syncMotion();
+    }
+    final route = ModalRoute.of(context);
+    if (identical(route, _route)) return;
+    if (_route != null) appRouteObserver.unsubscribe(this);
+    _route = route;
+    if (route != null) {
+      appRouteObserver.subscribe(this, route);
+      // 页面入场时可能已被别的页面覆盖（例如连续 push），以实际状态为准。
+      _routeVisible = route.isCurrent;
+      _syncMotion();
+    }
+  }
+
+  @override
+  void didPush() => _setRouteVisible(_route?.isCurrent ?? true);
+
+  @override
+  void didPopNext() => _setRouteVisible(true);
+
+  @override
+  void didPushNext() => _setRouteVisible(false);
+
+  @override
+  void didPop() => _setRouteVisible(false);
+
+  void _setRouteVisible(bool visible) {
+    if (_routeVisible == visible) return;
+    _routeVisible = visible;
+    _syncMotion();
+  }
+
+  /// 主题切换后重绘渐变与光斑（自绘层不随 Theme 继承刷新）。
+  void _onPaletteChanged() {
+    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
+    AppTheme.backgroundMotion.removeListener(_syncMotion);
+    AppTheme.reduceMotion.removeListener(_syncMotion);
+    AppTheme.revision.removeListener(_onPaletteChanged);
+    if (_route != null) appRouteObserver.unsubscribe(this);
+    WidgetsBinding.instance.removeObserver(this);
     _controller.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _foreground = state == AppLifecycleState.resumed;
+    _syncMotion();
+  }
+
+  /// 只有「开关打开 + 未开启减少动态效果 + 应用在前台 + 页面可见」时才跑动画。
+  ///
+  /// 静止时把进度归零：静态背景回到渐变与光斑的中性位置，
+  /// 而不是停在某个随机角度；`value = 0` 本身会触发一次重绘。
+  void _syncMotion() {
+    final active = AppTheme.backgroundMotion.value &&
+        !AppTheme.reduceMotion.value &&
+        !_systemReduceMotion &&
+        _foreground &&
+        _routeVisible;
+    if (active) {
+      if (!_controller.isAnimating) _controller.repeat();
+    } else {
+      if (_controller.isAnimating) _controller.stop();
+      if (_controller.value != 0) _controller.value = 0;
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
       animation: _controller,
+      // 关闭动画时控制器不再 tick，此处的 child 也不会被重复构建。
       child: widget.child,
-      builder: (context, child) {
-        final angle = _controller.value * math.pi * 2;
-        final dx = math.sin(angle) * 22;
-        final dy = math.cos(angle * 0.8) * 18;
-        final dx2 = math.cos(angle * 0.6) * 26;
-        final dy2 = math.sin(angle * 0.7) * 20;
+      builder: (context, child) => Stack(
+        children: <Widget>[
+          Positioned.fill(child: _paintBackdrop(_controller.value)),
+          // 页面内容单独成层：背景每帧重绘时，内容层的栅格缓存仍然有效。
+          Positioned.fill(
+            child: RepaintBoundary(
+              child: child ?? const SizedBox.shrink(),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 
-        return Stack(
-          children: <Widget>[
-            Positioned.fill(
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment(-1 + dx / 320, -1 + dy / 320),
-                    end: Alignment(1 + dx2 / 320, 1 + dy2 / 320),
-                    colors: const <Color>[
-                      Color(0xFFFAFBFC),
-                      Color(0xFFEDEFF3),
-                      Color(0xFFF7F8FA),
-                    ],
-                  ),
+  /// 渐变 + 三颗光斑组成的动画层。
+  ///
+  /// 整层套一层 [RepaintBoundary]，让每帧只重绘这一层，不牵动页面内容。
+  Widget _paintBackdrop(double t) {
+    final angle = t * math.pi * 2;
+    final dx = math.sin(angle) * 22;
+    final dy = math.cos(angle * 0.8) * 18;
+    final dx2 = math.cos(angle * 0.6) * 26;
+    final dy2 = math.sin(angle * 0.7) * 20;
+
+    return RepaintBoundary(
+      child: Stack(
+        children: <Widget>[
+          Positioned.fill(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment(-1 + dx / 320, -1 + dy / 320),
+                  end: Alignment(1 + dx2 / 320, 1 + dy2 / 320),
+                  colors: AppTheme.palette.backdropColors,
                 ),
               ),
             ),
-            Positioned(
-              top: -130 + dy,
-              left: -90 + dx,
-              child: AppTheme._blob(320, Colors.white.withOpacity(0.85)),
-            ),
-            Positioned(
-              top: 100 + dy2,
-              right: -120 + dx2,
-              child: AppTheme._blob(280,
-                  const Color(0xFFE6ECF5).withOpacity(0.55)),
-            ),
-            Positioned(
-              bottom: -170 + dy2,
-              right: -70 + dx2,
-              child: AppTheme._blob(360, Colors.black.withOpacity(0.025)),
-            ),
-            Positioned.fill(child: child ?? const SizedBox.shrink()),
-          ],
-        );
-      },
+          ),
+          Positioned(
+            top: -130 + dy,
+            left: -90 + dx,
+            child: AppTheme._blob(320, AppTheme.palette.blobPrimary),
+          ),
+          Positioned(
+            top: 100 + dy2,
+            right: -120 + dx2,
+            child: AppTheme._blob(280, AppTheme.palette.blobSecondary),
+          ),
+          Positioned(
+            bottom: -170 + dy2,
+            right: -70 + dx2,
+            child: AppTheme._blob(360, AppTheme.palette.blobTertiary),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -223,7 +523,13 @@ class GlassCard extends StatelessWidget {
   final double radius;
   final double blur;
   final VoidCallback? onTap;
+
+  /// 长按回调：游戏库卡片用它进入批量选择模式。
+  final VoidCallback? onLongPress;
   final Color? borderColor;
+
+  /// 焦点变化回调：手柄 / 键盘导航时用于记录当前选中的卡片。
+  final ValueChanged<bool>? onFocusChange;
 
   const GlassCard({
     super.key,
@@ -232,22 +538,24 @@ class GlassCard extends StatelessWidget {
     this.radius = 18,
     this.blur = 14,
     this.onTap,
+    this.onLongPress,
     this.borderColor,
+    this.onFocusChange,
   });
 
   @override
   Widget build(BuildContext context) {
     final content = Container(
       decoration: BoxDecoration(
-        color: Colors.white.withOpacity(0.72),
+        color: AppTheme.palette.glassFill,
         borderRadius: BorderRadius.circular(radius),
         border: Border.all(
-          color: borderColor ?? Colors.white.withOpacity(0.92),
+          color: borderColor ?? AppTheme.palette.glassBorder,
           width: 1,
         ),
         boxShadow: <BoxShadow>[
           BoxShadow(
-            color: Colors.black.withOpacity(0.055),
+            color: AppTheme.palette.glassShadow,
             blurRadius: 16,
             offset: const Offset(0, 5),
           ),
@@ -272,7 +580,10 @@ class GlassCard extends StatelessWidget {
         color: Colors.transparent,
         child: InkWell(
           onTap: onTap,
+          onLongPress: onLongPress,
+          onFocusChange: onFocusChange,
           borderRadius: BorderRadius.circular(radius),
+          focusColor: AppTheme.accent.withValues(alpha: 0.08),
           child: card,
         ),
       ),
@@ -314,88 +625,6 @@ class _PressScaleState extends State<_PressScale> {
   }
 }
 
-/// Flutter 3.0 兼容的 FilledButton（3.3+ 才内置）。
-class FilledButton extends StatelessWidget {
-  final VoidCallback? onPressed;
-  final Widget child;
-  final ButtonStyle? style;
-
-  const FilledButton({
-    Key? key,
-    required this.onPressed,
-    this.style,
-    required this.child,
-  }) : super(key: key);
-
-  factory FilledButton.icon({
-    Key? key,
-    required VoidCallback? onPressed,
-    ButtonStyle? style,
-    required Widget icon,
-    required Widget label,
-  }) {
-    return FilledButton(
-      key: key,
-      onPressed: onPressed,
-      style: style,
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[icon, const SizedBox(width: 8), label],
-      ),
-    );
-  }
-
-  factory FilledButton.tonal({
-    Key? key,
-    required VoidCallback? onPressed,
-    ButtonStyle? style,
-    required Widget child,
-  }) {
-    return FilledButton(key: key, onPressed: onPressed, style: style, child: child);
-  }
-
-  factory FilledButton.tonalIcon({
-    Key? key,
-    required VoidCallback? onPressed,
-    ButtonStyle? style,
-    required Widget icon,
-    required Widget label,
-  }) {
-    return FilledButton.icon(
-      key: key,
-      onPressed: onPressed,
-      style: style,
-      icon: icon,
-      label: label,
-    );
-  }
-
-  static ButtonStyle styleFrom({
-    Color? backgroundColor,
-    Color? foregroundColor,
-    double? elevation,
-    TextStyle? textStyle,
-    EdgeInsetsGeometry? padding,
-    Size? minimumSize,
-    OutlinedBorder? shape,
-  }) {
-    return ElevatedButton.styleFrom(
-      primary: backgroundColor,
-      onPrimary: foregroundColor,
-      elevation: elevation,
-      textStyle: textStyle,
-      padding: padding,
-      minimumSize: minimumSize,
-      shape: shape,
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return ElevatedButton(onPressed: onPressed, style: style, child: child);
-  }
-}
-
 /// 小号标签胶囊。
 class GlassChip extends StatelessWidget {
   final String label;
@@ -419,44 +648,54 @@ class GlassChip extends StatelessWidget {
         onTap: onTap,
         borderRadius: BorderRadius.circular(30),
         child: AnimatedContainer(
-        duration: const Duration(milliseconds: 180),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(30),
-          color: selected ? AppTheme.accent : Colors.white.withOpacity(0.72),
-          border: Border.all(
-            color: selected ? AppTheme.accent : AppTheme.border,
-          ),
-          boxShadow: <BoxShadow>[
-            if (selected)
-              BoxShadow(
-                color: AppTheme.accent.withOpacity(0.3),
-                blurRadius: 10,
-                offset: const Offset(0, 3),
-              )
-            else
-              BoxShadow(
-                color: Colors.black.withOpacity(0.05),
-                blurRadius: 8,
-                offset: const Offset(0, 2),
-              ),
-          ],
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (icon != null) ...[
-              Icon(icon, size: 15, color: selected ? Colors.white : AppTheme.textSecondary),
-              const SizedBox(width: 6),
+          duration: const Duration(milliseconds: 180),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(30),
+            color: selected ? AppTheme.accent : AppTheme.palette.glassFill,
+            border: Border.all(
+              color: selected ? AppTheme.accent : AppTheme.border,
+            ),
+            boxShadow: <BoxShadow>[
+              if (selected)
+                BoxShadow(
+                  color: AppTheme.accent.withValues(alpha: 0.3),
+                  blurRadius: 10,
+                  offset: const Offset(0, 3),
+                )
+              else
+                BoxShadow(
+                  color: AppTheme.palette.glassShadow,
+                  blurRadius: 8,
+                  offset: const Offset(0, 2),
+                ),
             ],
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-                color: selected ? Colors.white : AppTheme.textSecondary,
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (icon != null) ...[
+                Icon(icon,
+                    size: 16,
+                    color: selected
+                        ? AppTheme.onAccent
+                        : AppTheme.textSecondary),
+                const SizedBox(width: 6),
+              ],
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                  color: selected ? AppTheme.onAccent : AppTheme.textSecondary,
+                ),
               ),
-              ),
+              // 选中态除底色外再给出对勾，避免只靠颜色区分
+              // （色觉障碍 / 低对比环境同样可辨）。
+              if (selected) ...[
+                const SizedBox(width: 4),
+                Icon(Icons.check_rounded, size: 15, color: AppTheme.onAccent),
+              ],
             ],
           ),
         ),
@@ -486,7 +725,13 @@ class _GlassLoaderState extends State<GlassLoader>
     _controller = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 400),
-    )..forward();
+    );
+    // 减少动态效果时直接呈现最终状态，不做淡入缩放。
+    if (AppTheme.reduceMotion.value) {
+      _controller.value = 1;
+    } else {
+      _controller.forward();
+    }
   }
 
   @override
@@ -509,13 +754,13 @@ class _GlassLoaderState extends State<GlassLoader>
             SizedBox(
               width: widget.size,
               height: widget.size,
-              child: const CircularProgressIndicator(
+              child: CircularProgressIndicator(
                   strokeWidth: 2.5, color: AppTheme.accent),
             ),
             if (widget.message != null) ...[
               const SizedBox(height: 12),
               Text(widget.message!,
-                  style: const TextStyle(
+                  style: TextStyle(
                       color: AppTheme.textSecondary, fontSize: 12)),
             ],
           ],
@@ -541,7 +786,7 @@ class SectionTitle extends StatelessWidget {
           Icon(icon, size: 17, color: AppTheme.accent),
           const SizedBox(width: 8),
         ],
-        Text(title, style: const TextStyle(
+        Text(title, style: TextStyle(
           color: AppTheme.textPrimary,
           fontSize: 15,
           fontWeight: FontWeight.w600,
@@ -607,7 +852,7 @@ class _GlassExpansionCardState extends State<GlassExpansionCard> {
                   Expanded(
                     child: Text(
                       widget.title,
-                      style: const TextStyle(
+                      style: TextStyle(
                         color: AppTheme.textPrimary,
                         fontSize: 15,
                         fontWeight: FontWeight.w600,

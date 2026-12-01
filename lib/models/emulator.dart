@@ -1,4 +1,5 @@
 /// 模拟器启动配置与相关模型。
+library;
 
 /// 模拟器的启动方式。
 enum LaunchMode {
@@ -119,6 +120,15 @@ class InstalledApp {
       );
 }
 
+/// 模拟器的大类，用于选择界面分组与徽标展示。
+enum EmulatorKind {
+  /// RetroArch 发行版，通过 libretro 核心运行游戏。
+  retroArch,
+
+  /// 独立模拟器应用（PPSSPP、DuckStation 等），自带内核。
+  standalone,
+}
+
 /// 目录里预置的模拟器候选（用于过滤「已安装」与生成默认配置）。
 class EmulatorCandidate {
   final String label;
@@ -127,13 +137,24 @@ class EmulatorCandidate {
   final LaunchMode mode;
   final String? core;
 
+  /// 模拟器大类（RetroArch / 独立模拟器）。
+  final EmulatorKind kind;
+
+  /// 是否为该平台的首推项（界面上展示「推荐」徽标并排在最前）。
+  final bool recommended;
+
   const EmulatorCandidate({
     required this.label,
     required this.packageName,
     this.activity,
     this.mode = LaunchMode.app,
     this.core,
+    this.kind = EmulatorKind.standalone,
+    this.recommended = false,
   });
+
+  /// 是否为 RetroArch 变体（共享同一启动 Activity，仅包名不同）。
+  bool get isRetroArch => kind == EmulatorKind.retroArch;
 
   EmulatorConfig toConfig() => EmulatorConfig(
         label: label,

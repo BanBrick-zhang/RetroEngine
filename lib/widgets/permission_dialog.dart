@@ -37,14 +37,14 @@ Future<StorageAccessPrompt> ensureStorageAccessPrompt(
     builder: (dialogContext) => AlertDialog(
       backgroundColor: AppTheme.surface,
       title: Row(
-        children: const [
+        children: [
           Icon(Icons.folder_off_outlined, color: AppTheme.warning),
           SizedBox(width: 10),
           Text('需要文件访问权限',
               style: TextStyle(color: AppTheme.textPrimary, fontSize: 17)),
         ],
       ),
-      content: const Text(
+      content: Text(
         '浏览和读取游戏库需要“所有文件访问权限”。\n'
         '开启后返回应用会自动继续，无需重新点击。',
         style: TextStyle(color: AppTheme.textSecondary, fontSize: 13, height: 1.6),
@@ -89,7 +89,7 @@ Future<DirectoryAccessOutcome> ensureDirectoryAccess(
     builder: (dialogContext) => AlertDialog(
       backgroundColor: AppTheme.surface,
       title: Row(
-        children: const [
+        children: [
           Icon(Icons.lock_outline, color: AppTheme.warning),
           SizedBox(width: 10),
           Text('需要目录访问权限',
@@ -101,7 +101,7 @@ Future<DirectoryAccessOutcome> ensureDirectoryAccess(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text(
+            Text(
               '应用无法读取所选目录，因此看不到 ROM 和 savedeck.toml。请授予“所有文件访问权限”：',
               style: TextStyle(
                   color: AppTheme.textSecondary, fontSize: 13, height: 1.6)),
@@ -111,7 +111,7 @@ Future<DirectoryAccessOutcome> ensureDirectoryAccess(
             _statusRow('可写入', result.canWrite),
             _statusRow('所有文件访问权限', result.manageGranted ?? false),
             const SizedBox(height: 12),
-            const Text(
+            Text(
               '点「打开权限设置」会直达该权限页面（Android 11 及以上位于'
               '「特殊应用权限 → 所有文件访问权限」）。开启开关后直接返回本应用即可，'
               '目录已自动保存，无需再次选择，应用会自动读取游戏库。',
@@ -119,7 +119,7 @@ Future<DirectoryAccessOutcome> ensureDirectoryAccess(
                   color: AppTheme.textSecondary, fontSize: 12, height: 1.6)),
             const SizedBox(height: 8),
             Text(path,
-                style: const TextStyle(
+                style: TextStyle(
                     color: AppTheme.textPrimary, fontSize: 11)),
           ],
         ),
@@ -167,7 +167,7 @@ Widget _statusRow(String label, bool ok) {
         const SizedBox(width: 8),
         Text(
           label,
-          style: const TextStyle(color: AppTheme.textPrimary, fontSize: 13),
+          style: TextStyle(color: AppTheme.textPrimary, fontSize: 13),
         ),
       ],
     ),

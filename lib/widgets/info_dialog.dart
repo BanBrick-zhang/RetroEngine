@@ -30,14 +30,14 @@ Future<void> showInfoDialog(
                 height: 44,
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(14),
-                  color: AppTheme.accent.withOpacity(0.1),
+                  color: AppTheme.accent.withValues(alpha: 0.1),
                 ),
                 child: Icon(icon, size: 22, color: AppTheme.accent),
               ),
               const SizedBox(height: 14),
               Text(
                 title,
-                style: const TextStyle(
+                style: TextStyle(
                   color: AppTheme.textPrimary,
                   fontSize: 17,
                   fontWeight: FontWeight.w700,
@@ -46,7 +46,7 @@ Future<void> showInfoDialog(
               const SizedBox(height: 8),
               Text(
                 message,
-                style: const TextStyle(
+                style: TextStyle(
                     color: AppTheme.textSecondary, fontSize: 13, height: 1.6),
               ),
               const SizedBox(height: 18),

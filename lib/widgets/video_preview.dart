@@ -96,11 +96,11 @@ class _VideoPreviewState extends State<VideoPreview> {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: <Widget>[
-            const Icon(Icons.movie_outlined,
+            Icon(Icons.movie_outlined,
                 size: 26, color: AppTheme.textSecondary),
             const SizedBox(height: 6),
             Text(text,
-                style: const TextStyle(
+                style: TextStyle(
                     color: AppTheme.textSecondary, fontSize: 12)),
           ],
         ),
@@ -140,7 +140,7 @@ class _VideoPreviewState extends State<VideoPreview> {
                   child: Container(
                     padding: const EdgeInsets.all(6),
                     decoration: BoxDecoration(
-                      color: Colors.black.withOpacity(0.45),
+                      color: Colors.black.withValues(alpha: 0.45),
                       shape: BoxShape.circle,
                     ),
                     child: Icon(
@@ -158,7 +158,7 @@ class _VideoPreviewState extends State<VideoPreview> {
                 child: VideoProgressIndicator(
                   controller,
                   allowScrubbing: true,
-                  colors: const VideoProgressColors(
+                  colors: VideoProgressColors(
                     playedColor: AppTheme.accent,
                     bufferedColor: AppTheme.border,
                     backgroundColor: Color(0x33FFFFFF),

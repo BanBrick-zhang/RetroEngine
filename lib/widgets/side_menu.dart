@@ -4,6 +4,9 @@ import 'package:flutter/material.dart';
 
 import '../theme.dart';
 
+/// 应用 Logo 资源（与 Android 启动图标同源）。
+const String kAppIconAsset = 'img/RetroEngine.png';
+
 /// 次级菜单中的一项。
 class SideMenuAction {
   final String id;
@@ -11,11 +14,18 @@ class SideMenuAction {
   final String subtitle;
   final IconData icon;
 
+  /// 所属分组标题（如「库工具」「同步」「设置」「关于」）。
+  ///
+  /// 相邻条目分组不同时，会在条目上方插入一条分组小标题，
+  /// 让扁平列表变成有层级的功能分区。
+  final String? group;
+
   const SideMenuAction({
     required this.id,
     required this.label,
     required this.subtitle,
     required this.icon,
+    this.group,
   });
 }
 
@@ -26,18 +36,18 @@ Future<String?> showSideMenu(
   BuildContext context, {
   required List<SideMenuAction> actions,
   String title = 'RetroEngine',
-  String subtitle = '游戏库工具',
+  String? subtitle,
 }) {
   return showGeneralDialog<String>(
     context: context,
     barrierDismissible: true,
     barrierLabel: '次级菜单',
-    barrierColor: Colors.black.withOpacity(0.2),
+    barrierColor: Colors.black.withValues(alpha: 0.2),
     transitionDuration: const Duration(milliseconds: 240),
     pageBuilder: (context, animation, secondary) => _SideMenu(
       actions: actions,
       title: title,
-      subtitle: subtitle,
+      subtitle: subtitle ?? '',
     ),
     transitionBuilder: (context, animation, secondary, child) {
       final curved = CurvedAnimation(
@@ -97,11 +107,10 @@ class _SideMenuState extends State<_SideMenu>
   @override
   Widget build(BuildContext context) {
     final size = MediaQuery.of(context).size;
-    final landscape =
-        MediaQuery.of(context).orientation == Orientation.landscape;
-    // 横屏：约 1/4 屏宽；竖屏：约 1/4 屏面积（半屏宽），避免过于狭窄。
-    final width = (landscape ? size.width * 0.25 : size.width * 0.52)
-        .clamp(landscape ? 230.0 : 200.0, 340.0);
+    // 按可用宽度取断点，而不是只看方向：宽屏占 1/4，窄屏占一半左右。
+    final wide = size.width >= 600;
+    final width = (wide ? size.width * 0.25 : size.width * 0.52)
+        .clamp(wide ? 230.0 : 200.0, 340.0);
 
     return Align(
       alignment: Alignment.centerLeft,
@@ -115,12 +124,18 @@ class _SideMenuState extends State<_SideMenu>
               filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
               child: Container(
                 decoration: BoxDecoration(
-                  color: Colors.white.withOpacity(0.9),
+                  color: AppTheme.isDark
+                      ? AppTheme.surface.withValues(alpha: 0.94)
+                      : Colors.white.withValues(alpha: 0.9),
                   borderRadius: BorderRadius.circular(20),
-                  border: Border.all(color: Colors.white.withOpacity(0.95)),
+                  border: Border.all(
+                    color: AppTheme.isDark
+                        ? AppTheme.border
+                        : Colors.white.withValues(alpha: 0.95),
+                  ),
                   boxShadow: <BoxShadow>[
                     BoxShadow(
-                      color: Colors.black.withOpacity(0.12),
+                      color: Colors.black.withValues(alpha: 0.12),
                       blurRadius: 26,
                       offset: const Offset(4, 8),
                     ),
@@ -136,24 +151,6 @@ class _SideMenuState extends State<_SideMenu>
                         padding: const EdgeInsets.fromLTRB(10, 12, 10, 12),
                         itemCount: widget.actions.length,
                         itemBuilder: (context, index) => _item(index),
-                      ),
-                    ),
-                    const Divider(height: 1),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(18, 10, 18, 14),
-                      child: Row(
-                        children: const [
-                          Icon(Icons.touch_app_outlined,
-                              size: 13, color: AppTheme.textSecondary),
-                          SizedBox(width: 6),
-                          Expanded(
-                            child: Text(
-                              '点击空白处关闭菜单',
-                              style: TextStyle(
-                                  color: AppTheme.textSecondary, fontSize: 10.5),
-                            ),
-                          ),
-                        ],
                       ),
                     ),
                   ],
@@ -176,21 +173,18 @@ class _SideMenuState extends State<_SideMenu>
             height: 38,
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(12),
-              gradient: const LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: [AppTheme.accent, Color(0xFF8B94A3)],
+              image: const DecorationImage(
+                image: AssetImage(kAppIconAsset),
+                fit: BoxFit.cover,
               ),
               boxShadow: <BoxShadow>[
                 BoxShadow(
-                  color: AppTheme.accent.withOpacity(0.28),
+                  color: AppTheme.accent.withValues(alpha: 0.28),
                   blurRadius: 10,
                   offset: const Offset(0, 4),
                 ),
               ],
             ),
-            child: const Icon(Icons.sports_esports_outlined,
-                size: 20, color: Colors.white),
           ),
           const SizedBox(width: 12),
           Expanded(
@@ -202,20 +196,22 @@ class _SideMenuState extends State<_SideMenu>
                   widget.title,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
+                  style: TextStyle(
                     color: AppTheme.textPrimary,
                     fontSize: 15,
                     fontWeight: FontWeight.w700,
                   ),
                 ),
-                const SizedBox(height: 2),
-                Text(
-                  widget.subtitle,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                      color: AppTheme.textSecondary, fontSize: 11),
-                ),
+                if (widget.subtitle.isNotEmpty) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    widget.subtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                        color: AppTheme.textSecondary, fontSize: 11),
+                  ),
+                ],
               ],
             ),
           ),
@@ -231,6 +227,8 @@ class _SideMenuState extends State<_SideMenu>
       parent: _controller,
       curve: Interval(start, 1, curve: Curves.easeOutCubic),
     );
+    final showGroupHeader = action.group != null &&
+        (index == 0 || widget.actions[index - 1].group != action.group);
     return FadeTransition(
       opacity: animation,
       child: SlideTransition(
@@ -238,64 +236,85 @@ class _SideMenuState extends State<_SideMenu>
           begin: const Offset(0, 0.12),
           end: Offset.zero,
         ).animate(animation),
-        child: Padding(
-          padding: const EdgeInsets.only(bottom: 6),
-          child: Material(
-            color: Colors.transparent,
-            child: InkWell(
-              borderRadius: BorderRadius.circular(14),
-              onTap: () => Navigator.of(context).pop(action.id),
-              child: Ink(
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (showGroupHeader)
+              Padding(
+                padding: EdgeInsets.fromLTRB(12, index == 0 ? 0 : 10, 12, 6),
+                child: Text(
+                  action.group!,
+                  style: TextStyle(
+                    color: AppTheme.textSecondary,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 1.0,
+                  ),
                 ),
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
-                child: Row(
-                  children: [
-                    Container(
-                      width: 34,
-                      height: 34,
-                      decoration: BoxDecoration(
-                        color: AppTheme.accent.withOpacity(0.1),
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Icon(action.icon, size: 18, color: AppTheme.accent),
+              ),
+            Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: Material(
+                color: Colors.transparent,
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(14),
+                  onTap: () => Navigator.of(context).pop(action.id),
+                  child: Ink(
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(14),
                     ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            action.label,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: AppTheme.textPrimary,
-                              fontSize: 14,
-                              fontWeight: FontWeight.w600,
-                            ),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 11),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 34,
+                          height: 34,
+                          decoration: BoxDecoration(
+                            color: AppTheme.accent.withValues(alpha: 0.1),
+                            borderRadius: BorderRadius.circular(10),
                           ),
-                          const SizedBox(height: 2),
-                          Text(
-                            action.subtitle,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                                color: AppTheme.textSecondary, fontSize: 10.5),
+                          child:
+                              Icon(action.icon, size: 18, color: AppTheme.accent),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                action.label,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: AppTheme.textPrimary,
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                action.subtitle,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                    color: AppTheme.textSecondary,
+                                    fontSize: 11),
+                              ),
+                            ],
                           ),
-                        ],
-                      ),
+                        ),
+                        Icon(Icons.chevron_right,
+                            size: 18, color: AppTheme.textSecondary),
+                      ],
                     ),
-                    const Icon(Icons.chevron_right,
-                        size: 18, color: AppTheme.textSecondary),
-                  ],
+                  ),
                 ),
               ),
             ),
-          ),
+          ],
         ),
       ),
     );

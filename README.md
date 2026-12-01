@@ -2,7 +2,7 @@
 
 基于 Flutter 的 **SaveDeck 游戏库管理 + ScreenScraper 自动搜刮工具**，仅面向 Android。
 
-[GitHub 仓库](https://github.com/BanBrick-zhang/RetroEngine) · [问题反馈](https://github.com/BanBrick-zhang/RetroEngine/issues) · 当前版本：`0.1.2`
+[GitHub 仓库](https://github.com/BanBrick-zhang/RetroEngine) · [问题反馈](https://github.com/BanBrick-zhang/RetroEngine/issues) · 当前版本：`0.1.3`
 
 RetroEngine（pubspec 包名 `savedeck_toolkit`）直接读写设备共享存储中的游戏库目录，识别各平台 ROM 与 `savedeck.toml`，并从 ScreenScraper.fr 拉取封面（box-2D）、视频、简介、开发商、发售日期及 wheel、box-texture、box-3D、support-2D、fanart、mixrbv 等资源，写回配置与 `media/` 目录。
 
@@ -53,26 +53,35 @@ flutter build apk
 
 ### 1. 环境要求
 
-- Flutter 3.0.0（Dart 2.17）
-- JDK 11（项目使用 Gradle 6.7 + AGP 4.1.0，更高版本 JDK 会构建失败）
-- Android SDK Platform 31 / Build-Tools 31.0.0
+- Flutter 3.50.1（Dart 3.14）
+- JDK 17 或更高（AGP 9.x + Gradle 9.x 的硬性要求，JDK 11 已无法构建）
+- Android SDK Platform 36（Android 16）/ Build-Tools 36.0.0
+- Android NDK 由 Flutter 自动下载（r28c，满足 16 KB 页对齐要求）
+
+构建配置（`android/`）：
+
+| 项 | 值 |
+| --- | --- |
+| Gradle | 9.5.0 |
+| AGP | 9.3.1 |
+| Kotlin | 2.4.20 |
+| compileSdk / targetSdk | 36 |
+| minSdk | 24 |
+
+> `targetSdk = 36` 满足 Google Play 2026 年对新应用与更新的目标 API 要求；
+> Flutter 3.24 之后引擎原生库已按 16 KB 页大小编译，配合 NDK r28 可在
+> Android 15+ 的 16 KB 页设备上运行。
 
 ### 2. 一次性环境准备（新环境参考）
 
 ```bash
-# JDK 11
-sdk install java 11.0.23-zulu
-
-# Android cmdline-tools（需 v7.0 旧版本，新版要求 JDK 17+）
-mkdir -p /opt/android-sdk/cmdline-tools
-curl -sSL -o ct.zip https://dl.google.com/android/repository/commandlinetools-linux-8512546_latest.zip
-unzip -q ct.zip -d /opt/android-sdk/cmdline-tools
-mv /opt/android-sdk/cmdline-tools/cmdline-tools /opt/android-sdk/cmdline-tools/latest
+# JDK 17+
+sdk install java 17.0.13-zulu
 
 export ANDROID_HOME=/opt/android-sdk
 yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --sdk_root=$ANDROID_HOME --licenses
 $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --sdk_root=$ANDROID_HOME \
-  "platform-tools" "platforms;android-31" "build-tools;31.0.0"
+  "platform-tools" "platforms;android-36" "build-tools;36.0.0"
 
 flutter config --android-sdk /opt/android-sdk
 flutter doctor
@@ -80,8 +89,9 @@ flutter doctor
 
 > 说明：
 > - 当前 release 包使用 debug 签名（模板默认配置），正式发布前请在
->   `android/app/build.gradle` 中配置自己的签名。
-> - 若构建报 `init.gradle` 语法错误，检查 `/root/.gradle/init.gradle` 的仓库配置。
+>   `android/app/build.gradle.kts` 中配置自己的签名。
+> - 若构建报仓库解析失败，检查 `/root/.gradle/init.gradle` 是否注入了自定义
+>   maven 仓库——Gradle 9 默认「以 settings 仓库为准」，会被这类脚本干扰。
 
 ### 3. 运行测试
 
@@ -108,7 +118,8 @@ flutter test
 │   │   ├── toml_service.dart         savedeck.toml 解析与序列化
 │   │   ├── library_service.dart      文件系统、权限、ROM 扫描、哈希、下载
 │   │   ├── screenscraper_service.dart  ScreenScraper API v2 客户端
-│   │   ├── preferences_service.dart   设置持久化
+│   │   ├── preferences_service.dart   设置持久化（密码走加密存储）
+│   │   ├── secure_store.dart          Keystore/Keychain 加密存储与明文迁移
 │   │   ├── background_scrape_service.dart  后台搜刮队列与进度
 │   │   └── version_service.dart       读取 pubspec 版本号
 │   ├── screens                       游戏库 / 详情 / 设置 / 文件浏览器
@@ -170,40 +181,26 @@ mixrbv = "media/示例游戏/mixrbv-7ca294ab-8018-45cd-9fc7-481d6b504bb3.png"
 
 ## 五、ScreenScraper 搜刮
 
-源码与仓库中**不包含**任何 ScreenScraper 开发者凭据。开发者凭据只能在构建期注入：
+源码与安装包中**不包含**任何 ScreenScraper 开发者凭据。ScreenScraper 的 API 要求
+每个调用方携带一对 `devid` / `devpassword`，这属于**使用者自己**的凭据：在
+[screenscraper.fr](https://www.screenscraper.fr/membreinscription.php) 注册开发者账号
+（免费）后即可获得。
 
-1. 构建注入（推荐分发时使用）：`android/app/build.gradle` 会读取环境变量
-   `SS_DEV_ID` / `SS_DEV_PASSWORD`（或 `android/local.properties` 中的同名键），
-   自动以 dart-define 形式传给 Dart 编译器，无需额外命令行参数：
+- 首次使用请到「设置 → ScreenScraper 账号」填写**开发者 ID** 与**开发者密码**，
+  保存后即可搜刮与「测试连接」；
+- 开发者密码保存在加密存储（Android Keystore / iOS Keychain）中，不写入普通
+  SharedPreferences，也不进入系统备份；
+- 未填写时搜刮入口会提示引导，而不是回落到任何内置账号——这样每个使用者消耗的是
+  自己的配额，也不会因为某个共享账号被封禁而导致全体不可用。
 
-   ```bash
-   SS_DEV_ID=<你的 devid> SS_DEV_PASSWORD=<你的 devpassword> flutter build apk
-   ```
-
-   也可以直接使用命令行参数（优先级最高）：
-
-   ```bash
-   flutter build apk \
-     --dart-define=SS_DEV_ID=<你的 devid> \
-     --dart-define=SS_DEV_PASSWORD=<你的 devpassword>
-   ```
-
-   写入 `android/local.properties`（该文件不入库）后，直接 `flutter build apk`
-   即可完成注入：
-
-   ```properties
-   SS_DEV_ID=<你的 devid>
-   SS_DEV_PASSWORD=<你的 devpassword>
-   ```
-
-个人 ScreenScraper 账号（用户名，非邮箱）为**可选**，在「设置 → ScreenScraper 账号」中
-填写后可提升配额，留空则匿名访问。应用内**不再提供**开发者凭据填写入口。
+个人 ScreenScraper 账号（用户名，非邮箱）为**可选**，填写后可提升配额，留空则匿名访问。
 
 搜刮流程：
 
 1. 平台 `systemeid` 来自 `assets/screenscraper_systems.json`，该文件由
    `systemesListe.php` 生成，可运行
-   `SS_DEV_ID=<devid> SS_DEV_PASSWORD=<devpassword> dart run tool/fetch_screenscraper_systems.dart` 刷新；
+   `SS_DEV_ID=<devid> SS_DEV_PASSWORD=<devpassword> dart run tool/fetch_screenscraper_systems.dart` 刷新
+   （脚本仅开发期使用，凭据不会进入应用）；
 2. 用 `jeuRecherche.php` 按 `recherche` + `systemeid` 搜索，结果全部展示供用户手动选择；
 3. 选定后通过 `jeuInfos.php` 获取完整详情：box-2D 封面、`video-normalized` 视频、
    简介（默认 en）、开发商（`developpeur`）与发售日期（`dates`，优先 jp、us），以及
@@ -231,6 +228,23 @@ mixrbv = "media/示例游戏/mixrbv-7ca294ab-8018-45cd-9fc7-481d6b504bb3.png"
   目录已自动保存，会自动重新扫描，无需重新选择。
 
 ## 八、版本记录
+
+### 0.3.0
+
+- 工具链升级：Flutter 3.50.1 / Dart 3.14、Gradle 9.5、AGP 9.3.1、Kotlin 2.4.20，
+  JDK 要求提升到 17+，`compileSdk` / `targetSdk` 升到 36，`minSdk` 24，
+  满足 Google Play 2026 目标 API 要求与 Android 15+ 的 16 KB 页兼容。
+- 密码与 API Key 改用 `flutter_secure_storage`（Android Keystore / iOS Keychain），
+  首次读取时自动把旧的明文 SharedPreferences 值迁移并删除明文。
+- 关闭系统自动备份（`allowBackup=false`）并补充 cloud-backup / device-transfer
+  排除规则，凭据不会再进入备份或换机迁移。
+- ScreenScraper 开发者凭据不再随包分发，改由用户在「设置 → ScreenScraper 账号」
+  自行填写（加密保存），避免共享账号配额耗尽与被逆向提取。
+
+### 0.2.0
+
+- 云存档支持 WebDAV 上传、下载与双向同步，新增云存档页面与冲突处理。
+- 设置页新增云存档、翻译与账号分区，偏好持久化改为异步读写。
 
 ### 0.1.2
 

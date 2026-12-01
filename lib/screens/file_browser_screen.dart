@@ -117,7 +117,7 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
             padding: const EdgeInsets.only(bottom: 8, left: 16, right: 16),
             child: Text(
               _currentPath,
-              style: const TextStyle(color: AppTheme.textSecondary, fontSize: 11),
+              style: TextStyle(color: AppTheme.textSecondary, fontSize: 11),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
             ),
@@ -125,16 +125,16 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
         ),
       ),
       body: _loading
-          ? const Center(child: CircularProgressIndicator(color: AppTheme.accent))
+          ? Center(child: CircularProgressIndicator(color: AppTheme.accent))
           : _error != null
               ? Center(
                   child: Padding(
                     padding: const EdgeInsets.all(32),
-                    child: Text(_error!, style: const TextStyle(color: AppTheme.danger)),
+                    child: Text(_error!, style: TextStyle(color: AppTheme.danger)),
                   ),
                 )
               : _items.isEmpty
-                  ? const Center(
+                  ? Center(
                       child: Text('这里没有可显示的内容',
                           style: TextStyle(color: AppTheme.textSecondary)),
                     )
@@ -161,14 +161,14 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
                               Expanded(
                                 child: Text(
                                   name,
-                                  style: const TextStyle(
+                                  style: TextStyle(
                                       color: AppTheme.textPrimary, fontSize: 14),
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                 ),
                               ),
                               if (isDir)
-                                const Icon(Icons.chevron_right,
+                                Icon(Icons.chevron_right,
                                     size: 18, color: AppTheme.textSecondary),
                             ],
                           ),
@@ -193,12 +193,12 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
       context: context,
       builder: (context) => AlertDialog(
         backgroundColor: AppTheme.surface,
-        title: const Text('输入路径',
+        title: Text('输入路径',
             style: TextStyle(color: AppTheme.textPrimary, fontSize: 17)),
         content: TextField(
           controller: _pathController,
           autofocus: true,
-          style: const TextStyle(color: AppTheme.textPrimary),
+          style: TextStyle(color: AppTheme.textPrimary),
           decoration: const InputDecoration(hintText: '/storage/emulated/0/...'),
         ),
         actions: [

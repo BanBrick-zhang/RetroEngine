@@ -49,7 +49,7 @@ class TranslationService {
       translate(text, target: containsChinese(text) ? english : chinese);
 
   static Future<String> translate(String text, {required int target}) async {
-    final key = (await PreferencesService.translateKey)?.trim() ?? '';
+    final key = (await PreferencesService.translateKey).trim();
     if (key.isEmpty) {
       throw const TranslationException('请先在「设置 → 翻译」中填写接口 KEY');
     }

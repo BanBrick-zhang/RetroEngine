@@ -8,78 +8,72 @@ import 'package:path/path.dart' as p;
 import '../models/library.dart';
 import '../models/scrape_options.dart';
 import 'library_service.dart';
+import 'preferences_service.dart';
 import 'toml_service.dart';
 
 /// ScreenScraper 开发者凭据配置。
 ///
-/// 公开仓库不应硬编码真实凭据，凭据在**构建时**注入，二选一：
+/// ScreenScraper 的 API 要求每个调用方携带一对 `devid` / `devpassword`。
+/// 这些凭据属于**每个用户自己**（在 screenscraper.fr 注册开发者账号后免费获得），
+/// 因此不再随安装包内置：
 ///
-/// ```
-/// # 1. 环境变量（或写入 android/local.properties），直接 flutter build apk 即可
-/// SS_DEV_ID=<devid> SS_DEV_PASSWORD=<devpassword> flutter build apk
-///
-/// # 2. 命令行 --dart-define
-/// flutter build apk \
-///   --dart-define=SS_DEV_ID=<devid> \
-///   --dart-define=SS_DEV_PASSWORD=<devpassword>
-/// ```
-///
-/// 开发者凭据只能在构建期注入，应用内不提供填写入口；
-/// 源码与版本库中不包含任何真实凭据。
+/// * 应用内不打包任何开发者凭据，避免所有安装共用同一账号导致配额耗尽、
+///   账号被滥用，以及被逆向从 APK 中提取；
+/// * 用户在「设置 → ScreenScraper」填写自己的开发者 ID / 密码后才会启用搜刮；
+/// * 开发者密码保存在加密存储（Android Keystore / iOS Keychain）中。
 class ScreenscraperConfig {
-  /// 构建期注入的开发者 ID（dart-define / 构建环境变量 `SS_DEV_ID`）。
-  static const String buildDevId = String.fromEnvironment('SS_DEV_ID');
-
-  /// 构建期注入的开发者密码（dart-define / 构建环境变量 `SS_DEV_PASSWORD`）。
-  static const String buildDevPassword =
-      String.fromEnvironment('SS_DEV_PASSWORD');
-
   /// 搜刮默认语言（简介等文本优先 en）。
   static const String defaultLanguage = 'en';
-
-  /// 是否具备可用的开发者凭据。
-  static bool get hasBuildCredentials =>
-      buildDevId.isNotEmpty && buildDevPassword.isNotEmpty;
 }
 
 /// ScreenScraper.fr API v2 客户端。
 ///
-/// 开发者凭据使用构建期注入值（调用方传入值仅供测试覆盖）；
-/// 用户账号为可选（填写后可提升配额），未配置时以匿名访客身份调用。
+/// 开发者凭据由用户自行填写（见 [ScreenscraperConfig]）；
+/// 个人账号为可选（填写后可提升配额），未配置时以匿名访客身份调用。
 class ScreenscraperService {
   static const String host = 'api.screenscraper.fr';
 
   final String username;
   final String password;
   final String preferredLanguage;
-  final String devIdOverride;
-  final String devPasswordOverride;
+
+  /// 用户自己的 ScreenScraper 开发者 ID。
+  final String devId;
+
+  /// 用户自己的 ScreenScraper 开发者密码。
+  final String devPassword;
 
   ScreenscraperService({
-    String? username,
-    String? password,
+    required this.devId,
+    required this.devPassword,
+    this.username = '',
+    this.password = '',
     this.preferredLanguage = ScreenscraperConfig.defaultLanguage,
-    String? devId,
-    String? devPassword,
-  })  : username = username ?? '',
-        password = password ?? '',
-        devIdOverride = (devId == null || devId.isEmpty)
-            ? ScreenscraperConfig.buildDevId
-            : devId,
-        devPasswordOverride = (devPassword == null || devPassword.isEmpty)
-            ? ScreenscraperConfig.buildDevPassword
-            : devPassword {
-    if (!hasDevCredentials) {
+  }) {
+    if (devId.isEmpty || devPassword.isEmpty) {
       throw const SsException(
-        '当前安装包未内置 ScreenScraper 开发者凭据。\n'
-        '请在构建时通过环境变量（SS_DEV_ID / SS_DEV_PASSWORD，可写入 '
-        'android/local.properties）或 --dart-define 注入后重新打包。',
+        '尚未配置 ScreenScraper 开发者凭据。\n'
+        '请到「设置 → ScreenScraper」填写你自己的开发者 ID / 密码'
+        '（在 screenscraper.fr 注册开发者账号后免费获取）。',
       );
     }
   }
 
-  bool get hasDevCredentials =>
-      devIdOverride.isNotEmpty && devPasswordOverride.isNotEmpty;
+  /// 从已保存的应用设置构造服务；缺少开发者凭据时抛出 [SsException]。
+  static Future<ScreenscraperService> fromSettings() async {
+    final devId = await PreferencesService.ssDevId;
+    final devPassword = await PreferencesService.ssDevPassword;
+    final username = await PreferencesService.ssUsername;
+    final password = await PreferencesService.ssPassword;
+    final language = await PreferencesService.language;
+    return ScreenscraperService(
+      devId: devId.trim(),
+      devPassword: devPassword.trim(),
+      username: username ?? '',
+      password: password,
+      preferredLanguage: language,
+    );
+  }
 
   bool get hasUserAccount => username.isNotEmpty && password.isNotEmpty;
 
@@ -90,8 +84,8 @@ class ScreenscraperService {
   /// 匿名访问时携带空 ssid/sspassword 会被服务端判为无效用户。
   /// 已实测 softname 为可选参数，这里不发送。
   Map<String, String> get _auth => <String, String>{
-        'devid': devIdOverride,
-        'devpassword': devPasswordOverride,
+        'devid': devId,
+        'devpassword': devPassword,
         'output': 'json',
         if (hasUserAccount) 'ssid': username,
         if (hasUserAccount) 'sspassword': password,
@@ -271,7 +265,7 @@ class ScreenscraperService {
     final response = await _getWithRetry(uri);
     final safeUrl = uri
         .toString()
-        .replaceAll('devpassword=${Uri.encodeComponent(devPasswordOverride)}',
+        .replaceAll('devpassword=${Uri.encodeComponent(devPassword)}',
             'devpassword=***')
         .replaceAll('sspassword=${Uri.encodeComponent(password)}',
             'sspassword=***');
@@ -383,10 +377,10 @@ class ScreenscraperService {
 
   /// 资源下载时展示给用户的中文名称。
   static const Map<String, String> resourceLabels = <String, String>{
-    'wheel': '轮播图',
-    'box-texture': '整体包装',
+    'wheel': 'Logo',
+    'box-texture': '卡带盒',
     'box-3D': '3D 封面',
-    'support-2D': '游戏卡带',
+    'support-2D': '卡带',
     'fanart': '同人图',
     'mixrbv': '全家福',
   };

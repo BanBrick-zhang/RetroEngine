@@ -155,11 +155,11 @@ class _LibraryEditScreenState extends State<LibraryEditScreen> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const Icon(Icons.error_outline,
+                Icon(Icons.error_outline,
                     color: AppTheme.danger, size: 40),
                 const SizedBox(height: 12),
                 Text(_error!,
-                    style: const TextStyle(
+                    style: TextStyle(
                         color: AppTheme.textPrimary, fontSize: 13)),
                 const SizedBox(height: 12),
                 FilledButton(onPressed: _load, child: const Text('重试')),
@@ -175,7 +175,7 @@ class _LibraryEditScreenState extends State<LibraryEditScreen> {
           child: GlassCard(
             child: Column(
               mainAxisSize: MainAxisSize.min,
-              children: const [
+              children: [
                 Icon(Icons.folder_off_outlined,
                     size: 44, color: AppTheme.textSecondary),
                 SizedBox(height: 14),
@@ -213,7 +213,7 @@ class _LibraryEditScreenState extends State<LibraryEditScreen> {
             children: [
               Row(
                 children: [
-                  const Icon(Icons.folder_shared_outlined,
+                  Icon(Icons.folder_shared_outlined,
                       size: 16, color: AppTheme.accent),
                   const SizedBox(width: 8),
                   Expanded(
@@ -221,7 +221,7 @@ class _LibraryEditScreenState extends State<LibraryEditScreen> {
                       _path!,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
+                      style: TextStyle(
                           color: AppTheme.textPrimary, fontSize: 12),
                     ),
                   ),
@@ -230,14 +230,14 @@ class _LibraryEditScreenState extends State<LibraryEditScreen> {
               const SizedBox(height: 8),
               Text(
                 '共 ${_platforms.length} 个平台 · $gameCount 款游戏',
-                style: const TextStyle(
+                style: TextStyle(
                     color: AppTheme.textSecondary, fontSize: 11),
               ),
             ],
           ),
         ),
         const SizedBox(height: 12),
-        const Text(
+        Text(
           '重命名仅修改 savedeck.toml 中的平台显示名，不会改动目录名；'
           '排序会写入各平台的 sort 字段，决定游戏库中的展示顺序。',
           style: TextStyle(
@@ -248,10 +248,10 @@ class _LibraryEditScreenState extends State<LibraryEditScreen> {
           GlassCard(
             child: Column(
               children: [
-                const Icon(Icons.create_new_folder_outlined,
+                Icon(Icons.create_new_folder_outlined,
                     size: 40, color: AppTheme.textSecondary),
                 const SizedBox(height: 12),
-                const Text(
+                Text(
                   '还没有可管理的平台',
                   style: TextStyle(color: AppTheme.textPrimary, fontSize: 14),
                 ),
@@ -279,7 +279,7 @@ class _LibraryEditScreenState extends State<LibraryEditScreen> {
         ],
         if (_busy) ...[
           const SizedBox(height: 18),
-          const Center(
+          Center(
             child: SizedBox(
               width: 18,
               height: 18,
@@ -308,12 +308,12 @@ class _LibraryEditScreenState extends State<LibraryEditScreen> {
                 height: 30,
                 alignment: Alignment.center,
                 decoration: BoxDecoration(
-                  color: AppTheme.accent.withOpacity(0.1),
+                  color: AppTheme.accent.withValues(alpha: 0.1),
                   borderRadius: BorderRadius.circular(9),
                 ),
                 child: Text(
                   '${index + 1}',
-                  style: const TextStyle(
+                  style: TextStyle(
                       color: AppTheme.accent,
                       fontSize: 12,
                       fontWeight: FontWeight.w700),
@@ -332,14 +332,14 @@ class _LibraryEditScreenState extends State<LibraryEditScreen> {
                             platform.platform,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
+                            style: TextStyle(
                                 color: AppTheme.textPrimary,
                                 fontSize: 14,
                                 fontWeight: FontWeight.w600),
                           ),
                         ),
                         if (!platform.hasToml)
-                          const Padding(
+                          Padding(
                             padding: EdgeInsets.only(left: 6),
                             child: Icon(Icons.auto_awesome_outlined,
                                 size: 13, color: AppTheme.warning),
@@ -352,7 +352,7 @@ class _LibraryEditScreenState extends State<LibraryEditScreen> {
                       '${p.basename(platform.directory)}',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
+                      style: TextStyle(
                           color: AppTheme.textSecondary, fontSize: 11),
                     ),
                     const SizedBox(height: 2),
@@ -374,7 +374,7 @@ class _LibraryEditScreenState extends State<LibraryEditScreen> {
                                     '${_emulatorFor(platform)!.core == null ? '' : ' · ${_emulatorFor(platform)!.core}'}',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
+                            style: TextStyle(
                                 color: AppTheme.textSecondary, fontSize: 11),
                           ),
                         ),
@@ -386,7 +386,7 @@ class _LibraryEditScreenState extends State<LibraryEditScreen> {
               PopupMenuButton<String>(
                 tooltip: '排序',
                 enabled: !_busy,
-                icon: const Icon(Icons.swap_vert,
+                icon: Icon(Icons.swap_vert,
                     size: 20, color: AppTheme.textSecondary),
                 onSelected: (value) {
                   if (value == 'up') {
@@ -417,19 +417,19 @@ class _LibraryEditScreenState extends State<LibraryEditScreen> {
             children: [
               TextButton.icon(
                 onPressed: _busy ? null : () => _editPlatform(platform),
-                icon: const Icon(Icons.drive_file_rename_outline,
+                icon: Icon(Icons.drive_file_rename_outline,
                     size: 16, color: AppTheme.accent),
                 label: const Text('重命名 / 排序'),
               ),
               TextButton.icon(
                 onPressed: _busy ? null : () => _importRom(platform),
-                icon: const Icon(Icons.videogame_asset_outlined,
+                icon: Icon(Icons.videogame_asset_outlined,
                     size: 16, color: AppTheme.accent),
                 label: const Text('导入 ROM'),
               ),
               TextButton.icon(
                 onPressed: _busy ? null : () => _pickEmulator(platform),
-                icon: const Icon(Icons.memory_outlined,
+                icon: Icon(Icons.memory_outlined,
                     size: 16, color: AppTheme.accent),
                 label: Text(_emulatorFor(platform) == null ? '设置模拟器' : '更换模拟器'),
               ),
@@ -448,7 +448,7 @@ class _LibraryEditScreenState extends State<LibraryEditScreen> {
       context: context,
       builder: (context) => AlertDialog(
         backgroundColor: AppTheme.surface,
-        title: const Text('编辑平台',
+        title: Text('编辑平台',
             style: TextStyle(color: AppTheme.textPrimary, fontSize: 17)),
         content: Column(
           mainAxisSize: MainAxisSize.min,
@@ -456,7 +456,7 @@ class _LibraryEditScreenState extends State<LibraryEditScreen> {
             TextField(
               controller: nameController,
               autofocus: true,
-              style: const TextStyle(color: AppTheme.textPrimary),
+              style: TextStyle(color: AppTheme.textPrimary),
               decoration: const InputDecoration(
                 labelText: '平台名称',
                 hintText: '例如：GBA、PS2',
@@ -465,7 +465,7 @@ class _LibraryEditScreenState extends State<LibraryEditScreen> {
             const SizedBox(height: 12),
             TextField(
               controller: sortController,
-              style: const TextStyle(color: AppTheme.textPrimary),
+              style: TextStyle(color: AppTheme.textPrimary),
               decoration: const InputDecoration(
                 labelText: '排序',
                 hintText: '例如：001，留空则不设置',
@@ -515,12 +515,12 @@ class _LibraryEditScreenState extends State<LibraryEditScreen> {
       context: context,
       builder: (context) => AlertDialog(
         backgroundColor: AppTheme.surface,
-        title: const Text('添加平台',
+        title: Text('添加平台',
             style: TextStyle(color: AppTheme.textPrimary, fontSize: 17)),
         content: TextField(
           controller: controller,
           autofocus: true,
-          style: const TextStyle(color: AppTheme.textPrimary),
+          style: TextStyle(color: AppTheme.textPrimary),
           decoration: const InputDecoration(
             labelText: '平台目录名称',
             hintText: '例如：GBA、FC、PSX',

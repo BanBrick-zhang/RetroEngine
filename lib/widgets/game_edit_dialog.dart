@@ -4,10 +4,13 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 
+import '../models/emulator.dart';
 import '../models/library.dart';
 import '../models/resource_fields.dart';
 import '../models/scrape_options.dart';
 import '../services/background_scrape_service.dart';
+import '../services/emulator_service.dart';
+import 'emulator_picker.dart';
 import '../services/library_service.dart';
 import '../services/preferences_service.dart';
 import '../services/screenscraper_service.dart';
@@ -85,6 +88,9 @@ class _GameEditDialogState extends State<GameEditDialog> {
 
   bool _busy = false;
   String? _status;
+
+  /// 当前平台的默认启动模拟器（可在弹窗内修改）。
+  EmulatorConfig? _emulator;
   String? _remoteStatus;
   double _remoteProgress = 0;
   String? _lastRemoteState;
@@ -110,6 +116,7 @@ class _GameEditDialogState extends State<GameEditDialog> {
     _fanart = TextEditingController(text: game.fanart ?? '');
     _mixrbv = TextEditingController(text: game.mixrbv ?? '');
     BackgroundScrapeService.instance.addListener(_onScrapeChanged);
+    _loadEmulator();
   }
 
   @override
@@ -138,6 +145,28 @@ class _GameEditDialogState extends State<GameEditDialog> {
     super.dispose();
   }
 
+  Future<void> _loadEmulator() async {
+    final config =
+        await EmulatorService.instance.configFor(widget.platform.platform);
+    if (!mounted) return;
+    setState(() => _emulator = config);
+  }
+
+  Future<void> _pickEmulator() async {
+    final result = await showEmulatorPicker(
+      context,
+      platformName: widget.platform.platform,
+      initial: _emulator,
+    );
+    if (!mounted || result == null) return;
+    await EmulatorService.instance.saveConfig(
+      widget.platform.platform,
+      result.removed ? null : result.config,
+    );
+    if (!mounted) return;
+    setState(() => _emulator = result.removed ? null : result.config);
+  }
+
   /// 监听当前游戏的后台下载进度，完成后把结果同步回输入框。
   void _onScrapeChanged() {
     if (!mounted) return;
@@ -160,16 +189,8 @@ class _GameEditDialogState extends State<GameEditDialog> {
     }
   }
 
-  Future<ScreenscraperService> _service() async {
-    final username = await PreferencesService.ssUsername;
-    final password = await PreferencesService.ssPassword;
-    final language = await PreferencesService.language;
-    return ScreenscraperService(
-      username: username,
-      password: password,
-      preferredLanguage: language,
-    );
-  }
+  Future<ScreenscraperService> _service() =>
+      ScreenscraperService.fromSettings();
 
   String get _romPathHint =>
       _file.text.trim().isEmpty ? '（未填写文件）' : _file.text.trim();
@@ -281,9 +302,9 @@ class _GameEditDialogState extends State<GameEditDialog> {
       context: context,
       builder: (dialogContext) => AlertDialog(
         backgroundColor: AppTheme.surface,
-        title: const Text('删除游戏',
+        title: Text('删除游戏',
             style: TextStyle(color: AppTheme.textPrimary)),
-        content: const Text('将从 savedeck.toml 中移除该条目，媒体文件也会一并删除（ROM 保留）。',
+        content: Text('将从 savedeck.toml 中移除该条目，媒体文件也会一并删除（ROM 保留）。',
             style: TextStyle(color: AppTheme.textSecondary)),
         actions: [
           TextButton(
@@ -291,7 +312,7 @@ class _GameEditDialogState extends State<GameEditDialog> {
               child: const Text('取消')),
           TextButton(
             onPressed: () => Navigator.pop(dialogContext, true),
-            child: const Text('删除', style: TextStyle(color: AppTheme.danger)),
+            child: Text('删除', style: TextStyle(color: AppTheme.danger)),
           ),
         ],
       ),
@@ -318,21 +339,21 @@ class _GameEditDialogState extends State<GameEditDialog> {
       builder: (dialogContext) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
           backgroundColor: AppTheme.surface,
-          title: const Text('删除媒体资源',
+          title: Text('删除媒体资源',
               style: TextStyle(color: AppTheme.textPrimary)),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text('选择要删除的内容：',
+                Text('选择要删除的内容：',
                     style:
                         TextStyle(color: AppTheme.textSecondary, fontSize: 12)),
                 CheckboxListTile(
                   dense: true,
                   contentPadding: EdgeInsets.zero,
                   activeColor: AppTheme.accent,
-                  title: const Text('封面图片',
+                  title: Text('封面图片',
                       style:
                           TextStyle(color: AppTheme.textPrimary, fontSize: 13)),
                   value: cover,
@@ -342,7 +363,7 @@ class _GameEditDialogState extends State<GameEditDialog> {
                   dense: true,
                   contentPadding: EdgeInsets.zero,
                   activeColor: AppTheme.accent,
-                  title: const Text('游戏视频',
+                  title: Text('游戏视频',
                       style:
                           TextStyle(color: AppTheme.textPrimary, fontSize: 13)),
                   value: video,
@@ -352,7 +373,7 @@ class _GameEditDialogState extends State<GameEditDialog> {
                   dense: true,
                   contentPadding: EdgeInsets.zero,
                   activeColor: AppTheme.accent,
-                  title: const Text('其他图片资源（wheel/fanart 等）',
+                  title: Text('其他图片资源（wheel/fanart 等）',
                       style:
                           TextStyle(color: AppTheme.textPrimary, fontSize: 13)),
                   value: resources,
@@ -362,7 +383,7 @@ class _GameEditDialogState extends State<GameEditDialog> {
                   dense: true,
                   contentPadding: EdgeInsets.zero,
                   activeColor: AppTheme.accent,
-                  title: const Text('游戏简介',
+                  title: Text('游戏简介',
                       style:
                           TextStyle(color: AppTheme.textPrimary, fontSize: 13)),
                   value: description,
@@ -377,7 +398,7 @@ class _GameEditDialogState extends State<GameEditDialog> {
                 child: const Text('取消')),
             TextButton(
               onPressed: () => Navigator.pop(dialogContext, true),
-              child: const Text('删除',
+              child: Text('删除',
                   style: TextStyle(color: AppTheme.danger)),
             ),
           ],
@@ -430,19 +451,21 @@ class _GameEditDialogState extends State<GameEditDialog> {
   @override
   Widget build(BuildContext context) {
     final size = MediaQuery.of(context).size;
-    final landscape =
-        MediaQuery.of(context).orientation == Orientation.landscape;
+    // 宽屏（平板横屏 / 桌面）才用大对话框，窄屏保留边距；
+    // 高度小于 480 时（手机横屏）进一步压掉上下留白。
+    final wide = size.width >= 900;
+    final shortScreen = size.height < 480;
     return Dialog(
       backgroundColor: AppTheme.surface,
       insetPadding: EdgeInsets.symmetric(
-        horizontal: landscape ? 24 : 16,
-        vertical: landscape ? 10 : 16,
+        horizontal: wide ? 24 : 16,
+        vertical: shortScreen ? 8 : 16,
       ),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
       child: ConstrainedBox(
         constraints: BoxConstraints(
-          maxWidth: landscape ? 1080 : 720,
-          maxHeight: size.height * (landscape ? 0.96 : 0.9),
+          maxWidth: wide ? 1080 : 720,
+          maxHeight: size.height * (shortScreen ? 0.96 : 0.9),
         ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -506,9 +529,9 @@ class _GameEditDialogState extends State<GameEditDialog> {
                 children: [
                   TextButton.icon(
                     onPressed: _busy ? null : _delete,
-                    icon: const Icon(Icons.delete_outline,
+                    icon: Icon(Icons.delete_outline,
                         size: 16, color: AppTheme.danger),
-                    label: const Text('删除游戏',
+                    label: Text('删除游戏',
                         style: TextStyle(color: AppTheme.danger, fontSize: 13)),
                   ),
                   const Spacer(),
@@ -542,14 +565,14 @@ class _GameEditDialogState extends State<GameEditDialog> {
           padding: const EdgeInsets.fromLTRB(16, 10, 8, 10),
           child: Row(
             children: [
-              const Icon(Icons.edit_note, size: 20, color: AppTheme.accent),
+              Icon(Icons.edit_note, size: 20, color: AppTheme.accent),
               const SizedBox(width: 8),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    const Text(
+                    Text(
                       '编辑游戏',
                       style: TextStyle(
                           color: AppTheme.textPrimary,
@@ -560,7 +583,7 @@ class _GameEditDialogState extends State<GameEditDialog> {
                       _romPathHint,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
+                      style: TextStyle(
                           color: AppTheme.textSecondary, fontSize: 11),
                     ),
                   ],
@@ -569,7 +592,6 @@ class _GameEditDialogState extends State<GameEditDialog> {
               if (compact)
                 IconButton(
                   tooltip: '手动搜刮',
-                  visualDensity: VisualDensity.compact,
                   icon: const Icon(Icons.search, size: 20),
                   onPressed: _busy ? null : _showManualSearch,
                 )
@@ -585,13 +607,11 @@ class _GameEditDialogState extends State<GameEditDialog> {
                 ),
               IconButton(
                 tooltip: '删除媒体资源',
-                visualDensity: VisualDensity.compact,
                 icon: const Icon(Icons.delete_sweep_outlined, size: 20),
                 onPressed: _busy ? null : _deleteMedia,
               ),
               IconButton(
                 tooltip: '关闭',
-                visualDensity: VisualDensity.compact,
                 icon: const Icon(Icons.close, size: 20),
                 onPressed: () =>
                     Navigator.of(context).pop(GameEditOutcome.cancelled),
@@ -621,6 +641,7 @@ class _GameEditDialogState extends State<GameEditDialog> {
             icon: Icons.business_outlined),
         _field('发售日期（dates）', _releaseDate, icon: Icons.event_outlined),
         _field('启动指令', _launch, icon: Icons.terminal_outlined),
+        _emulatorTile(),
         _field('ID（UUID）', _id, icon: Icons.fingerprint_outlined),
         const SizedBox(height: 6),
         _sectionTitle('游戏简介',
@@ -634,7 +655,7 @@ class _GameEditDialogState extends State<GameEditDialog> {
         TextField(
           controller: _description,
           maxLines: 6,
-          style: const TextStyle(color: AppTheme.textPrimary, fontSize: 14),
+          style: TextStyle(color: AppTheme.textPrimary, fontSize: 14),
           decoration: const InputDecoration(hintText: '搜刮或手动填写游戏简介…'),
         ),
       ];
@@ -642,7 +663,7 @@ class _GameEditDialogState extends State<GameEditDialog> {
   /// 右列：封面、视频与其他资源路径。
   List<Widget> _mediaFields() => [
         _sectionTitle('媒体资源'),
-        const Text(
+        Text(
           '路径相对游戏库的平台目录，例如 media/游戏名/cover-<UUID>.webp；留空表示不使用该资源。'
           '可点击顶部「手动搜刮」自动填写。',
           style:
@@ -657,6 +678,21 @@ class _GameEditDialogState extends State<GameEditDialog> {
               _resourceControllers[tag]!,
               icon: _resourceIcons[tag]),
       ];
+
+  Widget _emulatorTile() {
+    final label = _emulator == null
+        ? '未设置，启动时提示选择'
+        : '${_emulator!.label}${_emulator!.core == null ? '' : ' · ${_emulator!.core}'}';
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: OutlinedButton.icon(
+        onPressed: _busy ? null : _pickEmulator,
+        icon: const Icon(Icons.sports_esports_outlined, size: 18),
+        label: Text('默认模拟器：$label',
+            maxLines: 1, overflow: TextOverflow.ellipsis),
+      ),
+    );
+  }
 
   Widget _sectionTitle(String title, {Widget? trailing}) {
     return Padding(
@@ -714,7 +750,7 @@ class _GameEditDialogState extends State<GameEditDialog> {
                 minHeight: 3,
                 backgroundColor: AppTheme.border,
                 valueColor:
-                    const AlwaysStoppedAnimation<Color>(AppTheme.accent),
+                    AlwaysStoppedAnimation<Color>(AppTheme.accent),
               ),
             ],
           ],
@@ -753,11 +789,11 @@ class _GameEditDialogState extends State<GameEditDialog> {
       padding: const EdgeInsets.only(bottom: 10),
       child: TextField(
         controller: controller,
-        style: const TextStyle(color: AppTheme.textPrimary, fontSize: 14),
+        style: TextStyle(color: AppTheme.textPrimary, fontSize: 14),
         decoration: InputDecoration(
           labelText: label,
           labelStyle:
-              const TextStyle(color: AppTheme.textSecondary, fontSize: 12),
+              TextStyle(color: AppTheme.textSecondary, fontSize: 12),
           prefixIcon: icon == null
               ? null
               : Icon(icon, size: 18, color: AppTheme.textSecondary),
@@ -774,7 +810,6 @@ class _GameEditDialogState extends State<GameEditDialog> {
     return IconButton(
       tooltip: tooltip,
       iconSize: 18,
-      visualDensity: VisualDensity.compact,
       color: AppTheme.textSecondary,
       icon: const Icon(Icons.translate),
       onPressed: onPressed,
@@ -884,13 +919,13 @@ class _GameEditDialogState extends State<GameEditDialog> {
       context: context,
       builder: (dialogContext) => AlertDialog(
         backgroundColor: AppTheme.surface,
-        title: const Text('应用翻译后的名称？',
+        title: Text('应用翻译后的名称？',
             style: TextStyle(color: AppTheme.textPrimary, fontSize: 17)),
         content: Text(
           '搜索使用的英文名：$translatedName\n'
           '当前游戏名称：$currentName\n\n'
           '默认保留当前名称。',
-          style: const TextStyle(color: AppTheme.textSecondary, fontSize: 13),
+          style: TextStyle(color: AppTheme.textSecondary, fontSize: 13),
         ),
         actions: [
           TextButton(
@@ -970,7 +1005,7 @@ class _GameEditDialogState extends State<GameEditDialog> {
               Padding(
                 padding: const EdgeInsets.all(16),
                 child: Text('选择匹配的游戏（共 ${candidates.length} 条）',
-                    style: const TextStyle(
+                    style: TextStyle(
                         color: AppTheme.textPrimary,
                         fontSize: 16,
                         fontWeight: FontWeight.w600)),
@@ -986,7 +1021,7 @@ class _GameEditDialogState extends State<GameEditDialog> {
                     return ListTile(
                       title: Text(item.name,
                           style:
-                              const TextStyle(color: AppTheme.textPrimary)),
+                              TextStyle(color: AppTheme.textPrimary)),
                       subtitle: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
@@ -994,12 +1029,12 @@ class _GameEditDialogState extends State<GameEditDialog> {
                             [item.region, item.systemName]
                                 .where((e) => e != null)
                                 .join(' · '),
-                            style: const TextStyle(
+                            style: TextStyle(
                                 color: AppTheme.textSecondary, fontSize: 12),
                           ),
                           if (translated != null)
                             Text(translated,
-                                style: const TextStyle(
+                                style: TextStyle(
                                     color: AppTheme.accent, fontSize: 12)),
                         ],
                       ),
@@ -1073,7 +1108,7 @@ class _GameEditDialogState extends State<GameEditDialog> {
       builder: (dialogContext) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
           backgroundColor: AppTheme.surface,
-          title: const Text('按名称搜索',
+          title: Text('按名称搜索',
               style: TextStyle(color: AppTheme.textPrimary, fontSize: 17)),
           content: SingleChildScrollView(
             child: Column(
@@ -1083,7 +1118,7 @@ class _GameEditDialogState extends State<GameEditDialog> {
                 TextField(
                   controller: controller,
                   autofocus: true,
-                  style: const TextStyle(color: AppTheme.textPrimary),
+                  style: TextStyle(color: AppTheme.textPrimary),
                   decoration: const InputDecoration(hintText: '输入游戏名称'),
                 ),
                 const SizedBox(height: 6),
@@ -1131,7 +1166,7 @@ class _GameEditDialogState extends State<GameEditDialog> {
                               }
                             },
                       icon: translating
-                          ? const SizedBox(
+                          ? SizedBox(
                               width: 14,
                               height: 14,
                               child: CircularProgressIndicator(
@@ -1140,7 +1175,7 @@ class _GameEditDialogState extends State<GameEditDialog> {
                           : const Icon(Icons.translate, size: 16),
                       label: const Text('翻译'),
                     ),
-                    const Expanded(
+                    Expanded(
                       child: Text('含中文译英，否则译中',
                           style: TextStyle(
                               color: AppTheme.textSecondary, fontSize: 11)),
@@ -1148,7 +1183,7 @@ class _GameEditDialogState extends State<GameEditDialog> {
                   ],
                 ),
                 const SizedBox(height: 12),
-                const Text('选择要搜刮的内容',
+                Text('选择要搜刮的内容',
                     style: TextStyle(
                         color: AppTheme.textSecondary, fontSize: 12)),
                 ...ResourceFields.all.map(
@@ -1157,7 +1192,7 @@ class _GameEditDialogState extends State<GameEditDialog> {
                     contentPadding: EdgeInsets.zero,
                     activeColor: AppTheme.accent,
                     title: Text(ResourceFields.labelOf(field),
-                        style: const TextStyle(
+                        style: TextStyle(
                             color: AppTheme.textPrimary, fontSize: 13)),
                     value: selected.contains(field),
                     onChanged: (v) => setDialogState(() {
@@ -1173,7 +1208,7 @@ class _GameEditDialogState extends State<GameEditDialog> {
                   Padding(
                     padding: const EdgeInsets.only(top: 4),
                     child: Text(error!,
-                        style: const TextStyle(
+                        style: TextStyle(
                             color: AppTheme.danger, fontSize: 12)),
                   ),
               ],

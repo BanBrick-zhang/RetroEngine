@@ -5,6 +5,7 @@
 /// `systemesListe.php` 生成；应用启动时加载到内存供平台匹配使用。
 ///
 /// 资源缺失或加载失败时，[PlatformCatalog.ssIdFor] 会回退到内置平台表。
+library;
 import 'dart:convert';
 
 import 'package:flutter/services.dart';

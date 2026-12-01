@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android 12+ 的备份 / 设备迁移规则。
+
+  云备份与设备间直接迁移都不包含加密存储文件：密码、API Key 只应留在
+  本机 Keystore 保护下，不随备份或换机迁移。
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="FlutterSecureStorage.xml" />
+        <exclude domain="sharedpref" path="FlutterSecureStoragePrefs.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="FlutterSecureStorage.xml" />
+        <exclude domain="sharedpref" path="FlutterSecureStoragePrefs.xml" />
+    </device-transfer>
+</data-extraction-rules>

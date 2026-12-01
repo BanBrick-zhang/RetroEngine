@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../models/cloud_save.dart';
+import 'app_log.dart';
 import 'emulator_save_service.dart';
 import 'preferences_service.dart';
 import 'webdav_service.dart';
@@ -35,6 +36,7 @@ class CloudSaveService extends ChangeNotifier {
   int _downloaded = 0;
   int _conflicts = 0;
   int _failed = 0;
+  int _matched = 0;
   String _message = '';
   String _currentFile = '';
 
@@ -59,6 +61,7 @@ class CloudSaveService extends ChangeNotifier {
         message: _message,
         currentFile: _currentFile,
         logs: logs,
+        matched: _matched,
       );
 
   /// 校验 WebDAV 配置是否完整。
@@ -125,17 +128,7 @@ class CloudSaveService extends ChangeNotifier {
       return _failFast('还没有配置任何存档目录');
     }
 
-    _running = true;
-    _total = 0;
-    _completed = 0;
-    _uploaded = 0;
-    _downloaded = 0;
-    _conflicts = 0;
-    _failed = 0;
-    _logs.clear();
-    _message = '准备同步 ${enabled.length} 个目录';
-    _currentFile = '';
-    notifyListeners();
+    _begin('准备同步 ${enabled.length} 个目录');
 
     await _loadSnapshots();
     final policy = await _loadConflictPolicy();
@@ -162,6 +155,66 @@ class CloudSaveService extends ChangeNotifier {
     return status;
   }
 
+  /// 只同步属于指定游戏的存档文件。
+  ///
+  /// 详情页的云图标使用它：在「保留本地 / 保留云端」这类冲突策略下，
+  /// 全量同步会按时间较新的一端覆盖另一端，可能连带改掉其他游戏的存档。
+  ///
+  /// 匹配不到任何文件时不做任何写入（不更新目录的最近同步时间），
+  /// 由调用方决定是否显式改为全量同步。
+  Future<CloudSyncStatus> syncGame({
+    required String gameName,
+    SyncMode mode = SyncMode.bidirectional,
+  }) async {
+    if (_running) return status;
+
+    final matcher = GameSaveMatcher.forGame(gameName);
+    if (matcher == null) {
+      // 不计为失败：交由调用方提示，并由用户决定是否改为全量同步。
+      return _notice('游戏名过短，无法定位「$gameName」的存档文件');
+    }
+
+    final configError = await validateConfig();
+    if (configError != null) return _failFast(configError);
+
+    final enabled = (await PreferencesService.cloudSaveFolders)
+        .where((f) => f.enabled)
+        .toList();
+    if (enabled.isEmpty) return _failFast('还没有配置任何存档目录');
+
+    _begin('正在同步「$gameName」的存档');
+
+    await _loadSnapshots();
+    final policy = await _loadConflictPolicy();
+
+    WebDavService? client;
+    try {
+      client = await createClient();
+      for (final folder in enabled) {
+        _message = '正在同步「${folder.label}」';
+        _currentFile = '';
+        notifyListeners();
+        await _syncOne(client, folder, mode, policy, matcher: matcher);
+      }
+      if (_matched == 0) {
+        _message = _failed == 0
+            ? '没有找到与「$gameName」匹配的存档文件'
+            : '没有找到与「$gameName」匹配的存档文件（$_failed 个目录失败）';
+      } else {
+        _message = _summary('「$gameName」同步完成');
+      }
+    } catch (e) {
+      _message = '同步失败：${_friendlyError(e)}';
+      _log(_message, failed: true);
+    } finally {
+      client?.close();
+      _running = false;
+      _currentFile = '';
+      notifyListeners();
+    }
+    return status;
+  }
+
   /// 同步指定目录（手动触发）。
   Future<CloudSyncStatus> syncFolder(
     CloudSaveFolder folder, {
@@ -172,17 +225,7 @@ class CloudSaveService extends ChangeNotifier {
     final configError = await validateConfig();
     if (configError != null) return _failFast(configError);
 
-    _running = true;
-    _total = 0;
-    _completed = 0;
-    _uploaded = 0;
-    _downloaded = 0;
-    _conflicts = 0;
-    _failed = 0;
-    _logs.clear();
-    _message = '正在同步「${folder.label}」';
-    _currentFile = '';
-    notifyListeners();
+    _begin('正在同步「${folder.label}」');
 
     await _loadSnapshots();
     final policy = await _loadConflictPolicy();
@@ -212,8 +255,9 @@ class CloudSaveService extends ChangeNotifier {
     WebDavService client,
     CloudSaveFolder folder,
     SyncMode mode,
-    ConflictPolicy policy,
-  ) async {
+    ConflictPolicy policy, {
+    GameSaveMatcher? matcher,
+  }) async {
     final root = folder.localPath;
     final localDir = Directory(root);
     if (!localDir.existsSync()) {
@@ -248,12 +292,24 @@ class CloudSaveService extends ChangeNotifier {
       }
     }
 
-    final relativePaths = <String>{
+    var relativePaths = <String>{
       ...localFiles.keys,
       ...remoteFiles.keys,
     }.toList()
       ..sort();
 
+    if (matcher != null) {
+      relativePaths = relativePaths.where(matcher.matches).toList();
+      if (relativePaths.isEmpty) {
+        // 该目录没有属于此游戏的文件：既不写文件，也不更新最近同步时间。
+        _log('「${folder.label}」没有匹配「${matcher.gameName}」的存档');
+        _currentFile = '';
+        notifyListeners();
+        return;
+      }
+    }
+
+    _matched += relativePaths.length;
     _total = relativePaths.length;
     _completed = 0;
     notifyListeners();
@@ -300,7 +356,7 @@ class CloudSaveService extends ChangeNotifier {
     if (_batch.dirPath != null) {
       await _trimBackups(folder.id);
     }
-    await _reconcileSnapshots(client, folder, remoteBase);
+    await _reconcileSnapshots(client, folder, remoteBase, matcher: matcher);
     await _saveSnapshots();
     await _persistFolderResult(
       folder,
@@ -562,8 +618,9 @@ class CloudSaveService extends ChangeNotifier {
   Future<void> _reconcileSnapshots(
     WebDavService client,
     CloudSaveFolder folder,
-    String remoteBase,
-  ) async {
+    String remoteBase, {
+    GameSaveMatcher? matcher,
+  }) async {
     // 重新读取两端，记录服务端实际写入的 Last-Modified，避免下次误判。
     final localFiles = await _scanLocal(folder);
     Map<String, WebDavEntry> remoteFiles;
@@ -574,8 +631,12 @@ class CloudSaveService extends ChangeNotifier {
       return;
     }
 
-    final snaps = <String, CloudFileSnapshot>{};
+    // 单游戏同步只更新该游戏的快照，其余文件沿用旧基线，避免丢掉冲突判断依据。
+    final snaps = matcher == null
+        ? <String, CloudFileSnapshot>{}
+        : <String, CloudFileSnapshot>{...?_snapshots[folder.id]};
     for (final entry in localFiles.entries) {
+      if (matcher != null && !matcher.matches(entry.key)) continue;
       final remote = remoteFiles[entry.key];
       if (remote == null) continue;
       // 仅在两端的文件大小一致时才记录，避免把失败的上传/下载误标为已同步。
@@ -730,7 +791,7 @@ class CloudSaveService extends ChangeNotifier {
   }
 
   /// 把某次备份中的文件恢复到目录（覆盖前会再备份当前文件）。
-  Future<int> restoreBackup(
+  Future<CloudRestoreResult> restoreBackup(
     CloudSaveFolder folder,
     Directory backup,
   ) async {
@@ -755,10 +816,15 @@ class CloudSaveService extends ChangeNotifier {
       if (batch.dirPath != null) await _trimBackups(folder.id);
       _log('已从备份恢复 $count 个文件到「${folder.label}」');
       notifyListeners();
+      // 覆盖前的快照可用于撤销：调用方拿它再恢复一次即可回滚。
+      return CloudRestoreResult(
+        count: count,
+        snapshotPath: batch.dirPath,
+      );
     } catch (e) {
       _log('恢复备份失败：${_friendlyError(e)}', failed: true);
+      return CloudRestoreResult(count: count, error: _friendlyError(e));
     }
-    return count;
   }
 
   // ---------------------------------------------------------------------------
@@ -816,7 +882,43 @@ class CloudSaveService extends ChangeNotifier {
     if (_logs.length > _maxLogEntries) {
       _logs.removeRange(0, _logs.length - _maxLogEntries);
     }
+    // 同步失败同样写入应用日志，便于在「查看日志」里统一排查。
+    if (failed) {
+      AppLogService.instance.error('云存档', message);
+    }
     if (_running) notifyListeners();
+  }
+
+  /// 开始一次同步：重置进度与统计。
+  void _begin(String message) {
+    _running = true;
+    _total = 0;
+    _completed = 0;
+    _uploaded = 0;
+    _downloaded = 0;
+    _conflicts = 0;
+    _failed = 0;
+    _matched = 0;
+    _logs.clear();
+    _message = message;
+    _currentFile = '';
+    notifyListeners();
+  }
+
+  /// 未实际执行同步就返回（不计入失败次数），供调用方据此提示用户。
+  CloudSyncStatus _notice(String message) {
+    _running = false;
+    _total = 0;
+    _completed = 0;
+    _uploaded = 0;
+    _downloaded = 0;
+    _conflicts = 0;
+    _failed = 0;
+    _matched = 0;
+    _message = message;
+    _currentFile = '';
+    notifyListeners();
+    return status;
   }
 
   CloudSyncStatus _failFast(String message) {
@@ -827,12 +929,93 @@ class CloudSaveService extends ChangeNotifier {
     _downloaded = 0;
     _conflicts = 0;
     _failed = 1;
+    _matched = 0;
     _message = message;
     _currentFile = '';
     _logs.clear();
     _logs.add(CloudSyncLog(message, failed: true));
     notifyListeners();
     return status;
+  }
+}
+
+/// 从备份恢复的结果。
+class CloudRestoreResult {
+  const CloudRestoreResult({
+    required this.count,
+    this.snapshotPath,
+    this.error,
+  });
+
+  /// 实际恢复的文件数。
+  final int count;
+
+  /// 覆盖前自动生成的本机快照目录；不为空时可以「撤销恢复」。
+  final String? snapshotPath;
+
+  /// 失败原因；为空表示成功。
+  final String? error;
+
+  bool get hasUndo => snapshotPath != null;
+}
+
+/// 按游戏名在存档目录里匹配属于该游戏的文件。
+///
+/// 多数模拟器用游戏名命名存档（RetroArch 的 `Game Name.srm`、
+/// `states/Game Name.state1`、以及部分模拟器的 `saves/Game Name/` 目录），
+/// 因此这里把路径的每一级与「去掉地区/版本标注后的游戏名」做子串比对。
+/// 名字过短（少于 3 个有效字符）时返回 null，调用方应退回全量同步前先征得确认。
+class GameSaveMatcher {
+  GameSaveMatcher._(this.gameName, this._keys);
+
+  final String gameName;
+  final List<String> _keys;
+
+  static final RegExp _tagPattern =
+      RegExp(r'[\(\[（【][^\)\]）】]*[\)\]）】]');
+  // 保留拉丁字母、数字、中日文假名、汉字与韩文，其余（空格/标点/符号）视为噪声。
+  static final RegExp _noisePattern =
+      RegExp(r'[^0-9a-z\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]+');
+
+  static String _normalize(String value) => value
+      .toLowerCase()
+      .replaceAll(_tagPattern, ' ')
+      .replaceAll(_noisePattern, '');
+
+  static GameSaveMatcher? forGame(String gameName) {
+    final raw = gameName.trim();
+    if (raw.isEmpty) return null;
+    final keys = <String>{_normalize(raw)}
+      ..removeWhere((key) => key.length < 3);
+    if (keys.isEmpty) return null;
+    return GameSaveMatcher._(raw, keys.toList());
+  }
+
+  /// 允许游戏名后带存档槽位标记，如 `Game Name.state1`、`Game Name slot 2`。
+  ///
+  /// 不接受裸数字后缀，否则「Game」会连「Game 2」这种续作一起匹配。
+  static final RegExp _slotSuffix = RegExp(r'^(slot|state|save|srm)[0-9]{0,2}$');
+
+  /// 匹配存档相对路径：文件名或任一级目录名与游戏名一致即视为该游戏的存档。
+  ///
+  /// 这里刻意不用「包含」判断，否则名字里带通用词的条目（如 `Mario`）
+  /// 会把同系列其它游戏的存档一起同步，反而带来误覆盖风险。
+  bool matches(String relativePath) {
+    final lower = relativePath.toLowerCase();
+    if (lower.isEmpty) return false;
+    for (final segment in lower.split('/')) {
+      if (segment.isEmpty) continue;
+      final stem = _normalize(p.basenameWithoutExtension(segment));
+      if (stem.isEmpty) continue;
+      for (final key in _keys) {
+        if (stem == key) return true;
+        if (stem.startsWith(key) &&
+            _slotSuffix.hasMatch(stem.substring(key.length))) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 }
 

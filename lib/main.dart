@@ -5,11 +5,17 @@ import 'package:flutter/services.dart' show LogicalKeyboardKey;
 
 import 'data/screenscraper_systems.dart';
 import 'screens/library_screen.dart';
+import 'screens/task_center_screen.dart';
 import 'services/background_scrape_service.dart';
 import 'services/cloud_save_service.dart';
+import 'services/favorites_service.dart';
 import 'services/library_service.dart';
+import 'services/playtime_service.dart';
 import 'services/preferences_service.dart';
 import 'theme.dart';
+import 'theme_controller.dart';
+import 'widgets/a11y.dart';
+import 'widgets/app_toast.dart';
 
 class _MoveFocusIntent extends Intent {
   const _MoveFocusIntent(this.direction);
@@ -28,6 +34,20 @@ void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   // 预加载 ScreenScraper 平台 systemeid 表（assets 生成文件）。
   await ScreenscraperSystems.load();
+  // 恢复上次被系统杀死而未结算的游玩会话，并预加载统计缓存。
+  await PlaytimeService.instance.recoverInterruptedSession();
+  await PlaytimeService.instance.load();
+  // 预加载收藏列表，供首页「收藏」分类与详情页爱心按钮使用。
+  await FavoritesService.instance.load();
+  // 背景动画开关需要在首帧前生效，避免启动时先跑一段再定格。
+  AppTheme.backgroundMotion.value = await PreferencesService.backgroundMotion;
+  // 「减少动态效果」同样在首帧前生效：开启时启动阶段就不做转场与光斑动画。
+  AppTheme.reduceMotion.value = await PreferencesService.reduceMotion;
+  // 明暗模式 / 主题色同样要在首帧前应用，避免启动时闪一帧浅色。
+  await ThemeController.instance.load(
+    systemBrightness:
+        WidgetsBinding.instance.platformDispatcher.platformBrightness,
+  );
   runApp(const SaveDeckToolkitApp());
 }
 
@@ -84,6 +104,13 @@ class _SaveDeckToolkitAppState extends State<SaveDeckToolkitApp>
     }
     _wasScrapeRunning = running;
     setState(() {});
+  }
+
+  @override
+  void didChangePlatformBrightness() {
+    ThemeController.instance.updateSystemBrightness(
+      WidgetsBinding.instance.platformDispatcher.platformBrightness,
+    );
   }
 
   @override
@@ -150,11 +177,37 @@ class _SaveDeckToolkitAppState extends State<SaveDeckToolkitApp>
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      debugShowCheckedModeBanner: false,
-      title: 'RetroEngine',
-      theme: AppTheme.theme,
-      home: Shortcuts(
+    final themeController = ThemeController.instance;
+    // 主题变化时整体重建：静态调色板取值不经过 Theme 继承，需要主动刷新。
+    return AnimatedBuilder(
+      animation: themeController,
+      builder: (context, _) => MaterialApp(
+        debugShowCheckedModeBanner: false,
+        title: 'RetroEngine',
+        theme: AppTheme.theme,
+        darkTheme: AppTheme.darkTheme,
+        themeMode: themeController.themeMode,
+        navigatorObservers: <NavigatorObserver>[appRouteObserver],
+        builder: (context, child) {
+          final media = MediaQuery.of(context);
+          final appScale = themeController.fontScale;
+          // 大字体适配：应用内倍率 × 系统字号，并设上限避免极端字号撑破布局。
+          // 应用倍率为 1 时保持系统原始缩放曲线（Android 非线性字号不被拉平）。
+          final textScaler = appScale == 1.0
+              ? media.textScaler
+              : TextScaler.linear(
+                  (media.textScaler.scale(1) * appScale).clamp(0.85, 2.0));
+          // 减少动态效果时同步关闭框架自带动画（页面转场、扩散、滚动回弹等）。
+          return MediaQuery(
+            data: media.copyWith(
+              textScaler: textScaler,
+              disableAnimations:
+                  media.disableAnimations || AppTheme.reduceMotion.value,
+            ),
+            child: child ?? const SizedBox.shrink(),
+          );
+        },
+        home: Shortcuts(
         shortcuts: const <ShortcutActivator, Intent>{
           SingleActivator(LogicalKeyboardKey.arrowUp):
               _MoveFocusIntent(TraversalDirection.up),
@@ -183,17 +236,17 @@ class _SaveDeckToolkitAppState extends State<SaveDeckToolkitApp>
                         margin: const EdgeInsets.fromLTRB(16, 44, 16, 0),
                         padding: const EdgeInsets.all(12),
                         decoration: BoxDecoration(
-                          color: AppTheme.warning.withOpacity(0.12),
+                          color: AppTheme.warning.withValues(alpha: 0.12),
                           borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: AppTheme.warning.withOpacity(0.4)),
+                          border: Border.all(color: AppTheme.warning.withValues(alpha: 0.4)),
                         ),
                         child: Row(
                           children: [
-                            const Icon(Icons.warning_amber_rounded,
+                            Icon(Icons.warning_amber_rounded,
                                 color: AppTheme.warning, size: 20),
                             const SizedBox(width: 10),
                             Expanded(child: Text(_permissionMessage!,
-                                style: const TextStyle(
+                                style: TextStyle(
                                     color: AppTheme.textPrimary, fontSize: 12))),
                             TextButton(
                               onPressed: () async {
@@ -220,167 +273,90 @@ class _SaveDeckToolkitAppState extends State<SaveDeckToolkitApp>
             ),
           ),
         ),
-      ),
-    );
-  }
-
-  Widget _buildBackgroundProgress() {
-    final status = BackgroundScrapeService.instance.status;
-    if (status.total == 0) return const SizedBox.shrink();
-    if (!status.running && _hideCompletedBanner) return const SizedBox.shrink();
-    return Container(
-      margin: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-      child: GlassCard(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-        radius: 12,
-        onTap: _showScrapeProgressDialog,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(
-                  status.running ? Icons.download : Icons.check_circle_outline,
-                  size: 16,
-                  color: AppTheme.accent,
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    status.running
-                        ? '后台搜刮 ${status.completed}/${status.total} · ${status.currentName}'
-                        : '上次后台搜刮：成功 ${status.success}，失败 ${status.failed}',
-                    style: const TextStyle(
-                        color: AppTheme.textPrimary, fontSize: 12),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                const Icon(Icons.chevron_right,
-                    size: 16, color: AppTheme.textSecondary),
-              ],
-            ),
-            if (status.running) ...[
-              const SizedBox(height: 8),
-              LinearProgressIndicator(
-                value: status.progress,
-                minHeight: 3,
-                backgroundColor: AppTheme.border,
-                valueColor:
-                    const AlwaysStoppedAnimation<Color>(AppTheme.accent),
-              ),
-            ],
-          ],
         ),
       ),
     );
   }
 
-  void _showScrapeProgressDialog() {
+  Widget _buildBackgroundProgress() {
     final service = BackgroundScrapeService.instance;
-    showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: AppTheme.surface,
-      isScrollControlled: true,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (dialogContext) => AnimatedBuilder(
-        animation: service,
-        builder: (context, _) {
-          final status = service.status;
-          final entries = status.statuses.entries.toList();
-          return SafeArea(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-                  child: Row(
-                    children: [
-                      const Expanded(
-                        child: Text('后台搜刮进度',
-                            style: TextStyle(
-                                color: AppTheme.textPrimary,
-                                fontSize: 16,
-                                fontWeight: FontWeight.w600)),
-                      ),
-                      if (!status.running)
-                        TextButton(
-                          onPressed: () {
-                            service.clear();
-                            Navigator.pop(dialogContext);
-                          },
-                          child: const Text('清除记录'),
-                        ),
-                    ],
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  child: LinearProgressIndicator(
-                    value: status.progress,
-                    minHeight: 4,
-                    backgroundColor: AppTheme.border,
-                    valueColor:
-                        const AlwaysStoppedAnimation<Color>(AppTheme.accent),
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-                  child: Text(
-                    status.message.isEmpty
-                        ? '等待任务…'
-                        : '${status.message}（${status.completed}/${status.total}）',
-                    style: const TextStyle(
-                        color: AppTheme.textSecondary, fontSize: 12),
-                  ),
-                ),
-                Flexible(
-                  child: ListView.separated(
-                    shrinkWrap: true,
-                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-                    itemCount: entries.length,
-                    separatorBuilder: (_, __) => const Divider(height: 1),
-                    itemBuilder: (context, index) {
-                      final entry = entries[index];
-                      final failed = entry.value.startsWith('失败');
-                      final itemProgress = status.progresses[entry.key] ?? 0;
-                      return ListTile(
-                        dense: true,
-                        title: Text(
-                          entry.key.split('/').last,
-                          style: const TextStyle(
-                              color: AppTheme.textPrimary, fontSize: 13),
-                        ),
-                        subtitle: itemProgress > 0 && itemProgress < 1
-                            ? LinearProgressIndicator(
-                                value: itemProgress,
-                                minHeight: 2,
-                                backgroundColor: AppTheme.border,
-                                valueColor:
-                                    const AlwaysStoppedAnimation<Color>(
-                                        AppTheme.accent),
-                              )
-                            : null,
-                        trailing: Text(
-                          itemProgress > 0 && itemProgress < 1
-                              ? '${(itemProgress * 100).toInt()}%'
-                              : entry.value,
-                          style: TextStyle(
-                              color: failed ? AppTheme.danger : AppTheme.success,
-                              fontSize: 11),
-                        ),
-                      );
-                    },
-                  ),
-                ),
-              ],
+    final status = service.status;
+    if (status.total == 0) return const SizedBox.shrink();
+    if (!status.running && _hideCompletedBanner) return const SizedBox.shrink();
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+      child: GlassCard(
+        padding: const EdgeInsets.fromLTRB(12, 4, 2, 4),
+        radius: 12,
+        onTap: () => TaskCenterScreen.open(context),
+        child: Row(
+          children: [
+            Icon(
+              status.running ? Icons.download : Icons.check_circle_outline,
+              size: 16,
+              color: status.running
+                  ? AppTheme.accent
+                  : (status.failed > 0 ? AppTheme.warning : AppTheme.success),
             ),
-          );
-        },
+            const SizedBox(width: 8),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    status.running
+                        ? '后台搜刮 ${status.completed}/${status.total} · ${status.currentName}'
+                        : '上次后台搜刮：成功 ${status.success}，失败 ${status.failed}',
+                    style: TextStyle(
+                        color: AppTheme.textPrimary, fontSize: 12),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  if (status.running) ...[
+                    const SizedBox(height: 6),
+                    LinearProgressIndicator(
+                      value: status.progress,
+                      minHeight: 3,
+                      backgroundColor: AppTheme.border,
+                      valueColor:
+                          AlwaysStoppedAnimation<Color>(AppTheme.accent),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            // 运行中直接给出「取消」，失败时给出「重试」，不必先点进详情。
+            if (status.running)
+              AppIconButton(
+                icon: Icons.stop_circle_outlined,
+                label: '取消后台搜刮',
+                color: AppTheme.danger,
+                iconSize: 18,
+                onPressed: () {
+                  service.cancelAll();
+                  AppToast.show(context, '已取消排队中的任务');
+                },
+              )
+            else if (status.failed > 0)
+              AppIconButton(
+                icon: Icons.refresh_rounded,
+                label: '重试失败任务',
+                iconSize: 18,
+                onPressed: () {
+                  service.retryFailed();
+                  AppToast.show(context, '已重新排队失败任务');
+                },
+              ),
+            AppIconButton(
+              icon: Icons.chevron_right,
+              label: '打开任务中心',
+              iconSize: 18,
+              onPressed: () => TaskCenterScreen.open(context),
+            ),
+          ],
+        ),
       ),
     );
   }
-
 }

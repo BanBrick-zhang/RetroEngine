@@ -1,14 +1,11 @@
 package com.retroengine.app
 
-import android.content.ActivityNotFoundException
-import android.content.ClipData
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
-import android.provider.DocumentsContract
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
@@ -23,8 +20,6 @@ class MainActivity : FlutterActivity() {
         private const val LAUNCHER_CHANNEL = "com.savedeck.toolkit/launcher"
         private const val RETROARCH_ACTIVITY =
             "com.retroarch.browser.retroactivity.RetroActivityFuture"
-        private const val EXTERNAL_STORAGE_AUTHORITY =
-            "com.android.externalstorage.documents"
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -192,24 +187,24 @@ class MainActivity : FlutterActivity() {
         pkg == "xyz.aethersx2.android" || pkg == "org.pcsx2.pcsx2"
 
     /**
-     * AetherSX2 / PCSX2 Android：EmulationActivity 只认 `bootPath` 里的
-     * externalstorage 文档 URI，传绝对路径会停在模拟器主界面。
+     * AetherSX2 / PCSX2 Android：EmulationActivity 通过 `bootPath` 字符串 extra
+     * 接收 ROM。参照 Pegasus 等成熟前端验证过的命令，这里必须传**纯文件系统
+     * 绝对路径**（如 /storage/emulated/0/ROM/PS2/game.iso），既不能加 file://
+     * 前缀，也不能用 content:// 文档 URI——模拟器只会把 extra 原样当作路径打开，
+     * 带上 URI 前缀时无法还原成真实路径，表现为黑屏或停在 BIOS 引导界面。
+     * 配合 CLEAR_TASK/CLEAR_TOP/NO_HISTORY 重建任务栈。
      */
     private fun buildAetherSx2Intent(pkg: String, activity: String, rom: File): LaunchAttempt {
-        val document = documentUri(rom)
-            ?: throw IllegalStateException("无法把游戏文件转换为文档 URI")
         val targetActivity = activity.ifEmpty {
             findEmulationActivity(pkg) ?: "$pkg.EmulationActivity"
         }
         val intent = Intent(Intent.ACTION_MAIN).apply {
             component = ComponentName(pkg, targetActivity)
-            setDataAndType(document, "application/octet-stream")
-            clipData = ClipData.newRawUri("rom", document)
-            putExtra("bootPath", document.toString())
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            // 与官方推荐命令一致：清理旧任务栈，避免复用停留在主界面的实例。
-            addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            // 直接传绝对路径字符串，不要包成 Uri。
+            putExtra("bootPath", rom.absolutePath)
             addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK)
+            addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            addFlags(Intent.FLAG_ACTIVITY_NO_HISTORY)
         }
         return LaunchAttempt(intent, direct = true)
     }
@@ -229,8 +224,9 @@ class MainActivity : FlutterActivity() {
 
     /**
      * RetroArch：RetroActivityFuture 通过 ROM / LIBRETRO / CONFIGFILE 三个
-     * extra 接收内容。核心必须传实际存在的绝对路径，否则 RetroArch 会静默
-     * 退回主菜单。
+     * extra 接收内容。自 2025 年夜行版起，外部启动必须在 LIBRETRO 里给出核心
+     * 的**完整绝对路径**（见 libretro/RetroArch#17433），只传核心文件名会出现
+     * “path is not set” 致命错误并黑屏退回主菜单。
      */
     private fun buildRetroArchIntent(
         pkg: String,
@@ -241,51 +237,69 @@ class MainActivity : FlutterActivity() {
     ): LaunchAttempt {
         val dataDir = File(packageManager.getApplicationInfo(pkg, 0).dataDir)
         val corePath = resolveRetroArchCore(pkg, dataDir, core, cores)
-        val configFile = listOf(
-            File(dataDir, "files/retroarch.cfg"),
-            File(externalFilesRoot(pkg), "retroarch.cfg")
-        ).firstOrNull { it.isFile }
+        // CONFIGFILE 固定指向外部私有目录下的 retroarch.cfg（每个 RetroArch
+        // 变体各自独立），仅在文件确实存在时才传。
+        val configFile = File(externalFilesRoot(pkg), "retroarch.cfg")
 
         val intent = Intent(Intent.ACTION_MAIN).apply {
             component = ComponentName(pkg, activity.ifEmpty { RETROARCH_ACTIVITY })
             putExtra("ROM", rom.absolutePath)
             corePath?.let { putExtra("LIBRETRO", it) }
-            configFile?.let { putExtra("CONFIGFILE", it.absolutePath) }
-            // RetroArch 已在后台驻留时，普通 intent 只会把旧会话拉到前台，
-            // 不会加载新 ROM；QUITFOCUS 让它先退出当前会话，配合 SINGLE_TOP
-            // 重新走一遍 RetroActivityFuture 的启动流程。
-            putExtra("QUITFOCUS", "")
-            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            if (configFile.isFile) {
+                putExtra("CONFIGFILE", configFile.absolutePath)
+            }
+            // 注意：不要加 QUITFOCUS。它会让 RetroArch 在加载内容后立即退出当前
+            // 会话，全新启动时表现为黑屏；成熟前端均不使用该 extra。
         }
-        // 找不到核心时 RetroArch 只会回到主菜单，不能算“已把 ROM 交给模拟器”。
+        // 只要能给出核心完整路径就算“已把 ROM 交给模拟器”。
         return LaunchAttempt(intent, direct = corePath != null)
     }
 
-    /** 按「配置的核心 -> 平台推荐核心」顺序挑出真实存在的核心文件。 */
+    /**
+     * 按「配置的核心 -> 平台推荐核心」顺序解析出核心的完整绝对路径。
+     *
+     * 关键：Android 11+ 的分区存储让本应用无法用 [File.isFile] 探测 RetroArch
+     * 私有目录 /data/user/0/<pkg>/cores 下的文件（探测恒为 false），但 RetroArch
+     * 自己能正常读取该目录。因此对内部 dataDir 直接拼出规范路径返回，不做存在性
+     * 检查；只有外部共享存储上的核心目录才真正校验文件是否存在。
+     */
     private fun resolveRetroArchCore(
         pkg: String,
         dataDir: File,
         core: String,
         cores: List<String>
     ): String? {
-        // 不同版本/安装方式下核心可能落在内部 dataDir/cores，或外部私有目录的
-        // cores、files/cores 三处，全部纳入查找避免误判“未安装核心”。
         val externalRoot =
             "${Environment.getExternalStorageDirectory().absolutePath}/Android/data/$pkg"
-        val coreDirs = listOf(
-            File(dataDir, "cores"),
+        // 外部共享存储上的核心目录，本应用持有 MANAGE_EXTERNAL_STORAGE，可真实校验。
+        val externalCoreDirs = listOf(
             File(externalRoot, "cores"),
             File(externalFilesRoot(pkg), "cores")
         )
-        for (name in (listOf(core) + cores).map { it.trim() }.filter { it.isNotEmpty() }) {
-            if (name.startsWith("/")) {
-                if (File(name).isFile) return name
+        // RetroArch 私有核心目录的规范位置（运行时由 RetroArch 自身读取）。
+        val internalCoreDir = File(dataDir, "cores")
+
+        for (raw in (listOf(core) + cores).map { it.trim() }.filter { it.isNotEmpty() }) {
+            // 已经是绝对路径：能访问就校验，访问不到的私有路径直接信任返回。
+            if (raw.startsWith("/")) {
+                val f = File(raw)
+                if (f.isFile || !f.canRead()) return raw
                 continue
             }
-            for (dir in coreDirs) {
-                val file = File(dir, name)
-                if (file.isFile) return file.absolutePath
+            // 同时兼容完整文件名（mgba_libretro_android.so）和裸核心名（mgba），
+            // 后者按 RetroArch Android 的命名规则补成 <name>_libretro_android.so。
+            val names = linkedSetOf(raw)
+            if (!raw.endsWith(".so")) {
+                names.add("${raw}_libretro_android.so")
+            }
+            for (name in names) {
+                // 优先返回外部共享存储上确实存在的核心。
+                for (dir in externalCoreDirs) {
+                    val file = File(dir, name)
+                    if (file.isFile) return file.absolutePath
+                }
+                // 回退到内部私有目录的规范完整路径，交给 RetroArch 自行加载。
+                return File(internalCoreDir, name).absolutePath
             }
         }
         return null
@@ -294,57 +308,6 @@ class MainActivity : FlutterActivity() {
     /** 目标应用的外部私有目录：/storage/emulated/0/Android/data/<pkg>/files */
     private fun externalFilesRoot(pkg: String): String =
         "${Environment.getExternalStorageDirectory().absolutePath}/Android/data/$pkg/files"
-
-    /**
-     * 把存储中的文件转换成 ExternalStorageProvider 的「树内文档 URI」：
-     * `content://com.android.externalstorage.documents/tree/<目录>/document/<文件>`。
-     *
-     * AetherSX2 解析 bootPath 时会按 tree/document 两级结构取目录与文件名，
-     * 只给 `document/...` 形式的 URI 会被当成非法路径而退回主界面。
-     * `primary:` 对应内部存储，其余卷使用卷序列号（如 `9C33-6BBD:`）。
-     */
-    private fun documentUri(file: File): Uri? {
-        val path = try {
-            file.canonicalPath
-        } catch (e: Exception) {
-            file.absolutePath
-        }
-        val primary = try {
-            Environment.getExternalStorageDirectory().canonicalPath
-        } catch (e: Exception) {
-            Environment.getExternalStorageDirectory().absolutePath
-        }.trimEnd('/')
-
-        val documentId = when {
-            path.startsWith("$primary/") -> "primary:" + path.removePrefix("$primary/")
-            else -> {
-                val match = Regex("^/storage/([^/]+)/(.+)$").find(path) ?: return null
-                val volume = match.groupValues[1]
-                val rest = match.groupValues[2]
-                when (volume) {
-                    "emulated", "self" -> {
-                        val relative = rest.removePrefix("0/")
-                        if (relative.isEmpty() || relative == rest) return null
-                        "primary:$relative"
-                    }
-                    else -> "$volume:$rest"
-                }
-            }
-        }
-        // 目录部分作为树 ID；文件位于存储根目录时树 ID 退化为卷根（primary:）。
-        val separator = documentId.lastIndexOf('/')
-        val parentId = if (separator < 0) {
-            "${documentId.substringBefore(':')}:"
-        } else {
-            documentId.substring(0, separator)
-        }
-        if (!parentId.contains(':')) return null
-        val treeUri = DocumentsContract.buildTreeDocumentUri(
-            EXTERNAL_STORAGE_AUTHORITY,
-            parentId
-        )
-        return DocumentsContract.buildDocumentUriUsingTree(treeUri, documentId)
-    }
 
     private fun contentUri(file: File): Uri {
         return try {

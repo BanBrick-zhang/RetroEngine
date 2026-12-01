@@ -73,11 +73,11 @@ class _TranslationResultDialogState extends State<_TranslationResultDialog> {
       backgroundColor: AppTheme.surface,
       title: Row(
         children: [
-          const Icon(Icons.translate, color: AppTheme.accent, size: 20),
+          Icon(Icons.translate, color: AppTheme.accent, size: 20),
           const SizedBox(width: 10),
           Expanded(
             child: Text(widget.title,
-                style: const TextStyle(
+                style: TextStyle(
                     color: AppTheme.textPrimary, fontSize: 17)),
           ),
         ],
@@ -89,13 +89,13 @@ class _TranslationResultDialogState extends State<_TranslationResultDialog> {
           children: [
             Row(
               children: [
-                const Text('原文',
+                Text('原文',
                     style:
                         TextStyle(color: AppTheme.textSecondary, fontSize: 12)),
                 if (widget.directionLabel != null) ...[
                   const Spacer(),
                   Text(widget.directionLabel!,
-                      style: const TextStyle(
+                      style: TextStyle(
                           color: AppTheme.accent, fontSize: 11)),
                 ],
               ],
@@ -113,12 +113,12 @@ class _TranslationResultDialogState extends State<_TranslationResultDialog> {
                 widget.original,
                 maxLines: 5,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
+                style: TextStyle(
                     color: AppTheme.textSecondary, fontSize: 12, height: 1.5),
               ),
             ),
             const SizedBox(height: 14),
-            const Text('译文（可直接修改）',
+            Text('译文（可直接修改）',
                 style: TextStyle(color: AppTheme.textSecondary, fontSize: 12)),
             const SizedBox(height: 6),
             TextField(
@@ -126,7 +126,7 @@ class _TranslationResultDialogState extends State<_TranslationResultDialog> {
               autofocus: true,
               minLines: 1,
               maxLines: widget.maxLines,
-              style: const TextStyle(color: AppTheme.textPrimary, fontSize: 14),
+              style: TextStyle(color: AppTheme.textPrimary, fontSize: 14),
               decoration: const InputDecoration(
                 hintText: '翻译结果',
                 isDense: true,
