@@ -102,7 +102,7 @@ Future<DirectoryAccessOutcome> ensureDirectoryAccess(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              '应用无法读取所选目录，因此看不到 ROM 和 savedeck.toml。请授予“所有文件访问权限”：',
+              '应用无法读取所选目录，因此看不到 ROM 和 retroengine.toml。请授予“所有文件访问权限”：',
               style: TextStyle(
                   color: AppTheme.textSecondary, fontSize: 13, height: 1.6)),
             const SizedBox(height: 12),

@@ -10,6 +10,7 @@ import '../models/resource_fields.dart';
 import '../models/scrape_options.dart';
 import '../services/background_scrape_service.dart';
 import '../services/emulator_service.dart';
+import '../services/game_emulator_service.dart';
 import 'emulator_picker.dart';
 import '../services/library_service.dart';
 import '../services/preferences_service.dart';
@@ -18,11 +19,12 @@ import '../services/toml_service.dart';
 import '../services/translation_service.dart';
 import '../theme.dart';
 import 'app_toast.dart';
+import 'game_emulator_override_dialog.dart';
 import 'translation_dialog.dart';
 
 /// 编辑弹窗的关闭结果。
 enum GameEditOutcome {
-  /// 已保存到 savedeck.toml。
+  /// 已保存到 retroengine.toml。
   saved,
 
   /// 已删除该游戏条目。
@@ -44,7 +46,7 @@ class _ManualSearchResult {
 
 /// 游戏编辑弹窗：承载全部可编辑内容（基本信息、简介、媒体资源路径、搜刮与删除）。
 ///
-/// 详情页只负责展示，所有写操作都集中在这里，保存后写入 savedeck.toml。
+/// 详情页只负责展示，所有写操作都集中在这里，保存后写入 retroengine.toml。
 class GameEditDialog extends StatefulWidget {
   final PlatformLibrary platform;
   final GameEntry game;
@@ -91,6 +93,11 @@ class _GameEditDialogState extends State<GameEditDialog> {
 
   /// 当前平台的默认启动模拟器（可在弹窗内修改）。
   EmulatorConfig? _emulator;
+
+  /// 本游戏的模拟器覆盖；为空表示跟随平台默认。
+  GameEmulatorOverride? _override;
+  bool _overrideLoaded = false;
+
   String? _remoteStatus;
   double _remoteProgress = 0;
   String? _lastRemoteState;
@@ -117,6 +124,7 @@ class _GameEditDialogState extends State<GameEditDialog> {
     _mixrbv = TextEditingController(text: game.mixrbv ?? '');
     BackgroundScrapeService.instance.addListener(_onScrapeChanged);
     _loadEmulator();
+    _loadOverride();
   }
 
   @override
@@ -165,6 +173,28 @@ class _GameEditDialogState extends State<GameEditDialog> {
     );
     if (!mounted) return;
     setState(() => _emulator = result.removed ? null : result.config);
+  }
+
+  Future<void> _loadOverride() async {
+    final override = await GameEmulatorService.instance.load(
+      GameEmulatorService.keyOf(widget.platform, widget.game),
+    );
+    if (!mounted) return;
+    setState(() {
+      _override = override;
+      _overrideLoaded = true;
+    });
+  }
+
+  /// 打开「本游戏启动设置」：只改动弹窗内的状态，点保存才写入。
+  Future<void> _pickGameEmulator() async {
+    final result = await showGameEmulatorOverrideDialog(
+      context,
+      platformName: widget.platform.platform,
+      initial: _override,
+    );
+    if (!mounted || result == null) return;
+    setState(() => _override = result.isEmpty ? null : result);
   }
 
   /// 监听当前游戏的后台下载进度，完成后把结果同步回输入框。
@@ -294,6 +324,16 @@ class _GameEditDialogState extends State<GameEditDialog> {
     // 排序值改变后同步调整 [[games]] 在 TOML 中的先后位置。
     LibraryService.reorderGamesBySort(widget.platform);
     await TomlService.save(widget.platform);
+    // 本游戏的启动模拟器覆盖随条目一起保存：覆盖按稳定 ID 存放，
+    // 改名 / 改 ROM 路径后 key 会变，需要把旧 key 上的覆盖清掉。
+    if (_overrideLoaded) {
+      final oldKey = GameEmulatorService.keyOf(widget.platform, widget.game);
+      final newKey = GameEmulatorService.keyOf(widget.platform, updated);
+      if (oldKey != newKey) {
+        await GameEmulatorService.instance.clear(oldKey);
+      }
+      await GameEmulatorService.instance.save(newKey, _override);
+    }
     if (mounted) Navigator.of(context).pop(GameEditOutcome.saved);
   }
 
@@ -304,7 +344,7 @@ class _GameEditDialogState extends State<GameEditDialog> {
         backgroundColor: AppTheme.surface,
         title: Text('删除游戏',
             style: TextStyle(color: AppTheme.textPrimary)),
-        content: Text('将从 savedeck.toml 中移除该条目，媒体文件也会一并删除（ROM 保留）。',
+        content: Text('将从 retroengine.toml 中移除该条目，媒体文件也会一并删除（ROM 保留）。',
             style: TextStyle(color: AppTheme.textSecondary)),
         actions: [
           TextButton(
@@ -325,6 +365,10 @@ class _GameEditDialogState extends State<GameEditDialog> {
       await LibraryService.removeMedia(widget.platform, removed.name);
     }
     await TomlService.save(widget.platform);
+    // 条目删除后本游戏的模拟器覆盖已无意义（且不会随条目的 UUID 复用）。
+    await GameEmulatorService.instance.clear(
+      GameEmulatorService.keyOf(widget.platform, widget.game),
+    );
     if (mounted) Navigator.of(context).pop(GameEditOutcome.deleted);
   }
 
@@ -440,7 +484,7 @@ class _GameEditDialogState extends State<GameEditDialog> {
     if (index >= 0 && index < widget.platform.games.length) {
       setState(() => _syncControllers(widget.platform.games[index]));
     }
-    _showMessage('所选媒体内容已删除，点击保存写入 savedeck.toml');
+    _showMessage('所选媒体内容已删除，点击保存写入 retroengine.toml');
   }
 
   void _showMessage(String message) {
@@ -641,7 +685,11 @@ class _GameEditDialogState extends State<GameEditDialog> {
             icon: Icons.business_outlined),
         _field('发售日期（dates）', _releaseDate, icon: Icons.event_outlined),
         _field('启动指令', _launch, icon: Icons.terminal_outlined),
+        _sectionTitle('启动设置'),
+        _romInfo(),
         _emulatorTile(),
+        _gameEmulatorTile(),
+        const SizedBox(height: 4),
         _field('ID（UUID）', _id, icon: Icons.fingerprint_outlined),
         const SizedBox(height: 6),
         _sectionTitle('游戏简介',
@@ -679,17 +727,110 @@ class _GameEditDialogState extends State<GameEditDialog> {
               icon: _resourceIcons[tag]),
       ];
 
+  /// 平台与 ROM 位置：原先显示在详情页信息栏底部，现在统一放在编辑弹窗，
+  /// 便于复制 / 核对实际启动的文件。
+  Widget _romInfo() {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Container(
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+        decoration: BoxDecoration(
+          color: AppTheme.subtleFill,
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.sports_esports_outlined,
+                    size: 14, color: AppTheme.textSecondary),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    widget.platform.platform,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: AppTheme.textPrimary,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            // ROM 输入框内容随输入变化，这里只让该行参与重建。
+            ValueListenableBuilder<TextEditingValue>(
+              valueListenable: _file,
+              builder: (context, value, _) {
+                final file = value.text.trim();
+                final absolute = file.isEmpty
+                    ? '（未填写 ROM 文件）'
+                    : p.join(widget.platform.directory, file);
+                return SelectableText(
+                  absolute,
+                  maxLines: 2,
+                  style: TextStyle(
+                    color: AppTheme.textSecondary,
+                    fontSize: 11,
+                    height: 1.45,
+                  ),
+                );
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 平台默认模拟器（改动会写入平台配置，影响该平台的其它游戏）。
   Widget _emulatorTile() {
     final label = _emulator == null
         ? '未设置，启动时提示选择'
         : '${_emulator!.label}${_emulator!.core == null ? '' : ' · ${_emulator!.core}'}';
     return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.only(bottom: 8),
       child: OutlinedButton.icon(
         onPressed: _busy ? null : _pickEmulator,
-        icon: const Icon(Icons.sports_esports_outlined, size: 18),
-        label: Text('默认模拟器：$label',
+        icon: const Icon(Icons.dns_outlined, size: 18),
+        label: Text('平台默认：$label',
             maxLines: 1, overflow: TextOverflow.ellipsis),
+      ),
+    );
+  }
+
+  /// 本游戏的启动模拟器：跟随平台默认，或单独指定模拟器 / 核心 / 启动参数。
+  Widget _gameEmulatorTile() {
+    final override = _override;
+    final following = override == null || override.isEmpty;
+    final parts = <String>[
+      if (!following && (override.emulator?.label ?? '').isNotEmpty)
+        override.emulator!.label,
+      if (!following && (override.core ?? '').isNotEmpty)
+        '核心 ${override.core}',
+      if (!following && (override.args ?? '').isNotEmpty) '含启动参数',
+    ];
+    final label = following ? '跟随平台默认' : parts.join(' · ');
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: OutlinedButton.icon(
+        onPressed: _busy ? null : _pickGameEmulator,
+        style: OutlinedButton.styleFrom(
+          foregroundColor: following ? null : AppTheme.accent,
+          side: BorderSide(
+            color: following ? AppTheme.border : AppTheme.accent,
+          ),
+        ),
+        icon: const Icon(Icons.tune, size: 18),
+        label: Text(
+          '本游戏启动：${label.isEmpty ? "自定义" : label}',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
       ),
     );
   }
@@ -983,6 +1124,127 @@ class _GameEditDialogState extends State<GameEditDialog> {
     _showMessage('已提交到后台下载，进度显示在弹窗顶部');
   }
 
+  /// 搜刮候选的封面缩略图（加载中/失败都退回占位图标，不阻塞列表）。
+  Widget _candidateCover(String? url, {double width = 46, double height = 60}) {
+    Widget fallback() => Container(
+          width: width,
+          height: height,
+          decoration: BoxDecoration(
+            color: AppTheme.subtleFill,
+            borderRadius: BorderRadius.circular(6),
+          ),
+          child: Icon(Icons.image_not_supported_outlined,
+              size: 18, color: AppTheme.textSecondary),
+        );
+    if (url == null || url.isEmpty) return fallback();
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(6),
+      child: Image.network(
+        url,
+        width: width,
+        height: height,
+        fit: BoxFit.cover,
+        errorBuilder: (_, __, ___) => fallback(),
+        loadingBuilder: (context, child, progress) =>
+            progress == null ? child : fallback(),
+      ),
+    );
+  }
+
+  /// 从发售日期里取出年份，用于候选列表快速判断版本。
+  static String? _candidateYear(ScrapeCandidate candidate) {
+    final raw = candidate.releaseDate?.trim() ?? '';
+    if (raw.isEmpty) return null;
+    final match = RegExp(r'(19|20)\d{2}').firstMatch(raw);
+    return match?.group(0);
+  }
+
+  Widget _previewLine(String label, String value) => Padding(
+        padding: const EdgeInsets.only(bottom: 4),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SizedBox(
+              width: 46,
+              child: Text(label,
+                  style: TextStyle(
+                      color: AppTheme.textSecondary, fontSize: 11.5)),
+            ),
+            Expanded(
+              child: Text(
+                value,
+                style: TextStyle(color: AppTheme.textPrimary, fontSize: 12),
+              ),
+            ),
+          ],
+        ),
+      );
+
+  /// 应用前的预览：封面大图 + 年份/开发商/地区/系统，确认后才提交下载。
+  Future<void> _previewCandidate(
+    ScrapeCandidate candidate,
+    ScrapeOptions? options,
+    String? translatedName,
+  ) async {
+    final year = _candidateYear(candidate);
+    final applied = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: AppTheme.surface,
+        title: Text('确认搜刮结果',
+            style: TextStyle(color: AppTheme.textPrimary, fontSize: 17)),
+        content: SingleChildScrollView(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _candidateCover(candidate.coverUrl, width: 116, height: 152),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      candidate.name,
+                      style: TextStyle(
+                        color: AppTheme.textPrimary,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    _previewLine('年份', year ?? '未知'),
+                    _previewLine('开发商', candidate.developer ?? '未知'),
+                    _previewLine('地区', candidate.region ?? '未知'),
+                    _previewLine('平台', candidate.systemName ?? '未知'),
+                    const SizedBox(height: 10),
+                    Text(
+                      '应用后将后台下载封面与元数据，同名文件会按搜刮选项覆盖。',
+                      style: TextStyle(
+                          color: AppTheme.textSecondary, fontSize: 11.5),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('再看看'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('应用此结果'),
+          ),
+        ],
+      ),
+    );
+    if (applied != true || !mounted) return;
+    await _apply(candidate, options, translatedName);
+  }
+
   void _showCandidates(
     List<ScrapeCandidate> candidates,
     ScrapeOptions? options,
@@ -1003,12 +1265,21 @@ class _GameEditDialogState extends State<GameEditDialog> {
             mainAxisSize: MainAxisSize.min,
             children: [
               Padding(
-                padding: const EdgeInsets.all(16),
-                child: Text('选择匹配的游戏（共 ${candidates.length} 条）',
-                    style: TextStyle(
-                        color: AppTheme.textPrimary,
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600)),
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('选择匹配的游戏（共 ${candidates.length} 条）',
+                        style: TextStyle(
+                            color: AppTheme.textPrimary,
+                            fontSize: 16,
+                            fontWeight: FontWeight.w600)),
+                    const SizedBox(height: 4),
+                    Text('点按条目可先预览封面、年份与开发商，再决定是否应用',
+                        style: TextStyle(
+                            color: AppTheme.textSecondary, fontSize: 11.5)),
+                  ],
+                ),
               ),
               Flexible(
                 child: ListView.separated(
@@ -1018,69 +1289,127 @@ class _GameEditDialogState extends State<GameEditDialog> {
                   itemBuilder: (context, index) {
                     final item = candidates[index];
                     final translated = translations[item.gameId];
-                    return ListTile(
-                      title: Text(item.name,
-                          style:
-                              TextStyle(color: AppTheme.textPrimary)),
-                      subtitle: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            [item.region, item.systemName]
-                                .where((e) => e != null)
-                                .join(' · '),
-                            style: TextStyle(
-                                color: AppTheme.textSecondary, fontSize: 12),
-                          ),
-                          if (translated != null)
-                            Text(translated,
-                                style: TextStyle(
-                                    color: AppTheme.accent, fontSize: 12)),
-                        ],
-                      ),
-                      trailing: IconButton(
-                        tooltip: '翻译名称',
-                        iconSize: 18,
-                        icon: const Icon(Icons.translate),
-                        onPressed: () async {
-                          // 记住当前弹层路由，返回后据此判断弹层是否已被关闭。
-                          final route = ModalRoute.of(sheetContext);
-                          try {
-                            final text = await TranslationService.autoTranslate(
-                                item.name);
-                            if (route != null && !route.isCurrent) return;
-                            // ignore: use_build_context_synchronously
-                            final applied = await showTranslationResultDialog(
-                              sheetContext,
-                              original: item.name,
-                              translated: text,
-                              title: '翻译名称',
-                              directionLabel:
-                                  TranslationService.containsChinese(item.name)
-                                      ? '译文：英文'
-                                      : '译文：中文',
-                              maxLines: 2,
-                            );
-                            if (applied == null || applied.isEmpty) return;
-                            if (route != null && !route.isCurrent) return;
-                            setSheetState(
-                                () => translations[item.gameId] = applied);
-                          } catch (e) {
-                            if (route != null && route.isCurrent) {
-                              AppToast.show(
-                                sheetContext,
-                                '翻译失败：$e',
-                                icon: Icons.error_outline,
-                                color: AppTheme.danger,
-                              );
-                            }
-                          }
-                        },
-                      ),
+                    final year = _candidateYear(item);
+                    final metaLine = <String>[
+                      if (year != null) year,
+                      if (item.developer != null && item.developer!.isNotEmpty)
+                        item.developer!,
+                      if (item.region != null && item.region!.isNotEmpty)
+                        item.region!,
+                    ].join(' · ');
+                    return InkWell(
                       onTap: () {
                         Navigator.pop(sheetContext);
-                        _apply(item, options, translatedName);
+                        _previewCandidate(item, options, translatedName);
                       },
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 16, vertical: 10),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            _candidateCover(item.coverUrl),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(item.name,
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                          color: AppTheme.textPrimary,
+                                          fontSize: 14)),
+                                  const SizedBox(height: 3),
+                                  if (metaLine.isNotEmpty)
+                                    Text(metaLine,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                            color: AppTheme.textSecondary,
+                                            fontSize: 11.5)),
+                                  if (item.systemName != null &&
+                                      item.systemName!.isNotEmpty)
+                                    Text(item.systemName!,
+                                        style: TextStyle(
+                                            color: AppTheme.textSecondary,
+                                            fontSize: 11)),
+                                  if (translated != null)
+                                    Text(translated,
+                                        style: TextStyle(
+                                            color: AppTheme.accent,
+                                            fontSize: 11.5)),
+                                ],
+                              ),
+                            ),
+                            Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                IconButton(
+                                  tooltip: '翻译名称',
+                                  iconSize: 18,
+                                  visualDensity: VisualDensity.compact,
+                                  icon: const Icon(Icons.translate),
+                                  onPressed: () async {
+                                    // 记住当前弹层路由，返回后据此判断弹层是否已被关闭。
+                                    final route = ModalRoute.of(sheetContext);
+                                    try {
+                                      final text = await TranslationService
+                                          .autoTranslate(item.name);
+                                      if (route != null && !route.isCurrent) {
+                                        return;
+                                      }
+                                      // ignore: use_build_context_synchronously
+                                      final applied =
+                                          await showTranslationResultDialog(
+                                        sheetContext,
+                                        original: item.name,
+                                        translated: text,
+                                        title: '翻译名称',
+                                        directionLabel: TranslationService
+                                                .containsChinese(item.name)
+                                            ? '译文：英文'
+                                            : '译文：中文',
+                                        maxLines: 2,
+                                      );
+                                      if (applied == null || applied.isEmpty) {
+                                        return;
+                                      }
+                                      if (route != null && !route.isCurrent) {
+                                        return;
+                                      }
+                                      setSheetState(() =>
+                                          translations[item.gameId] = applied);
+                                    } catch (e) {
+                                      if (route != null && route.isCurrent) {
+                                        AppToast.show(
+                                          sheetContext,
+                                          '翻译失败：$e',
+                                          icon: Icons.error_outline,
+                                          color: AppTheme.danger,
+                                        );
+                                      }
+                                    }
+                                  },
+                                ),
+                                TextButton(
+                                  style: TextButton.styleFrom(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 8),
+                                    minimumSize: const Size(0, 30),
+                                  ),
+                                  onPressed: () {
+                                    Navigator.pop(sheetContext);
+                                    _apply(item, options, translatedName);
+                                  },
+                                  child: const Text('应用',
+                                      style: TextStyle(fontSize: 12)),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
                     );
                   },
                 ),

@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:savedeck_toolkit/data/screenscraper_systems.dart';
-import 'package:savedeck_toolkit/models/library.dart';
+import 'package:retroengine/data/screenscraper_systems.dart';
+import 'package:retroengine/models/library.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();

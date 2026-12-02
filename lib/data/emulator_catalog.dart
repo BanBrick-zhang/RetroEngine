@@ -304,6 +304,95 @@ String _archLabel(String packageName) {
   return '通用';
 }
 
+/// 目录中出现过的全部模拟器包名。
+///
+/// 原生层「列出已安装应用」时只对这些包名编码图标，避免上百个应用的
+/// 图标一起走平台通道。
+Set<String> allEmulatorPackages() {
+  final packages = <String>{...retroArchPackages, ...aetherSx2Packages};
+  for (final list in _standaloneEmulators.values) {
+    for (final def in list) {
+      packages.add(def.packageName);
+    }
+  }
+  return packages;
+}
+
+/// 目录中有预置候选的平台（用于模拟器管理页的分组列表）。
+List<String> presetPlatformKeys() =>
+    <String>{...retroArchCores.keys, ..._standaloneEmulators.keys}.toList()
+      ..sort();
+
+/// 平台对 BIOS 的依赖说明与常见文件名。
+///
+/// 这里只做「提示 + 尽力探测」：模拟器也可能把 BIOS 放在私有目录里，
+/// 探测不到时按“未知”提示用户自行确认，而不是直接判定为不可用。
+class BiosRequirement {
+  /// 平台展示名（与目录中的平台名一致）。
+  final String platform;
+
+  /// 常见 BIOS 文件名（任选其一即可）。
+  final List<String> files;
+
+  /// 是否必须（部分平台没有 BIOS 也能运行，只是兼容性差）。
+  final bool required;
+
+  const BiosRequirement({
+    required this.platform,
+    required this.files,
+    this.required = true,
+  });
+}
+
+const List<BiosRequirement> _biosRequirements = <BiosRequirement>[
+  BiosRequirement(
+    platform: 'PSX',
+    files: <String>[
+      'scph5500.bin',
+      'scph5501.bin',
+      'scph5502.bin',
+      'scph1001.bin',
+      'scph7001.bin',
+    ],
+  ),
+  BiosRequirement(
+    platform: 'PS2',
+    files: <String>['scph30004r.bin', 'scph39001.bin', 'scph70012.bin'],
+  ),
+  BiosRequirement(
+    platform: 'Saturn',
+    files: <String>['sega_101.bin', 'mpr-17933.bin'],
+  ),
+  BiosRequirement(
+    platform: 'DC',
+    files: <String>['dc_boot.bin', 'dc_flash.bin'],
+  ),
+  BiosRequirement(
+    platform: 'PCE',
+    files: <String>['syscard3.pce', 'syscard2.pce', 'syscard1.pce'],
+    required: false,
+  ),
+];
+
+/// 指定平台的 BIOS 要求；无要求时返回 null。
+BiosRequirement? biosRequirementFor(String platformKey) {
+  final key = emulatorPlatformKey(platformKey);
+  for (final requirement in _biosRequirements) {
+    if (requirement.platform == key) return requirement;
+  }
+  return null;
+}
+
+/// 常见 BIOS 目录（相对共享存储根目录）。
+const List<String> commonBiosDirs = <String>[
+  'RetroArch/system',
+  'RetroArch/bios',
+  'Android/data/com.retroarch.aarch64/files/system',
+  'Android/data/com.retroarch/files/system',
+  'bios',
+  'BIOS',
+];
+
 /// 根据 ROM 扩展名给出 ACTION_VIEW 的 MIME 类型。
 String mimeTypeForRom(String filePath) {
   final dot = filePath.lastIndexOf('.');

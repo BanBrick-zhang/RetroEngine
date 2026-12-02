@@ -238,7 +238,7 @@ class _LibraryEditScreenState extends State<LibraryEditScreen> {
         ),
         const SizedBox(height: 12),
         Text(
-          '重命名仅修改 savedeck.toml 中的平台显示名，不会改动目录名；'
+          '重命名仅修改 retroengine.toml 中的平台显示名，不会改动目录名；'
           '排序会写入各平台的 sort 字段，决定游戏库中的展示顺序。',
           style: TextStyle(
               color: AppTheme.textSecondary, fontSize: 11, height: 1.6),
@@ -506,7 +506,7 @@ class _LibraryEditScreenState extends State<LibraryEditScreen> {
     }
   }
 
-  /// 在游戏库根目录下创建新平台目录与 savedeck.toml。
+  /// 在游戏库根目录下创建新平台目录与 retroengine.toml。
   Future<void> _addPlatform() async {
     final root = _path;
     if (root == null) return;
@@ -557,7 +557,7 @@ class _LibraryEditScreenState extends State<LibraryEditScreen> {
     }
   }
 
-  /// 选择 ROM 文件并复制到该平台目录，同时登记到 savedeck.toml。
+  /// 选择 ROM 文件并复制到该平台目录，同时登记到 retroengine.toml。
   Future<void> _importRom(PlatformLibrary platform) async {
     final access = await ensureStorageAccessPrompt(
       context,

@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:savedeck_toolkit/services/screenscraper_service.dart';
+import 'package:retroengine/services/screenscraper_service.dart';
 
 void main() {
   test('buildApiUrl 使用 %20 编码空格而非 +', () {

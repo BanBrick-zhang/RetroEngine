@@ -1,14 +1,16 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 
 import '../models/cloud_save.dart';
+import '../models/save_snapshot.dart';
 import '../services/cloud_save_service.dart';
+import '../services/conflict_center.dart';
 import '../services/emulator_save_service.dart';
 import '../services/library_service.dart';
 import '../services/preferences_service.dart';
+import '../services/save_archive_service.dart';
 import '../theme.dart';
 import '../widgets/a11y.dart';
 import '../widgets/app_toast.dart';
@@ -40,6 +42,11 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
   bool _savingConfig = false;
   bool _detecting = false;
   bool _autoSync = false;
+  bool _wifiOnly = true;
+  bool _onlyWhenChanged = true;
+  bool _notifyResult = true;
+  int _pendingConflicts = 0;
+  bool _exporting = false;
   ConflictPolicy _policy = ConflictPolicy.keepBoth;
   int _maxBackups = 5;
   int _statsToken = 0;
@@ -49,6 +56,8 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
   void initState() {
     super.initState();
     _service.addListener(_onServiceChanged);
+    ConflictCenter.instance.addListener(_onConflictsChanged);
+    ConflictCenter.instance.load();
     _loadConfig();
     _reloadFolders(refreshStats: true);
   }
@@ -57,6 +66,7 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
   void dispose() {
     _notifyTimer?.cancel();
     _service.removeListener(_onServiceChanged);
+    ConflictCenter.instance.removeListener(_onConflictsChanged);
     _urlController.dispose();
     _userController.dispose();
     _passwordController.dispose();
@@ -73,6 +83,11 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
     });
   }
 
+  void _onConflictsChanged() {
+    if (!mounted) return;
+    setState(() => _pendingConflicts = ConflictCenter.instance.pendingCount);
+  }
+
   Future<void> _loadConfig() async {
     final url = await PreferencesService.webdavUrl;
     final user = await PreferencesService.webdavUsername;
@@ -81,8 +96,15 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
     final auto = await PreferencesService.cloudSaveAutoSync;
     final policyName = await PreferencesService.cloudSaveConflictPolicy;
     final maxBackups = await PreferencesService.cloudSaveMaxBackups;
+    final wifiOnly = await PreferencesService.cloudSaveWifiOnly;
+    final onlyWhenChanged = await PreferencesService.cloudSaveOnlyWhenChanged;
+    final notifyResult = await PreferencesService.cloudSaveNotifyResult;
     if (!mounted) return;
     setState(() {
+      _wifiOnly = wifiOnly;
+      _onlyWhenChanged = onlyWhenChanged;
+      _notifyResult = notifyResult;
+      _pendingConflicts = ConflictCenter.instance.pendingCount;
       _urlController.text = url;
       _userController.text = user;
       _passwordController.text = password;
@@ -97,9 +119,15 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
   }
 
   Future<void> _reloadFolders({bool refreshStats = false}) async {
-    final folders = await PreferencesService.cloudSaveFolders;
+    final stored = await PreferencesService.cloudSaveFolders;
+    // 旧版本可能把同一目录（/sdcard 与 /storage/emulated/0）存成了两条，
+    // 加载时顺手合并，避免同一个存档目录被同步两次。
+    final folders = EmulatorSaveService.dedupeFolders(stored);
     if (!mounted) return;
     setState(() => _folders = folders);
+    if (folders.length != stored.length) {
+      await PreferencesService.setCloudSaveFolders(folders);
+    }
     if (refreshStats) _refreshStats();
   }
 
@@ -196,9 +224,13 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
     setState(() => _detecting = true);
     try {
       final detected = EmulatorSaveService.detect();
-      final existingPaths = _folders.map((f) => f.localPath).toSet();
+      // 用归一化路径比较：/sdcard/... 与 /storage/emulated/0/... 是同一个目录。
+      final existingPaths = _folders
+          .map((f) => EmulatorSaveService.canonicalPath(f.localPath))
+          .toSet();
       final added = detected
-          .where((folder) => !existingPaths.contains(folder.localPath))
+          .where((folder) => !existingPaths
+              .contains(EmulatorSaveService.canonicalPath(folder.localPath)))
           .toList();
       if (added.isNotEmpty) {
         final merged = <CloudSaveFolder>[..._folders, ...added];
@@ -234,7 +266,9 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
       AppToast.show(context, '目录不可访问');
       return;
     }
-    if (_folders.any((f) => f.localPath == folder.localPath)) {
+    if (_folders.any((f) =>
+        EmulatorSaveService.canonicalPath(f.localPath) ==
+        EmulatorSaveService.canonicalPath(folder.localPath))) {
       AppToast.show(context, '该目录已在同步列表中');
       return;
     }
@@ -467,15 +501,418 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
     await _reloadFolders();
   }
 
-  Future<void> _showBackups(CloudSaveFolder folder) async {
-    final backups = await _service.listBackups(folder);
+  /// 存档快照时间线：每次同步/启动前后都会留一条记录，可查看大小、时间、
+  /// 来源与是否只针对单个游戏，并一键回滚。
+  Future<void> _showSnapshots(CloudSaveFolder folder) async {
+    var snapshots = await _service.listSnapshots(folder);
     if (!mounted) return;
-    if (backups.isEmpty) {
-      AppToast.show(context, '暂无本地备份');
+
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: AppTheme.surface,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (sheetContext, setSheetState) => SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 18, 12, 8),
+                child: Row(
+                  children: [
+                    Icon(Icons.history, size: 18, color: AppTheme.accent),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text('「${folder.label}」存档时间线',
+                          style: TextStyle(
+                              color: AppTheme.textPrimary,
+                              fontSize: 15,
+                              fontWeight: FontWeight.w600)),
+                    ),
+                    TextButton.icon(
+                      onPressed: () async {
+                        final created = await _service.createSnapshot(
+                          folder,
+                          note: '手动创建',
+                        );
+                        if (!sheetContext.mounted) return;
+                        setSheetState(() {});
+                        snapshots = await _service.listSnapshots(folder);
+                        if (!sheetContext.mounted) return;
+                        setSheetState(() {});
+                        if (created == null) {
+                          AppToast.show(sheetContext, '暂时没有可备份的存档');
+                        }
+                      },
+                      icon: const Icon(Icons.add_a_photo_outlined, size: 16),
+                      label: const Text('快照', style: TextStyle(fontSize: 12)),
+                    ),
+                  ],
+                ),
+              ),
+              if (snapshots.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
+                  child: Text('还没有快照。同步或启动游戏前后会自动创建。',
+                      style: TextStyle(
+                          color: AppTheme.textSecondary, fontSize: 12)),
+                )
+              else
+                Flexible(
+                  child: ListView.separated(
+                    shrinkWrap: true,
+                    padding: const EdgeInsets.fromLTRB(12, 0, 12, 16),
+                    itemCount: snapshots.length,
+                    separatorBuilder: (_, __) => const SizedBox(height: 6),
+                    itemBuilder: (context, index) {
+                      final snapshot = snapshots[index];
+                      return GlassCard(
+                        padding: const EdgeInsets.fromLTRB(14, 10, 10, 10),
+                        radius: 12,
+                        onTap: () {
+                          Navigator.of(sheetContext).pop();
+                          _restoreSnapshot(folder, snapshot);
+                        },
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    children: [
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 6, vertical: 2),
+                                        decoration: BoxDecoration(
+                                          color: snapshot.isAuto
+                                              ? AppTheme.subtleFill
+                                              : AppTheme.accent
+                                                  .withValues(alpha: 0.14),
+                                          borderRadius:
+                                              BorderRadius.circular(5),
+                                        ),
+                                        child: Text(
+                                          snapshot.source.label,
+                                          style: TextStyle(
+                                            color: snapshot.isAuto
+                                                ? AppTheme.textSecondary
+                                                : AppTheme.accent,
+                                            fontSize: 10,
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Text(
+                                        _formatMillis(snapshot.createdAtMs),
+                                        style: TextStyle(
+                                            color: AppTheme.textPrimary,
+                                            fontSize: 12.5),
+                                      ),
+                                      if (index == 0) ...[
+                                        const SizedBox(width: 6),
+                                        Text('最新',
+                                            style: TextStyle(
+                                                color: AppTheme.success,
+                                                fontSize: 10)),
+                                      ],
+                                    ],
+                                  ),
+                                  const SizedBox(height: 3),
+                                  Text(
+                                    [
+                                      '${snapshot.fileCount} 个文件',
+                                      EmulatorSaveService.formatBytes(
+                                          snapshot.sizeBytes),
+                                      if (snapshot.gameName != null)
+                                        '仅 ${snapshot.gameName}',
+                                    ].join(' · '),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                        color: AppTheme.textSecondary,
+                                        fontSize: 11),
+                                  ),
+                                  if (snapshot.note != null &&
+                                      snapshot.note!.isNotEmpty)
+                                    Text(snapshot.note!,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                            color: AppTheme.textSecondary,
+                                            fontSize: 10.5)),
+                                ],
+                              ),
+                            ),
+                            Text('回滚',
+                                style: TextStyle(
+                                    color: AppTheme.accent, fontSize: 12)),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _restoreSnapshot(
+      CloudSaveFolder folder, SaveSnapshot snapshot) async {
+    final confirmed = await confirmDestructive(
+      context,
+      title: '回滚到该快照？',
+      message: '将用「${_formatMillis(snapshot.createdAtMs)}」的快照'
+          '（${snapshot.fileCount} 个文件）覆盖「${folder.label}」当前存档。\n\n'
+          '回滚前会自动再存一个快照，选错了可以再回滚回来。',
+      confirmLabel: '回滚',
+    );
+    if (!confirmed || !mounted) return;
+    final result = await _service.restoreSnapshot(folder, snapshot);
+    if (!mounted) return;
+    if (result.error != null) {
+      AppToast.show(context, '回滚失败：${result.error}');
+      return;
+    }
+    AppToast.show(context, '已回滚 ${result.count} 个文件到「${folder.label}」');
+    _refreshStats();
+  }
+
+  /// 冲突中心：列出两端都修改过的文件，允许逐个改选处理方式。
+  Future<void> _showConflicts() async {
+    await ConflictCenter.instance.load(force: true);
+    if (!mounted) return;
+    final conflicts = ConflictCenter.instance.conflicts;
+    if (conflicts.isEmpty) {
+      AppToast.show(context, '没有同步冲突记录');
       return;
     }
     await showModalBottomSheet<void>(
       context: context,
+      backgroundColor: AppTheme.surface,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (sheetContext, setSheetState) => SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 18, 20, 6),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('同步冲突（${conflicts.length}）',
+                        style: TextStyle(
+                            color: AppTheme.textPrimary,
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600)),
+                    const SizedBox(height: 4),
+                    Text('两端都修改过的文件会记录在这里，可随时改选保留哪一端。',
+                        style: TextStyle(
+                            color: AppTheme.textSecondary, fontSize: 11)),
+                  ],
+                ),
+              ),
+              Flexible(
+                child: ListView.separated(
+                  shrinkWrap: true,
+                  padding: const EdgeInsets.fromLTRB(12, 4, 12, 16),
+                  itemCount: conflicts.length,
+                  separatorBuilder: (_, __) => const SizedBox(height: 6),
+                  itemBuilder: (context, index) {
+                    final conflict = conflicts[index];
+                    return GlassCard(
+                      padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
+                      radius: 12,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            conflict.relative,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                                color: AppTheme.textPrimary, fontSize: 13),
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            '${conflict.folderLabel} · '
+                            '本地 ${_formatMillis(conflict.localMs)} '
+                            '(${EmulatorSaveService.formatBytes(conflict.localSize)}) · '
+                            '云端 ${_formatMillis(conflict.remoteMs)} '
+                            '(${EmulatorSaveService.formatBytes(conflict.remoteSize)})',
+                            maxLines: 2,
+                            style: TextStyle(
+                                color: AppTheme.textSecondary, fontSize: 10.5),
+                          ),
+                          const SizedBox(height: 6),
+                          if (conflict.resolved)
+                            Row(
+                              children: [
+                                Icon(Icons.check_circle_outline,
+                                    size: 14, color: AppTheme.success),
+                                const SizedBox(width: 4),
+                                Text('已处理：${conflict.resolution!.label}',
+                                    style: TextStyle(
+                                        color: AppTheme.success,
+                                        fontSize: 11)),
+                                const Spacer(),
+                                TextButton(
+                                  onPressed: () async {
+                                    await ConflictCenter.instance
+                                        .remove(conflict.id);
+                                    if (!sheetContext.mounted) return;
+                                    setSheetState(() {});
+                                  },
+                                  child: const Text('删除记录',
+                                      style: TextStyle(fontSize: 11)),
+                                ),
+                              ],
+                            )
+                          else
+                            Wrap(
+                              spacing: 6,
+                              children: ConflictResolution.values.map((choice) {
+                                return OutlinedButton(
+                                  style: OutlinedButton.styleFrom(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 10),
+                                    minimumSize: const Size(0, 30),
+                                    foregroundColor: AppTheme.textPrimary,
+                                    side: BorderSide(color: AppTheme.border),
+                                  ),
+                                  onPressed: () async {
+                                    final result = await _service
+                                        .resolveConflict(conflict, choice);
+                                    if (!sheetContext.mounted) return;
+                                    if (result.error != null) {
+                                      AppToast.show(sheetContext,
+                                          '处理失败：${result.error}');
+                                      return;
+                                    }
+                                    setSheetState(() {});
+                                    AppToast.show(
+                                        sheetContext, '已${choice.label}');
+                                  },
+                                  child: Text(choice.label,
+                                      style: const TextStyle(fontSize: 11.5)),
+                                );
+                              }).toList(),
+                            ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+                child: Row(
+                  children: [
+                    TextButton(
+                      onPressed: () async {
+                        await ConflictCenter.instance.clearResolved();
+                        if (!sheetContext.mounted) return;
+                        setSheetState(() {});
+                      },
+                      child: const Text('清除已处理'),
+                    ),
+                    const Spacer(),
+                    TextButton(
+                      onPressed: () async {
+                        await ConflictCenter.instance.clearAll();
+                        if (!sheetContext.mounted) return;
+                        setSheetState(() {});
+                      },
+                      child: const Text('清空记录'),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 导出全部存档快照为 zip（可选口令加密，加密后扩展名为 .sdbk）。
+  Future<void> _exportArchive() async {
+    final controller = TextEditingController();
+    final password = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: AppTheme.surface,
+        title: Text('导出存档备份',
+            style: TextStyle(color: AppTheme.textPrimary, fontSize: 17)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '会把所有本地快照打包成一个文件，可保存到网盘或电脑，卸载应用也不丢历史。',
+              style: TextStyle(
+                  color: AppTheme.textSecondary, fontSize: 12, height: 1.5),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: controller,
+              obscureText: true,
+              style: TextStyle(color: AppTheme.textPrimary, fontSize: 14),
+              decoration: const InputDecoration(
+                labelText: '加密口令（可选）',
+                helperText: '留空则不加密；设置口令后导入时必须输入',
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, controller.text),
+            child: const Text('导出'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (password == null || !mounted) return;
+
+    setState(() => _exporting = true);
+    final result = await SaveArchiveService.export(password: password);
+    if (!mounted) return;
+    setState(() => _exporting = false);
+    if (!result.success) {
+      AppToast.show(context, '导出失败：${result.error}');
+      return;
+    }
+    AppToast.show(
+      context,
+      '已导出 ${result.fileCount} 个文件\n${result.path}',
+    );
+  }
+
+  /// 从导出的备份文件恢复快照历史。
+  Future<void> _importArchive() async {
+    final exports = await SaveArchiveService.listExports();
+    if (!mounted) return;
+    // 允许手动输入路径：备份文件常被用户挪到网盘/下载子目录里。
+    final pathController = TextEditingController();
+    final chosen = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
       backgroundColor: AppTheme.surface,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
@@ -485,105 +922,153 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
           mainAxisSize: MainAxisSize.min,
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 18, 20, 8),
-              child: Row(
+              padding: const EdgeInsets.fromLTRB(20, 18, 20, 6),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Icon(Icons.restore, size: 18, color: AppTheme.accent),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text('「${folder.label}」本地备份',
-                        style: TextStyle(
-                            color: AppTheme.textPrimary,
-                            fontSize: 15,
-                            fontWeight: FontWeight.w600)),
+                  Text('导入存档备份',
+                      style: TextStyle(
+                          color: AppTheme.textPrimary,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600)),
+                  const SizedBox(height: 4),
+                  Text(
+                    exports.isEmpty
+                        ? '本机还没有导出过备份。可从设备下载目录选择之前导出的 .zip / .sdbk 文件。'
+                        : '选择本机已导出的备份文件；导入前会把现有快照整体改名保留。',
+                    style: TextStyle(
+                        color: AppTheme.textSecondary, fontSize: 11),
                   ),
                 ],
               ),
             ),
             Flexible(
-              child: ListView.separated(
+              child: ListView(
                 shrinkWrap: true,
-                padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
-                itemCount: backups.length,
-                separatorBuilder: (_, __) => const SizedBox(height: 6),
-                itemBuilder: (context, index) {
-                  final backup = backups[index];
-                  final raw = p.basename(backup.path);
-                  final parts = raw.split('T');
-                  final timePart = parts.length > 1 ? parts[1] : '';
-                  final label = timePart.isEmpty
-                      ? raw
-                      : '${parts.first} '
-                          '${timePart.split('-').take(3).join(':')}';
-                  return GlassCard(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 14, vertical: 12),
-                    radius: 12,
-                    onTap: () {
-                      Navigator.of(sheetContext).pop();
-                      _restoreBackup(folder, backup);
-                    },
-                    child: Row(
-                      children: [
-                        Icon(Icons.history, size: 18,
-                            color: AppTheme.textSecondary),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Text(
-                            index == 0 ? '$label（最新）' : label,
-                            style: TextStyle(
-                                color: AppTheme.textPrimary, fontSize: 13),
+                children: exports
+                    .map((entity) => ListTile(
+                          leading: Icon(Icons.inventory_2_outlined,
+                              size: 18, color: AppTheme.textSecondary),
+                          title: Text(p.basename(entity.path),
+                              style: TextStyle(
+                                  color: AppTheme.textPrimary, fontSize: 13)),
+                          onTap: () =>
+                              Navigator.of(sheetContext).pop(entity.path),
+                        ))
+                    .toList(),
+              ),
+            ),
+            Padding(
+              padding: EdgeInsets.fromLTRB(
+                  20, 4, 20, 16 + MediaQuery.of(sheetContext).viewInsets.bottom),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '导入的文件被覆盖前会自动存快照；如果选了错误文件，可直接删除。',
+                    style: TextStyle(
+                        color: AppTheme.textSecondary, fontSize: 10.5),
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: pathController,
+                          style: TextStyle(
+                              color: AppTheme.textPrimary, fontSize: 12),
+                          decoration: InputDecoration(
+                            isDense: true,
+                            hintText: '或手动填写备份文件路径',
+                            hintStyle: TextStyle(
+                                color: AppTheme.textSecondary, fontSize: 11),
+                            contentPadding:
+                                const EdgeInsets.symmetric(vertical: 10),
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(10),
+                              borderSide: BorderSide(color: AppTheme.border),
+                            ),
+                            enabledBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(10),
+                              borderSide: BorderSide(color: AppTheme.border),
+                            ),
                           ),
                         ),
-                        Text('恢复',
-                            style: TextStyle(
-                                color: AppTheme.accent, fontSize: 12)),
-                      ],
-                    ),
-                  );
-                },
+                      ),
+                      const SizedBox(width: 8),
+                      TextButton(
+                        onPressed: () {
+                          final path = pathController.text.trim();
+                          if (path.isEmpty) return;
+                          Navigator.of(sheetContext).pop(path);
+                        },
+                        child: const Text('导入',
+                            style: TextStyle(fontSize: 12)),
+                      ),
+                    ],
+                  ),
+                ],
               ),
             ),
           ],
         ),
       ),
     );
+    if (chosen == null || !mounted) {
+      pathController.dispose();
+      return;
+    }
+    pathController.dispose();
+
+    final controller = TextEditingController();
+    final password = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: AppTheme.surface,
+        title: Text('输入备份口令',
+            style: TextStyle(color: AppTheme.textPrimary, fontSize: 17)),
+        content: TextField(
+          controller: controller,
+          obscureText: true,
+          autofocus: true,
+          style: TextStyle(color: AppTheme.textPrimary, fontSize: 14),
+          decoration: const InputDecoration(
+            labelText: '口令',
+            helperText: '未加密的备份直接留空即可',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, controller.text),
+            child: const Text('导入'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (password == null || !mounted) return;
+
+    final result =
+        await SaveArchiveService.import(chosen, password: password);
+    if (!mounted) return;
+    if (!result.success) {
+      AppToast.show(context, '导入失败：${result.error}');
+      return;
+    }
+    AppToast.show(context, '已导入 ${result.fileCount} 个快照文件');
+    await _reloadFolders(refreshStats: true);
   }
 
-  Future<void> _restoreBackup(CloudSaveFolder folder, Directory backup) async {
-    final confirmed = await confirmDestructive(
-      context,
-      title: '恢复备份',
-      message: '将用备份中的文件覆盖「${folder.label}」当前存档，'
-          '覆盖前会自动再备份一次，恢复后也可以一键撤销。',
-      confirmLabel: '恢复',
-    );
-    if (!confirmed || !mounted) return;
-    final result = await _service.restoreBackup(folder, backup);
-    if (!mounted) return;
-    if (result.error != null) {
-      AppToast.show(context, '恢复失败：${result.error}');
-      return;
-    }
-    final snapshotPath = result.snapshotPath;
-    if (snapshotPath == null) {
-      AppToast.show(context, '已恢复 ${result.count} 个文件');
-      return;
-    }
-    showUndoBar(
-      context,
-      message: '已恢复 ${result.count} 个文件到「${folder.label}」',
-      onUndo: () async {
-        // 快照是「恢复前」的本地状态，再恢复一次即回滚。
-        final undo = await _service.restoreBackup(folder, Directory(snapshotPath));
-        await _reloadFolders();
-        if (!mounted) return;
-        AppToast.show(
-          context,
-          undo.error != null ? '撤销失败：${undo.error}' : '已撤销恢复',
-        );
-      },
-    );
+  String _formatMillis(int millis) {
+    if (millis <= 0) return '未知时间';
+    final time = DateTime.fromMillisecondsSinceEpoch(millis);
+    String two(int value) => value.toString().padLeft(2, '0');
+    return '${two(time.month)}-${two(time.day)} '
+        '${two(time.hour)}:${two(time.minute)}';
   }
 
   @override
@@ -607,6 +1092,16 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
                   )
                 : const Icon(Icons.sync),
             onPressed: running || _folders.isEmpty ? null : _syncAll,
+          ),
+          IconButton(
+            tooltip: '同步冲突中心',
+            icon: Badge(
+              isLabelVisible: _pendingConflicts > 0,
+              label: Text('$_pendingConflicts'),
+              backgroundColor: AppTheme.warning,
+              child: const Icon(Icons.merge_type),
+            ),
+            onPressed: _showConflicts,
           ),
           IconButton(
             tooltip: '同步说明',
@@ -636,8 +1131,80 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
           _optionsCard(),
           const SizedBox(height: 12),
           _foldersCard(),
+          const SizedBox(height: 12),
+          _migrationCard(),
         ],
       ),
+    );
+  }
+
+  /// 备份与迁移：导出/导入快照历史，避免卸载应用后丢失。
+  Widget _migrationCard() {
+    return _section(
+      title: '备份与迁移',
+      icon: Icons.inventory_2_outlined,
+      children: [
+        Text(
+          '快照保存在应用私有目录，卸载应用会被清除。导出成 zip 存到网盘或电脑，'
+          '换机或重装后导入即可恢复整条时间线。',
+          style: TextStyle(
+              color: AppTheme.textSecondary, fontSize: 11, height: 1.5),
+        ),
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            Expanded(
+              child: OutlinedButton.icon(
+                onPressed: _exporting ? null : _exportArchive,
+                icon: _exporting
+                    ? SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(
+                            strokeWidth: 2, color: AppTheme.accent),
+                      )
+                    : const Icon(Icons.upload_file_outlined, size: 16),
+                label: const Text('导出备份'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: AppTheme.textPrimary,
+                  side: BorderSide(color: AppTheme.border),
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: OutlinedButton.icon(
+                onPressed: _exporting ? null : _importArchive,
+                icon: const Icon(Icons.download_outlined, size: 16),
+                label: const Text('导入备份'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: AppTheme.textPrimary,
+                  side: BorderSide(color: AppTheme.border),
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton.icon(
+            onPressed: _showConflicts,
+            icon: Badge(
+              isLabelVisible: _pendingConflicts > 0,
+              label: Text('$_pendingConflicts'),
+              backgroundColor: AppTheme.warning,
+              child: const Icon(Icons.merge_type, size: 16),
+            ),
+            label: Text(
+              _pendingConflicts > 0
+                  ? '冲突中心（$_pendingConflicts 个待处理）'
+                  : '冲突中心',
+              style: const TextStyle(fontSize: 12),
+            ),
+          ),
+        ),
+      ],
     );
   }
 
@@ -785,7 +1352,7 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
                       style: TextStyle(
                           color: AppTheme.textPrimary, fontSize: 14)),
                   SizedBox(height: 2),
-                  Text('每次打开应用后在后台同步全部已启用目录',
+                  Text('每次打开应用后在后台同步全部已启用目录（仅前台）',
                       style: TextStyle(
                           color: AppTheme.textSecondary, fontSize: 11)),
                 ],
@@ -798,6 +1365,36 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
             ),
           ],
         ),
+        if (_autoSync) ...[
+          const SizedBox(height: 4),
+          _switchRow(
+            title: '仅在 Wi-Fi 下自动同步',
+            subtitle: '移动数据下跳过，避免消耗流量',
+            value: _wifiOnly,
+            onChanged: (value) async {
+              setState(() => _wifiOnly = value);
+              await PreferencesService.setCloudSaveWifiOnly(value);
+            },
+          ),
+          _switchRow(
+            title: '仅存档有变化时同步',
+            subtitle: '与上次同步比对大小与时间，没有改动就跳过',
+            value: _onlyWhenChanged,
+            onChanged: (value) async {
+              setState(() => _onlyWhenChanged = value);
+              await PreferencesService.setCloudSaveOnlyWhenChanged(value);
+            },
+          ),
+          _switchRow(
+            title: '同步结果通知',
+            subtitle: '在通知栏显示上传/下载与冲突数量',
+            value: _notifyResult,
+            onChanged: (value) async {
+              setState(() => _notifyResult = value);
+              await PreferencesService.setCloudSaveNotifyResult(value);
+            },
+          ),
+        ],
         Divider(height: 20, color: AppTheme.border),
         Text('冲突处理（两端都修改时）',
             style: TextStyle(color: AppTheme.textSecondary, fontSize: 11.5)),
@@ -862,6 +1459,39 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
           ],
         ),
       ],
+    );
+  }
+
+  Widget _switchRow({
+    required String title,
+    required String subtitle,
+    required bool value,
+    required ValueChanged<bool>? onChanged,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title,
+                    style: TextStyle(
+                        color: AppTheme.textPrimary, fontSize: 13)),
+                Text(subtitle,
+                    style: TextStyle(
+                        color: AppTheme.textSecondary, fontSize: 10.5)),
+              ],
+            ),
+          ),
+          Switch(
+            value: value,
+            activeThumbColor: AppTheme.accent,
+            onChanged: onChanged,
+          ),
+        ],
+      ),
     );
   }
 
@@ -1009,7 +1639,7 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
                         _editFolder(folder);
                         break;
                       case 'backups':
-                        _showBackups(folder);
+                        _showSnapshots(folder);
                         break;
                       case 'delete':
                         _deleteFolder(folder);
@@ -1037,10 +1667,10 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
                     PopupMenuItem<String>(
                       value: 'backups',
                       child: Row(children: [
-                        Icon(Icons.restore,
+                        Icon(Icons.history,
                             size: 18, color: AppTheme.textSecondary),
                         SizedBox(width: 10),
-                        Text('本地备份'),
+                        Text('存档时间线'),
                       ]),
                     ),
                     PopupMenuItem<String>(

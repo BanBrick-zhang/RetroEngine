@@ -2,15 +2,19 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 
-/// 按实际显示尺寸解码的本地图片。
+import '../services/thumbnail_cache.dart';
+
+/// 按实际显示尺寸解码的本地图片，并优先使用磁盘缩略图缓存。
 ///
 /// 直接 `Image.file` 会按原始分辨率解码：库里高分辨率封面 / 3D 盒图在网格中
 /// 往往只显示一百多逻辑像素，却按 4K 解码，既拖慢首帧也容易 OOM。
 ///
-/// 这里把显示尺寸（逻辑像素）乘以设备像素比后作为解码上限传给
-/// [ResizeImage]，并用 [ResizeImagePolicy.fit] 保持原始宽高比，再交给
-/// [BoxFit] 处理裁切 / 留白，视觉结果与不压缩时基本一致。
-class DecodedFileImage extends StatelessWidget {
+/// 这里做两层优化：
+/// 1. 首次显示：把显示尺寸（逻辑像素）乘以设备像素比后作为解码上限传给
+///    [ResizeImage]，并用 [ResizeImagePolicy.fit] 保持原始宽高比。
+/// 2. 之后显示：命中 [ThumbnailCache] 落在应用私有目录里的缩略图，只读几十 KB
+///    的小图即可，冷启动不必再解码整张大图。
+class DecodedFileImage extends StatefulWidget {
   /// 本地图片绝对路径。
   final String path;
 
@@ -89,20 +93,85 @@ class DecodedFileImage extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) {
-    final image = providerFor(
-      path,
-      displayWidth: displayWidth,
-      displayHeight: displayHeight,
-      devicePixelRatio: MediaQuery.devicePixelRatioOf(context),
-      fit: fit,
+  State<DecodedFileImage> createState() => _DecodedFileImageState();
+}
+
+class _DecodedFileImageState extends State<DecodedFileImage> {
+  /// 已命中的磁盘缩略图路径；为空时回退到原图 + 就地解码。
+  String? _thumbPath;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _resolveThumbnail();
+  }
+
+  @override
+  void didUpdateWidget(covariant DecodedFileImage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.path != widget.path ||
+        oldWidget.displayWidth != widget.displayWidth ||
+        oldWidget.displayHeight != widget.displayHeight) {
+      _thumbPath = null;
+      _resolveThumbnail();
+    }
+  }
+
+  /// 查询缩略图缓存：命中则直接用；未命中则在后台生成，完成后触发一次重建。
+  void _resolveThumbnail() {
+    final dpr = MediaQuery.maybeDevicePixelRatioOf(context);
+    if (dpr == null) return;
+    final overscan = widget.fit == BoxFit.cover
+        ? DecodedFileImage._coverOverscan
+        : 1.0;
+    final width = DecodedFileImage._pixels(
+      widget.displayWidth == null ? null : widget.displayWidth! * overscan,
+      dpr,
     );
+    final height = DecodedFileImage._pixels(
+      widget.displayHeight == null ? null : widget.displayHeight! * overscan,
+      dpr,
+    );
+    // 两个方向都未知时无法确定缩略图尺寸，直接用原图的按需解码。
+    if (width == null || height == null) return;
+
+    final cached = ThumbnailCache.instance.cachedPathFor(
+      widget.path,
+      width: width,
+      height: height,
+    );
+    if (cached != null) {
+      _thumbPath = cached;
+      return;
+    }
+
+    final path = widget.path;
+    ThumbnailCache.instance.ensure(path, width: width, height: height).then((
+      thumb,
+    ) {
+      if (!mounted || thumb == null || widget.path != path) return;
+      setState(() => _thumbPath = thumb);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final thumb = _thumbPath;
+    final image = thumb != null
+        ? FileImage(File(thumb))
+        : DecodedFileImage.providerFor(
+            widget.path,
+            displayWidth: widget.displayWidth,
+            displayHeight: widget.displayHeight,
+            devicePixelRatio: MediaQuery.devicePixelRatioOf(context),
+            fit: widget.fit,
+          );
     return Image(
       image: image,
-      fit: fit,
-      filterQuality: filterQuality,
-      gaplessPlayback: gaplessPlayback,
-      errorBuilder: errorBuilder,
+      fit: widget.fit,
+      filterQuality: widget.filterQuality,
+      gaplessPlayback: widget.gaplessPlayback,
+      errorBuilder: widget.errorBuilder,
     );
   }
 }

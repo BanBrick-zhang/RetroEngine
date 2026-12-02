@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:flutter/services.dart';
@@ -10,13 +11,19 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:uuid/uuid.dart';
 
 import '../models/library.dart';
+import 'library_index.dart';
 import 'toml_service.dart';
 
 /// 文件系统与权限相关的服务。
 class LibraryService {
+  /// 新版库配置文件名（写入目标）。
   static const String tomlFileName = TomlService.fileName;
-  static const MethodChannel _permissionChannel =
-      MethodChannel('com.savedeck.toolkit/permission');
+
+  /// 旧版（SaveDeck）库配置文件名，仅用于兼容识别已有游戏库。
+  static const String legacyTomlFileName = TomlService.legacyFileName;
+  static const MethodChannel _permissionChannel = MethodChannel(
+    'com.retroengine.app/permission',
+  );
 
   static int? _cachedSdkInt;
 
@@ -83,8 +90,9 @@ class LibraryService {
   static Future<void> requestManageStorageSettings() async {
     if (!Platform.isAndroid) return;
     try {
-      final opened = await _permissionChannel
-          .invokeMethod<bool>('openAllFilesAccessSettings');
+      final opened = await _permissionChannel.invokeMethod<bool>(
+        'openAllFilesAccessSettings',
+      );
       if (opened == true) return;
     } on MissingPluginException catch (_) {
       // 原生通道不可用时回退。
@@ -96,16 +104,23 @@ class LibraryService {
   static Future<bool> hasAllFilesAccessNative() async {
     if (!Platform.isAndroid) return true;
     try {
-      return await _permissionChannel.invokeMethod<bool>('hasAllFilesAccess') ?? false;
+      return await _permissionChannel.invokeMethod<bool>('hasAllFilesAccess') ??
+          false;
     } catch (_) {
       return await Permission.manageExternalStorage.isGranted;
     }
   }
 
   /// 目录访问权限的真实检测结果。
-  static Future<DirectoryAccessResult> verifyDirectoryAccess(String path) async {
+  static Future<DirectoryAccessResult> verifyDirectoryAccess(
+    String path,
+  ) async {
     if (!Platform.isAndroid) {
-      return const DirectoryAccessResult(exists: true, canRead: true, canWrite: true);
+      return const DirectoryAccessResult(
+        exists: true,
+        canRead: true,
+        canWrite: true,
+      );
     }
 
     final dir = Directory(path);
@@ -116,7 +131,11 @@ class LibraryService {
       exists = false;
     }
     if (!exists) {
-      return const DirectoryAccessResult(exists: false, canRead: false, canWrite: false);
+      return const DirectoryAccessResult(
+        exists: false,
+        canRead: false,
+        canWrite: false,
+      );
     }
 
     // 真实尝试列出目录内容（这是 ROM 扫描能否工作的关键）。
@@ -130,7 +149,7 @@ class LibraryService {
 
     // 真实尝试在目录内创建并删除一个探针文件，验证写权限。
     var canWrite = false;
-    final probe = File(p.join(path, '.savedeck_perm_probe'));
+    final probe = File(p.join(path, '.retroengine_perm_probe'));
     try {
       await probe.writeAsString('ok');
       canWrite = true;
@@ -173,7 +192,10 @@ class LibraryService {
       final aDir = a is Directory;
       final bDir = b is Directory;
       if (aDir != bDir) return aDir ? -1 : 1;
-      return p.basename(a.path).toLowerCase().compareTo(p.basename(b.path).toLowerCase());
+      return p
+          .basename(a.path)
+          .toLowerCase()
+          .compareTo(p.basename(b.path).toLowerCase());
     });
     return items;
   }
@@ -185,7 +207,9 @@ class LibraryService {
   }
 
   /// 诊断平台目录：统计文件总数、识别为 ROM 的数量与被忽略的扩展名。
-  static Future<Map<String, dynamic>> inspectPlatform(String platformDir) async {
+  static Future<Map<String, dynamic>> inspectPlatform(
+    String platformDir,
+  ) async {
     var total = 0;
     final romExts = <String>{};
     final ignoredExts = <String>{};
@@ -206,7 +230,10 @@ class LibraryService {
           await walk(entity, depth + 1);
         } else if (entity is File) {
           total++;
-          final ext = p.extension(entity.path).toLowerCase().replaceFirst('.', '');
+          final ext = p
+              .extension(entity.path)
+              .toLowerCase()
+              .replaceFirst('.', '');
           if (isRomFile(entity.path, platformName: platformName)) {
             romExts.add(ext.isEmpty ? '(无扩展名)' : ext);
           } else {
@@ -226,10 +253,28 @@ class LibraryService {
 
   /// 扫描游戏库根目录。
   ///
-  /// - 含 savedeck.toml 的目录：读取配置并展示媒体，同时补充尚未登记的 ROM；
+  /// - 含 retroengine.toml 的目录：读取配置并展示媒体，同时补充尚未登记的 ROM；
   /// - 无配置文件的目录：按 ROM 扩展名自动识别游戏并生成条目（hasToml = false），
-  ///   用户搜刮或保存时会自动创建 savedeck.toml。
-  static Future<List<PlatformLibrary>> loadLibrary(String rootPath) async {
+  ///   用户搜刮或保存时会自动创建 retroengine.toml。
+  ///
+  /// 目录遍历、TOML 解析与文件大小统计都在后台 isolate 中执行，并通过
+  /// [LibraryIndex] 按目录 mtime 做增量扫描：库没有变化时不会重复 stat 全部文件。
+  static Future<List<PlatformLibrary>> loadLibrary(
+    String rootPath, {
+    bool incremental = true,
+  }) async {
+    final cachePath = await LibraryIndex.cachePath();
+    return Isolate.run(
+      () => _loadLibraryOnDisk(rootPath, cachePath, incremental),
+    );
+  }
+
+  /// [loadLibrary] 的实际实现，只在后台 isolate 中调用（禁止使用插件 API）。
+  static Future<List<PlatformLibrary>> _loadLibraryOnDisk(
+    String rootPath,
+    String cachePath,
+    bool incremental,
+  ) async {
     final root = Directory(rootPath);
     if (!await root.exists()) return <PlatformLibrary>[];
     final dirs = (await root.list().toList())
@@ -237,11 +282,27 @@ class LibraryService {
         .where((dir) => _isPlatformCandidate(p.basename(dir.path)))
         .toList();
     final libraries = <PlatformLibrary>[];
+    final dirCache = await LibraryIndex.loadDirCache(cachePath);
 
     for (final dir in dirs) {
       final folderName = p.basename(dir.path);
-      final romFiles = await scanRomFiles(dir.path, platformName: folderName);
-      final hasToml = await File(p.join(dir.path, tomlFileName)).exists();
+      final scanned = LibraryIndex.scanPlatformSync(
+        platformDir: dir.path,
+        platformName: folderName,
+        dirs: dirCache,
+        useCache: incremental,
+      );
+      final roms = (scanned['roms'] as List)
+          .whereType<Map>()
+          .map((e) => RomFileInfo.fromJson(e.cast<String, dynamic>()))
+          .toList();
+      final romFiles = roms.map((rom) => rom.relativePath).toList();
+      final sizes = <String, int>{
+        for (final rom in roms) rom.relativePath: rom.sizeBytes,
+      };
+      final hasToml =
+          await File(p.join(dir.path, tomlFileName)).exists() ||
+          await File(p.join(dir.path, legacyTomlFileName)).exists();
       if (!hasToml && romFiles.isEmpty) continue;
 
       PlatformLibrary library;
@@ -251,14 +312,18 @@ class LibraryService {
           if (library.platform.isEmpty) {
             library.platform = folderName.toUpperCase();
           }
-          final registered = library.games.map((g) => g.file.replaceAll('\\', '/')).toSet();
+          final registered = library.games
+              .map((g) => g.file.replaceAll('\\', '/'))
+              .toSet();
           for (final relative in romFiles) {
             if (registered.contains(relative)) continue;
-            library.games.add(GameEntry(
-              name: gameNameFromRom(relative),
-              file: relative,
-              id: newId(),
-            ));
+            library.games.add(
+              GameEntry(
+                name: gameNameFromRom(relative),
+                file: relative,
+                id: newId(),
+              ),
+            );
           }
         } catch (e) {
           // 配置文件存在但解析失败：保留 hasToml 状态并记录错误，避免误报“尚未建立”。
@@ -269,31 +334,44 @@ class LibraryService {
       } else {
         library = _platformFromRoms(dir.path, romFiles);
       }
+      _applyFileSizes(library, sizes);
       libraries.add(library);
     }
 
     // 边界情况：用户绑定的目录本身就是平台目录（ROM 与 toml 直接在根目录）。
     // 仅检查根目录下的直接文件，避免把子平台目录的 ROM 重复汇总成一个平台。
-    final rootHasToml = await File(p.join(rootPath, tomlFileName)).exists();
+    final rootHasToml =
+        await File(p.join(rootPath, tomlFileName)).exists() ||
+        await File(p.join(rootPath, legacyTomlFileName)).exists();
     if (libraries.isEmpty && rootHasToml) {
       final rootRoms = <String>[];
+      final rootSizes = <String, int>{};
       try {
         for (final entity in await root.list().toList()) {
           if (entity is File &&
               isRomFile(entity.path, platformName: p.basename(rootPath))) {
-            rootRoms.add(p.basename(entity.path));
+            final name = p.basename(entity.path);
+            rootRoms.add(name);
+            try {
+              rootSizes[name] = await entity.length();
+            } catch (_) {}
           }
         }
       } catch (_) {}
       try {
-        libraries.add(await TomlService.load(rootPath));
+        final library = await TomlService.load(rootPath);
+        _applyFileSizes(library, rootSizes);
+        libraries.add(library);
       } catch (e) {
         final lib = _platformFromRoms(rootPath, rootRoms);
         lib.hasToml = true;
         lib.loadError = e.toString();
+        _applyFileSizes(lib, rootSizes);
         libraries.add(lib);
       }
     }
+
+    await LibraryIndex.saveDirCache(cachePath, dirCache);
 
     libraries.sort((a, b) {
       final aSort = a.sort ?? '';
@@ -304,18 +382,33 @@ class LibraryService {
     return libraries;
   }
 
-  static PlatformLibrary _platformFromRoms(String dirPath, List<String> romFiles) {
+  /// 把扫描得到的大小写回游戏条目（`file` 可能是 `\` 分隔的旧写法）。
+  static void _applyFileSizes(PlatformLibrary library, Map<String, int> sizes) {
+    if (sizes.isEmpty) return;
+    for (final game in library.games) {
+      final key = game.file.replaceAll('\\', '/');
+      final size = sizes[key];
+      if (size != null) game.sizeBytes = size;
+    }
+  }
+
+  static PlatformLibrary _platformFromRoms(
+    String dirPath,
+    List<String> romFiles,
+  ) {
     final dirName = p.basename(dirPath);
     final detected = PlatformCatalog.detectPlatform(dirName, romFiles);
     return PlatformLibrary(
       directory: dirPath,
       platform: detected?.name ?? dirName.toUpperCase(),
       games: romFiles
-          .map((relative) => GameEntry(
-                name: gameNameFromRom(relative),
-                file: relative,
-                id: newId(),
-              ))
+          .map(
+            (relative) => GameEntry(
+              name: gameNameFromRom(relative),
+              file: relative,
+              id: newId(),
+            ),
+          )
           .toList(),
       hasToml: false,
     );
@@ -335,8 +428,12 @@ class LibraryService {
     if (left.isEmpty) return 1;
     if (right.isEmpty) return -1;
 
-    final leftNumber = int.tryParse(_leadingNumber.firstMatch(left)?.group(0) ?? '');
-    final rightNumber = int.tryParse(_leadingNumber.firstMatch(right)?.group(0) ?? '');
+    final leftNumber = int.tryParse(
+      _leadingNumber.firstMatch(left)?.group(0) ?? '',
+    );
+    final rightNumber = int.tryParse(
+      _leadingNumber.firstMatch(right)?.group(0) ?? '',
+    );
     if (leftNumber != null && rightNumber != null) {
       return leftNumber.compareTo(rightNumber);
     }
@@ -345,7 +442,7 @@ class LibraryService {
     return left.compareTo(right);
   }
 
-  /// 按各游戏的 `sort` 字段重排 [library.games]，使 savedeck.toml 中
+  /// 按各游戏的 `sort` 字段重排 [library.games]，使 retroengine.toml 中
   /// `[[games]]` 区块的先后顺序与排序值一致，从而与各平台前端的展示顺序同步。
   ///
   /// 未设置 `sort` 的游戏保持原有相对顺序并排在末尾；排序稳定，
@@ -365,7 +462,11 @@ class LibraryService {
   static bool _isPlatformCandidate(String name) {
     if (name.startsWith('.')) return false;
     const excluded = <String>{
-      'media', 'android', 'lost.dir', 'system volume information', '\$recycle.bin',
+      'media',
+      'android',
+      'lost.dir',
+      'system volume information',
+      '\$recycle.bin',
     };
     return !excluded.contains(name.toLowerCase());
   }
@@ -397,8 +498,11 @@ class LibraryService {
         if (name.startsWith('.') || name.toLowerCase() == 'media') continue;
         if (entity is Directory) {
           await walk(entity, depth + 1);
-        } else if (entity is File && isRomFile(entity.path, platformName: platformName)) {
-          found.add(p.relative(entity.path, from: platformDir).replaceAll('\\', '/'));
+        } else if (entity is File &&
+            isRomFile(entity.path, platformName: platformName)) {
+          found.add(
+            p.relative(entity.path, from: platformDir).replaceAll('\\', '/'),
+          );
         }
       }
     }
@@ -408,9 +512,17 @@ class LibraryService {
 
     // 同名 .bin + .cue / .chd 等多碟镜像只保留一个主条目。
     final discBases = found
-        .where((path) => const <String>{'.cue', '.chd', '.m3u', '.toc'}
-            .contains(p.extension(path).toLowerCase()))
-        .map((path) => path.substring(0, path.length - p.extension(path).length))
+        .where(
+          (path) => const <String>{
+            '.cue',
+            '.chd',
+            '.m3u',
+            '.toc',
+          }.contains(p.extension(path).toLowerCase()),
+        )
+        .map(
+          (path) => path.substring(0, path.length - p.extension(path).length),
+        )
         .toSet();
     return found.where((path) {
       if (p.extension(path).toLowerCase() != '.bin') return true;
@@ -418,20 +530,31 @@ class LibraryService {
     }).toList();
   }
 
-  /// 创建一个新平台目录及空的 savedeck.toml。
-  static Future<PlatformLibrary> createPlatform(String rootPath, String name) async {
+  /// 创建一个新平台目录及空的 retroengine.toml。
+  static Future<PlatformLibrary> createPlatform(
+    String rootPath,
+    String name,
+  ) async {
     final dir = Directory(p.join(rootPath, name));
     await dir.create(recursive: true);
-    final library = PlatformLibrary(directory: dir.path, platform: name.toUpperCase());
+    final library = PlatformLibrary(
+      directory: dir.path,
+      platform: name.toUpperCase(),
+    );
     await TomlService.save(library);
     return library;
   }
 
-  /// 将 ROM 复制到平台目录，返回相对路径（ savedeck.toml 的 file 字段值）。
-  static Future<String> copyRomToPlatform(String sourcePath, PlatformLibrary platform) async {
+  /// 将 ROM 复制到平台目录，返回相对路径（ retroengine.toml 的 file 字段值）。
+  static Future<String> copyRomToPlatform(
+    String sourcePath,
+    PlatformLibrary platform,
+  ) async {
     // 源文件已在目标平台目录（含子目录）内时直接引用，不重复复制。
     if (p.isWithin(platform.directory, sourcePath)) {
-      return p.relative(sourcePath, from: platform.directory).replaceAll('\\', '/');
+      return p
+          .relative(sourcePath, from: platform.directory)
+          .replaceAll('\\', '/');
     }
     final fileName = p.basename(sourcePath);
     final dest = File(p.join(platform.directory, fileName));
@@ -508,8 +631,9 @@ class LibraryService {
       if (p.extension(entity.path).toLowerCase() == ext) continue;
       final base = p.basenameWithoutExtension(entity.path);
       if (base == oldBase) {
-        final target = File(p.join(newDir,
-            '$newBase${p.extension(entity.path)}'));
+        final target = File(
+          p.join(newDir, '$newBase${p.extension(entity.path)}'),
+        );
         if (!await target.exists()) await entity.rename(target.path);
       }
     }
@@ -520,8 +644,9 @@ class LibraryService {
       final content = await indexFile.readAsString();
       if (content.contains(oldBase)) {
         await indexFile.writeAsString(
-            content.replaceAll(oldBase, newBase),
-            flush: true);
+          content.replaceAll(oldBase, newBase),
+          flush: true,
+        );
       }
     } catch (_) {
       // 非文本索引或读取失败时忽略，不影响 ROM 本身可用。
@@ -529,8 +654,13 @@ class LibraryService {
   }
 
   /// 为游戏创建媒体目录并返回其绝对路径。
-  static Future<Directory> mediaDirectory(PlatformLibrary platform, String gameName) async {
-    final dir = Directory(p.join(platform.directory, 'media', _safeName(gameName)));
+  static Future<Directory> mediaDirectory(
+    PlatformLibrary platform,
+    String gameName,
+  ) async {
+    final dir = Directory(
+      p.join(platform.directory, 'media', _safeName(gameName)),
+    );
     await dir.create(recursive: true);
     return dir;
   }
@@ -622,8 +752,9 @@ class LibraryService {
     final newDir = Directory(p.join(mediaRoot.path, newFolder));
 
     if (await newDir.exists()) {
-      final entities =
-          await oldDir.list(recursive: true, followLinks: false).toList();
+      final entities = await oldDir
+          .list(recursive: true, followLinks: false)
+          .toList();
       for (final entity in entities) {
         if (entity is! File) continue;
         final relative = p.relative(entity.path, from: oldDir.path);
@@ -701,8 +832,13 @@ class LibraryService {
   }
 
   /// 删除游戏对应的媒体目录。
-  static Future<void> removeMedia(PlatformLibrary platform, String gameName) async {
-    final dir = Directory(p.join(platform.directory, 'media', _safeName(gameName)));
+  static Future<void> removeMedia(
+    PlatformLibrary platform,
+    String gameName,
+  ) async {
+    final dir = Directory(
+      p.join(platform.directory, 'media', _safeName(gameName)),
+    );
     if (await dir.exists()) await dir.delete(recursive: true);
   }
 
@@ -714,7 +850,9 @@ class LibraryService {
     bool video = false,
     bool resources = false,
   }) async {
-    final dir = Directory(p.join(platform.directory, 'media', _safeName(gameName)));
+    final dir = Directory(
+      p.join(platform.directory, 'media', _safeName(gameName)),
+    );
     if (!await dir.exists()) return;
     const images = <String>['png', 'jpg', 'jpeg', 'webp', 'gif'];
     const videos = <String>['mp4', 'webm', 'avi'];
@@ -733,7 +871,9 @@ class LibraryService {
         final matched = targets.entries.any((entry) {
           final base = entry.key.toLowerCase();
           return entry.value.any(
-            (ext) => name == '$base.$ext' || (name.startsWith('$base-') && name.endsWith('.$ext')),
+            (ext) =>
+                name == '$base.$ext' ||
+                (name.startsWith('$base-') && name.endsWith('.$ext')),
           );
         });
         if (matched) await entity.delete();
@@ -825,7 +965,7 @@ class LibraryService {
   /// 获取文件大小。
   static Future<int> fileSize(String path) async => await File(path).length();
 
-  /// 生成符合 savedeck 规范的 UUID。
+  /// 生成符合 RetroEngine 库规范的 UUID。
   static String newId() => const Uuid().v4().toLowerCase();
 
   /// 判断文件是否为压缩包（需要先按文件名匹配）。

@@ -8,6 +8,12 @@ enum EmulatorKind {
   azahar('azahar', 'Azahar'),
   pcsx2('pcsx2', 'PCSX2'),
   aetherSx2('aethersx2', 'AetherSX2'),
+  dolphin('dolphin', 'Dolphin'),
+  duckStation('duckstation', 'DuckStation'),
+  drastic('drastic', 'DraStic'),
+  melonDs('melonds', 'melonDS'),
+  myBoy('myboy', 'MyBoy'),
+  vita3k('vita3k', 'Vita3K'),
   custom('custom', '自定义目录');
 
   final String id;

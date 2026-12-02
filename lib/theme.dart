@@ -1,5 +1,6 @@
+import 'dart:io';
 import 'dart:math' as math;
-import 'dart:ui' show ImageFilter;
+import 'dart:ui' show ImageFilter, TileMode;
 
 import 'package:flutter/material.dart';
 
@@ -15,7 +16,7 @@ class AppPageRoute<T> extends MaterialPageRoute<T> {
   @override
   Duration get transitionDuration => AppTheme.reduceMotion.value
       ? Duration.zero
-      : const Duration(milliseconds: 240);
+      : AppTheme.scaled(const Duration(milliseconds: 240));
 
   @override
   Widget buildTransitions(
@@ -308,6 +309,24 @@ class AppTheme {
   /// 带缓慢浮动光斑的浅灰渐变背景，作为毛玻璃的衬底。
   static Widget backdrop({required Widget child}) => GlassBackdrop(child: child);
 
+  /// 主界面自定义背景图路径（设置页选择）。null / 空表示使用默认背景。
+  ///
+  /// 用 [ValueNotifier] 而不是每次读偏好，是为了设置页改完回到主界面时
+  /// 无需重新进页面即可换图。
+  static final ValueNotifier<String?> backgroundImage =
+      ValueNotifier<String?>(null);
+
+  /// 主界面背景：选了自定义图片就铺满并虚化压暗，否则回落到默认光斑背景。
+  static Widget mainBackdrop({required Widget child}) {
+    return ValueListenableBuilder<String?>(
+      valueListenable: backgroundImage,
+      builder: (context, path, _) {
+        if (path == null || path.isEmpty) return GlassBackdrop(child: child);
+        return _ImageBackdrop(path: path, child: child);
+      },
+    );
+  }
+
   /// 背景动画总开关（设置页「动态背景」）。
   ///
   /// `false` 时 [GlassBackdrop] 只绘制一帧静态渐变，不启动 Ticker；
@@ -321,6 +340,19 @@ class AppTheme {
   /// （`MediaQuery.disableAnimations`）一并关闭，适合晕动症或追求
   /// 稳定画面的用户。
   static final ValueNotifier<bool> reduceMotion = ValueNotifier<bool>(false);
+
+  /// 动效强度对应的时长缩放：0 表示完全静止，1 表示标准时长。
+  ///
+  /// 由设置页的「动效强度」统一写入，页面里自定义的动画时长都应乘以它，
+  /// 避免各处硬编码 Duration 导致「关闭动效」仍有残余动画。
+  static final ValueNotifier<double> motionScale = ValueNotifier<double>(1.0);
+
+  /// 按当前动效强度缩放时长。
+  static Duration scaled(Duration base) {
+    final scale = motionScale.value.clamp(0.0, 1.0);
+    if (scale <= 0) return Duration.zero;
+    return Duration(microseconds: (base.inMicroseconds * scale).round());
+  }
 
   /// 内容区底部额外留白（底部按键提示条由 Scaffold 自动避开）。
   static const double bottomNavClearance = 14;
@@ -516,6 +548,68 @@ class _GlassBackdropState extends State<GlassBackdrop>
   }
 }
 
+/// 自定义图片背景：等比裁切铺满后虚化，再压暗一层，只做氛围不抢内容。
+///
+/// 图片路径失效（用户删图 / 备份恢复到别的设备）时静默回落到默认背景，
+/// 不弹错误，避免主界面被一张旧路径卡住。
+class _ImageBackdrop extends StatelessWidget {
+  const _ImageBackdrop({required this.path, required this.child});
+
+  final String path;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final file = File(path);
+    if (!file.existsSync()) return GlassBackdrop(child: child);
+
+    // 图片最终会被虚化，按半屏分辨率解码即可，避免大图占用过多内存。
+    final media = MediaQuery.maybeOf(context);
+    final cacheWidth = media == null
+        ? null
+        : (media.size.width * media.devicePixelRatio * 0.6)
+            .round()
+            .clamp(320, 2048);
+
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        // 放大一点再裁切，虚化后的边缘不会露出底色。
+        Transform.scale(
+          scale: 1.1,
+          child: RepaintBoundary(
+            child: ImageFiltered(
+              imageFilter: ImageFilter.blur(
+                sigmaX: 26,
+                sigmaY: 26,
+                tileMode: TileMode.clamp,
+              ),
+              child: Image.file(
+                file,
+                fit: BoxFit.cover,
+                cacheWidth: cacheWidth,
+                gaplessPlayback: true,
+                filterQuality: FilterQuality.medium,
+                errorBuilder: (_, __, ___) =>
+                    ColoredBox(color: AppTheme.background),
+              ),
+            ),
+          ),
+        ),
+        // 压暗：保证前景文字与毛玻璃卡片在任意图片上都可读。
+        Positioned.fill(
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: AppTheme.background.withValues(alpha: 0.62),
+            ),
+          ),
+        ),
+        Positioned.fill(child: RepaintBoundary(child: child)),
+      ],
+    );
+  }
+}
+
 /// 可点击的毛玻璃卡片。
 class GlassCard extends StatelessWidget {
   final Widget child;
@@ -524,7 +618,7 @@ class GlassCard extends StatelessWidget {
   final double blur;
   final VoidCallback? onTap;
 
-  /// 长按回调：游戏库卡片用它进入批量选择模式。
+  /// 长按回调（目前在游戏生涯页用于快速切换通关标记）。
   final VoidCallback? onLongPress;
   final Color? borderColor;
 
@@ -632,12 +726,16 @@ class GlassChip extends StatelessWidget {
   final VoidCallback? onTap;
   final IconData? icon;
 
+  /// 选中时是否追加对勾。主界面平台标签不显示，只靠强调色区分。
+  final bool showCheck;
+
   const GlassChip({
     super.key,
     required this.label,
     this.selected = false,
     this.onTap,
     this.icon,
+    this.showCheck = true,
   });
 
   @override
@@ -692,7 +790,7 @@ class GlassChip extends StatelessWidget {
               ),
               // 选中态除底色外再给出对勾，避免只靠颜色区分
               // （色觉障碍 / 低对比环境同样可辨）。
-              if (selected) ...[
+              if (selected && showCheck) ...[
                 const SizedBox(width: 4),
                 Icon(Icons.check_rounded, size: 15, color: AppTheme.onAccent),
               ],

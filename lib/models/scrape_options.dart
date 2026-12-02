@@ -7,11 +7,23 @@ import 'resource_fields.dart';
 class ScrapeOptions {
   final Set<String> fields;
 
-  const ScrapeOptions({this.fields = ResourceFields.defaults});
+  /// 仅补齐缺失资源：已有值/已有文件的字段一律跳过，不覆盖、不重复下载。
+  final bool fillMissingOnly;
+
+  const ScrapeOptions({
+    this.fields = ResourceFields.defaults,
+    this.fillMissingOnly = false,
+  });
 
   /// 仅勾选指定字段（用于手动搜索弹窗）。
-  ScrapeOptions.of(Iterable<String> selected)
-      : fields = Set<String>.unmodifiable(selected.where(ResourceFields.all.contains));
+  ScrapeOptions.of(Iterable<String> selected, {this.fillMissingOnly = false})
+      : fields = Set<String>.unmodifiable(
+            selected.where(ResourceFields.all.contains));
+
+  ScrapeOptions copyWith({bool? fillMissingOnly}) => ScrapeOptions(
+        fields: fields,
+        fillMissingOnly: fillMissingOnly ?? this.fillMissingOnly,
+      );
 
   bool includes(String field) => fields.contains(field);
 

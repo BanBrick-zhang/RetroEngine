@@ -2,6 +2,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/cloud_save.dart';
 import '../models/resource_fields.dart';
+import 'emulator_save_service.dart';
 import 'secure_store.dart';
 
 /// 应用设置持久化。
@@ -35,6 +36,12 @@ class PreferencesService {
   static const _cloudSaveConflictPolicy = 'cloud_save_conflict_policy';
   static const _cloudSaveMaxBackups = 'cloud_save_max_backups';
   static const _cloudSaveSnapshots = 'cloud_save_snapshots';
+  static const _cloudSaveBindings = 'cloud_save_bindings';
+  static const _cloudSaveConflicts = 'cloud_save_conflicts';
+  static const _cloudSaveWifiOnly = 'cloud_save_wifi_only';
+  static const _cloudSaveOnlyWhenChanged = 'cloud_save_only_when_changed';
+  static const _cloudSaveNotify = 'cloud_save_notify';
+  static const _scrapeIntervalMs = 'scrape_interval_ms';
   static const _emulatorConfigs = 'emulator_configs';
 
   /// 收藏的游戏稳定 ID 列表（gameKey）。
@@ -55,8 +62,62 @@ class PreferencesService {
   /// 是否播放背景光斑动画（关闭即「简洁模式」，省电并降低发热）。
   static const _backgroundMotion = 'background_motion';
 
+  /// 主界面自定义背景图的绝对路径（为空表示使用默认背景）。
+  static const _bgImagePath = 'background_image_path';
+
   /// 是否减少动态效果（无障碍设置）。
   static const _reduceMotion = 'reduce_motion';
+
+  /// 首次启动向导完成标记。
+  static const _onboardingDone = 'onboarding_done';
+
+  /// 最近一次扫描完成时间（毫秒时间戳）。
+  static const _lastScanMs = 'last_scan_ms';
+
+  /// 动效强度：full / balanced / reduced / off。
+  static const _motionLevel = 'motion_level';
+
+  /// 手柄按键映射（JSON）。
+  static const _gamepadBindings = 'gamepad_bindings';
+
+  /// 可导出 / 导入的设置项。
+  ///
+  /// 只包含「外观与行为」偏好：账号、密码、库目录、收藏与游玩统计属于
+  /// 设备或个人数据，跨设备导入会带来隐私与路径失效问题，因此不在此列。
+  static const List<String> exportableKeys = <String>[
+    _themeMode,
+    _accentColor,
+    _fontScale,
+    _motionLevel,
+    _backgroundMotion,
+    _bgImagePath,
+    _reduceMotion,
+    _gamepadHint,
+    _gamepadBindings,
+    _showRecentCategory,
+    _showFavoriteCategory,
+    _downloadCover,
+    _downloadVideo,
+    _overwriteDescription,
+    _scrapeFields,
+    _detailFields,
+    _autoId,
+    _renameRomOnSave,
+    _renameMediaOnSave,
+    _videoAutoPlayDelay,
+    _language,
+    _scrapeIntervalMs,
+    _libraryViewMode,
+    _detailViewMode,
+    _emulatorConfigs,
+    _gameEmulatorOverrides,
+    _cloudSaveAutoSync,
+    _cloudSaveConflictPolicy,
+    _cloudSaveMaxBackups,
+    _cloudSaveWifiOnly,
+    _cloudSaveOnlyWhenChanged,
+    _cloudSaveNotify,
+  ];
 
   /// 全部游戏的游玩统计（JSON）：游戏稳定 ID -> 统计对象。
   static const _playStats = 'play_stats';
@@ -72,6 +133,42 @@ class PreferencesService {
 
   /// 账号最近一次云端备份时间（毫秒时间戳）。
   static const _accountLastBackupMs = 'account_last_backup_ms';
+
+  /// 本机设备标识与显示名（多设备同步用）。
+  static const _deviceId = 'sync_device_id';
+  static const _deviceName = 'sync_device_name';
+
+  /// 设置（收藏 / 分类 / 界面 / 模拟器）最近一次同步时间。
+  static const _profileSyncMs = 'profile_sync_ms';
+
+  /// 参与同步的设置范围（逗号分隔的 scope 名）。
+  static const _profileSyncScopes = 'profile_sync_scopes';
+
+  /// 设置同步的冲突合并记录（JSON）。
+  static const _profileConflicts = 'profile_conflicts';
+
+  /// 游戏级模拟器覆盖（JSON）：gameKey -> {emulator, core, args}。
+  static const _gameEmulatorOverrides = 'game_emulator_overrides';
+
+  /// 类型安全的读取：配置被外部改写（如导入了类型不符的值）时回落默认，
+  /// 而不是让 `getBool` / `getDouble` 抛类型错误导致页面白屏。
+  static bool _boolOf(SharedPreferences prefs, String key, bool fallback) {
+    final value = prefs.get(key);
+    return value is bool ? value : fallback;
+  }
+
+  static int? _intOf(SharedPreferences prefs, String key) {
+    final value = prefs.get(key);
+    return value is int ? value : null;
+  }
+
+  static double _doubleOf(SharedPreferences prefs, String key, double fallback) {
+    final value = prefs.get(key);
+    if (value is double) return value;
+    if (value is int) return value.toDouble();
+    if (value is String) return double.tryParse(value) ?? fallback;
+    return fallback;
+  }
 
   static Future<SharedPreferences> get _prefs => SharedPreferences.getInstance();
 
@@ -107,17 +204,17 @@ class PreferencesService {
       (await _prefs).setString(_language, value);
 
   static Future<bool> get downloadCover async =>
-      (await _prefs).getBool(_downloadCover) ?? true;
+      _boolOf(await _prefs, _downloadCover, true);
   static Future<void> setDownloadCover(bool value) async =>
       (await _prefs).setBool(_downloadCover, value);
 
   static Future<bool> get downloadVideo async =>
-      (await _prefs).getBool(_downloadVideo) ?? true;
+      _boolOf(await _prefs, _downloadVideo, true);
   static Future<void> setDownloadVideo(bool value) async =>
       (await _prefs).setBool(_downloadVideo, value);
 
   static Future<bool> get overwriteDescription async =>
-      (await _prefs).getBool(_overwriteDescription) ?? true;
+      _boolOf(await _prefs, _overwriteDescription, true);
   static Future<void> setOverwriteDescription(bool value) async =>
       (await _prefs).setBool(_overwriteDescription, value);
 
@@ -134,13 +231,13 @@ class PreferencesService {
     final fields = <String>{
       ...ResourceFields.defaults,
     };
-    if (!(prefs.getBool(_downloadCover) ?? true)) {
+    if (!(_boolOf(prefs, _downloadCover, true))) {
       fields.remove(ResourceFields.cover);
     }
-    if (!(prefs.getBool(_downloadVideo) ?? true)) {
+    if (!(_boolOf(prefs, _downloadVideo, true))) {
       fields.remove(ResourceFields.video);
     }
-    if (!(prefs.getBool(_overwriteDescription) ?? true)) {
+    if (!(_boolOf(prefs, _overwriteDescription, true))) {
       fields.remove(ResourceFields.description);
     }
     return fields;
@@ -161,7 +258,7 @@ class PreferencesService {
   static Future<void> setDetailFields(Set<String> fields) async =>
       (await _prefs).setStringList(_detailFields, fields.toList());
 
-  static Future<bool> get autoId async => (await _prefs).getBool(_autoId) ?? true;
+  static Future<bool> get autoId async => _boolOf(await _prefs, _autoId, true);
   static Future<void> setAutoId(bool value) async =>
       (await _prefs).setBool(_autoId, value);
 
@@ -170,19 +267,19 @@ class PreferencesService {
   /// 默认开启：改名后 ROM 与 `media/游戏名/` 目录保持一致，
   /// 避免 TOML 中的 `file`/`cover` 与磁盘实际文件名脱节。
   static Future<bool> get renameRomOnSave async =>
-      (await _prefs).getBool(_renameRomOnSave) ?? true;
+      _boolOf(await _prefs, _renameRomOnSave, true);
   static Future<void> setRenameRomOnSave(bool value) async =>
       (await _prefs).setBool(_renameRomOnSave, value);
 
   /// 保存时是否把 media 媒体目录重命名为游戏名。
   static Future<bool> get renameMediaOnSave async =>
-      (await _prefs).getBool(_renameMediaOnSave) ?? true;
+      _boolOf(await _prefs, _renameMediaOnSave, true);
   static Future<void> setRenameMediaOnSave(bool value) async =>
       (await _prefs).setBool(_renameMediaOnSave, value);
 
   /// 视频小窗自动播放延迟（秒）：0 表示不自动播放。
   static Future<int> get videoAutoPlayDelay async =>
-      (await _prefs).getInt(_videoAutoPlayDelay) ?? 2;
+      _intOf(await _prefs, _videoAutoPlayDelay) ?? 2;
   static Future<void> setVideoAutoPlayDelay(int seconds) async =>
       (await _prefs).setInt(_videoAutoPlayDelay, seconds);
 
@@ -229,15 +326,20 @@ class PreferencesService {
   static Future<void> setWebdavRoot(String value) async =>
       (await _prefs).setString(_webdavRoot, value);
 
+  /// 云同步的存档目录列表。
+  ///
+  /// 读取时按真实路径去重：`/sdcard/x` 与 `/storage/emulated/0/x` 是同一个
+  /// 目录，历史数据里可能同时存在，重复会让自动同步对同一目录跑两遍。
   static Future<List<CloudSaveFolder>> get cloudSaveFolders async =>
-      decodeFolders((await _prefs).getString(_cloudSaveFolders));
+      EmulatorSaveService.dedupeFolders(
+          decodeFolders((await _prefs).getString(_cloudSaveFolders)));
 
   static Future<void> setCloudSaveFolders(List<CloudSaveFolder> folders) async =>
       (await _prefs).setString(_cloudSaveFolders, encodeFolders(folders));
 
   /// 启动应用时自动执行一次双向同步。
   static Future<bool> get cloudSaveAutoSync async =>
-      (await _prefs).getBool(_cloudSaveAutoSync) ?? false;
+      _boolOf(await _prefs, _cloudSaveAutoSync, false);
   static Future<void> setCloudSaveAutoSync(bool value) async =>
       (await _prefs).setBool(_cloudSaveAutoSync, value);
 
@@ -249,7 +351,7 @@ class PreferencesService {
 
   /// 每个目录保留的本地备份份数（按时间倒序）。
   static Future<int> get cloudSaveMaxBackups async =>
-      (await _prefs).getInt(_cloudSaveMaxBackups) ?? 5;
+      _intOf(await _prefs, _cloudSaveMaxBackups) ?? 5;
   static Future<void> setCloudSaveMaxBackups(int value) async =>
       (await _prefs).setInt(_cloudSaveMaxBackups, value);
 
@@ -258,6 +360,54 @@ class PreferencesService {
       (await _prefs).getString(_cloudSaveSnapshots);
   static Future<void> setCloudSaveSnapshots(String value) async =>
       (await _prefs).setString(_cloudSaveSnapshots, value);
+
+  /// 「游戏 → 存档文件」映射（JSON）。为空表示尚未建立任何映射。
+  static Future<String?> get cloudSaveBindings async =>
+      (await _prefs).getString(_cloudSaveBindings);
+  static Future<void> setCloudSaveBindings(String value) async {
+    final prefs = await _prefs;
+    if (value.isEmpty) {
+      await prefs.remove(_cloudSaveBindings);
+    } else {
+      await prefs.setString(_cloudSaveBindings, value);
+    }
+  }
+
+  /// 同步冲突记录（JSON）。
+  static Future<String?> get cloudSaveConflicts async =>
+      (await _prefs).getString(_cloudSaveConflicts);
+  static Future<void> setCloudSaveConflicts(String value) async {
+    final prefs = await _prefs;
+    if (value.isEmpty) {
+      await prefs.remove(_cloudSaveConflicts);
+    } else {
+      await prefs.setString(_cloudSaveConflicts, value);
+    }
+  }
+
+  /// 自动同步只在 Wi-Fi 下执行（默认开启，避免移动数据偷跑）。
+  static Future<bool> get cloudSaveWifiOnly async =>
+      _boolOf(await _prefs, _cloudSaveWifiOnly, true);
+  static Future<void> setCloudSaveWifiOnly(bool value) async =>
+      (await _prefs).setBool(_cloudSaveWifiOnly, value);
+
+  /// 自动同步只在检测到存档变化时执行（默认开启）。
+  static Future<bool> get cloudSaveOnlyWhenChanged async =>
+      _boolOf(await _prefs, _cloudSaveOnlyWhenChanged, true);
+  static Future<void> setCloudSaveOnlyWhenChanged(bool value) async =>
+      (await _prefs).setBool(_cloudSaveOnlyWhenChanged, value);
+
+  /// 同步结束后是否在通知栏展示结果（默认开启）。
+  static Future<bool> get cloudSaveNotifyResult async =>
+      _boolOf(await _prefs, _cloudSaveNotify, true);
+  static Future<void> setCloudSaveNotifyResult(bool value) async =>
+      (await _prefs).setBool(_cloudSaveNotify, value);
+
+  /// 后台搜刮每个任务之间的间隔（毫秒），用于给接口限速。
+  static Future<int> get scrapeIntervalMs async =>
+      _intOf(await _prefs, _scrapeIntervalMs) ?? 700;
+  static Future<void> setScrapeIntervalMs(int value) async =>
+      (await _prefs).setInt(_scrapeIntervalMs, value);
 
   /// 各平台默认模拟器配置（JSON）：平台名 -> 配置对象。
   static Future<String?> get emulatorConfigs async =>
@@ -278,13 +428,13 @@ class PreferencesService {
 
   /// 顶部「最近游玩」分类是否显示（默认显示）。
   static Future<bool> get showRecentCategory async =>
-      (await _prefs).getBool(_showRecentCategory) ?? true;
+      _boolOf(await _prefs, _showRecentCategory, true);
   static Future<void> setShowRecentCategory(bool value) async =>
       (await _prefs).setBool(_showRecentCategory, value);
 
   /// 顶部「收藏」分类是否显示（默认显示）。
   static Future<bool> get showFavoriteCategory async =>
-      (await _prefs).getBool(_showFavoriteCategory) ?? true;
+      _boolOf(await _prefs, _showFavoriteCategory, true);
   static Future<void> setShowFavoriteCategory(bool value) async =>
       (await _prefs).setBool(_showFavoriteCategory, value);
 
@@ -300,13 +450,13 @@ class PreferencesService {
 
   /// 主题色（ARGB 整数），默认石墨 #5B6B85。
   static Future<int> get accentColor async =>
-      (await _prefs).getInt(_accentColor) ?? 0xFF5B6B85;
+      _intOf(await _prefs, _accentColor) ?? 0xFF5B6B85;
   static Future<void> setAccentColor(int value) async =>
       (await _prefs).setInt(_accentColor, value);
 
   /// 应用内字号倍率（1.0 为标准），与系统字号相乘后生效。
   static Future<double> get fontScale async =>
-      (await _prefs).getDouble(_fontScale) ?? 1.0;
+      _doubleOf(await _prefs, _fontScale, 1.0);
   static Future<void> setFontScale(double value) async =>
       (await _prefs).setDouble(_fontScale, value);
 
@@ -318,13 +468,32 @@ class PreferencesService {
 
   /// 是否播放背景光斑动画（默认开启；关闭后背景静止）。
   static Future<bool> get backgroundMotion async =>
-      (await _prefs).getBool(_backgroundMotion) ?? true;
+      _boolOf(await _prefs, _backgroundMotion, true);
   static Future<void> setBackgroundMotion(bool value) async =>
       (await _prefs).setBool(_backgroundMotion, value);
 
+  /// 主界面自定义背景图路径，null 表示使用默认渐变背景。
+  ///
+  /// 路径属于设备本地数据，跨设备导入后会失效，因此读取时需要校验文件
+  /// 是否仍然存在（见 `AppTheme` 的背景渲染），不存在即回落到默认背景。
+  static Future<String?> get backgroundImage async {
+    final value = (await _prefs).getString(_bgImagePath);
+    if (value == null || value.isEmpty) return null;
+    return value;
+  }
+
+  static Future<void> setBackgroundImage(String? value) async {
+    final prefs = await _prefs;
+    if (value == null || value.isEmpty) {
+      await prefs.remove(_bgImagePath);
+    } else {
+      await prefs.setString(_bgImagePath, value);
+    }
+  }
+
   /// 是否减少动态效果（默认关闭；开启后转场/加载/背景动画全部静止）。
   static Future<bool> get reduceMotion async =>
-      (await _prefs).getBool(_reduceMotion) ?? false;
+      _boolOf(await _prefs, _reduceMotion, false);
   static Future<void> setReduceMotion(bool value) async =>
       (await _prefs).setBool(_reduceMotion, value);
 
@@ -367,7 +536,7 @@ class PreferencesService {
 
   /// 账号最近一次云端备份时间（毫秒时间戳）。
   static Future<int?> get accountLastBackupMs async =>
-      (await _prefs).getInt(_accountLastBackupMs);
+      _intOf(await _prefs, _accountLastBackupMs);
   static Future<void> setAccountLastBackupMs(int? value) async {
     final prefs = await _prefs;
     if (value == null) {
@@ -382,4 +551,123 @@ class PreferencesService {
       SecureStore.read(_accountPassword, legacyPrefsKey: _accountPassword);
   static Future<void> setAccountPassword(String value) async =>
       SecureStore.write(_accountPassword, value, legacyPrefsKey: _accountPassword);
+
+  // ---------------------------------------------------------------------------
+  // 多设备与设置同步
+  // ---------------------------------------------------------------------------
+
+  /// 本机设备标识（首次访问时由 [DeviceService] 生成）。
+  static Future<String?> get deviceId async =>
+      (await _prefs).getString(_deviceId);
+  static Future<void> setDeviceId(String value) async =>
+      (await _prefs).setString(_deviceId, value);
+
+  /// 用户自定义的设备名；为空时由运行时按「品牌 + 型号」生成。
+  static Future<String?> get deviceName async =>
+      (await _prefs).getString(_deviceName);
+  static Future<void> setDeviceName(String? value) async {
+    final prefs = await _prefs;
+    if (value == null || value.trim().isEmpty) {
+      await prefs.remove(_deviceName);
+    } else {
+      await prefs.setString(_deviceName, value.trim());
+    }
+  }
+
+  /// 设置同步的最近一次成功时间（毫秒时间戳）。
+  static Future<int?> get profileSyncMs async =>
+      _intOf(await _prefs, _profileSyncMs);
+  static Future<void> setProfileSyncMs(int? value) async {
+    final prefs = await _prefs;
+    if (value == null) {
+      await prefs.remove(_profileSyncMs);
+    } else {
+      await prefs.setInt(_profileSyncMs, value);
+    }
+  }
+
+  /// 参与同步的设置范围（scope 名列表）。
+  static Future<List<String>?> get profileSyncScopes async =>
+      (await _prefs).getStringList(_profileSyncScopes);
+  static Future<void> setProfileSyncScopes(List<String> scopes) async =>
+      (await _prefs).setStringList(_profileSyncScopes, scopes);
+
+  /// 设置同步的冲突合并记录（JSON）。
+  static Future<String?> get profileConflicts async =>
+      (await _prefs).getString(_profileConflicts);
+  static Future<void> setProfileConflicts(String value) async {
+    final prefs = await _prefs;
+    if (value.isEmpty) {
+      await prefs.remove(_profileConflicts);
+    } else {
+      await prefs.setString(_profileConflicts, value);
+    }
+  }
+
+  /// 游戏级模拟器覆盖（JSON）：gameKey -> {emulator, core, args}。
+  static Future<String?> get gameEmulatorOverrides async =>
+      (await _prefs).getString(_gameEmulatorOverrides);
+  static Future<void> setGameEmulatorOverrides(String value) async {
+    final prefs = await _prefs;
+    if (value.isEmpty) {
+      await prefs.remove(_gameEmulatorOverrides);
+    } else {
+      await prefs.setString(_gameEmulatorOverrides, value);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 首次启动向导 / 扫描状态 / 动效 / 手柄映射
+  // ---------------------------------------------------------------------------
+
+  /// 首次启动向导是否已完成（用户主动跳过也算完成）。
+  static Future<bool> get onboardingDone async =>
+      _boolOf(await _prefs, _onboardingDone, false);
+  static Future<void> setOnboardingDone(bool value) async =>
+      (await _prefs).setBool(_onboardingDone, value);
+
+  /// 最近一次成功扫描完成的时间（毫秒时间戳）。
+  static Future<int?> get lastScanMs async =>
+      _intOf(await _prefs, _lastScanMs);
+  static Future<void> setLastScanMs(int? value) async {
+    final prefs = await _prefs;
+    if (value == null) {
+      await prefs.remove(_lastScanMs);
+    } else {
+      await prefs.setInt(_lastScanMs, value);
+    }
+  }
+
+  /// 动效强度：`full`（默认）/ `balanced` / `reduced` / `off`。
+  ///
+  /// 旧版本用 [reduceMotion] 与 [backgroundMotion] 两个布尔表达同一件事，
+  /// 读取时会做兼容映射，写入时同时更新旧键，保证老版本降级也能读懂。
+  static Future<String> get motionLevel async {
+    final stored = (await _prefs).getString(_motionLevel);
+    if (stored != null && stored.isNotEmpty) return stored;
+    if (_boolOf(await _prefs, _reduceMotion, false)) return 'reduced';
+    if (!(_boolOf(await _prefs, _backgroundMotion, true))) return 'balanced';
+    return 'full';
+  }
+
+  static Future<void> setMotionLevel(String value) async {
+    final prefs = await _prefs;
+    await prefs.setString(_motionLevel, value);
+    // 兼容写入旧键：reduced/off 视为「减少动效」。
+    final reduced = value == 'reduced' || value == 'off';
+    await prefs.setBool(_reduceMotion, reduced);
+    await prefs.setBool(_backgroundMotion, value == 'full');
+  }
+
+  /// 手柄按键映射（JSON）：动作名 -> Flutter 逻辑键名。
+  static Future<String?> get gamepadBindings async =>
+      (await _prefs).getString(_gamepadBindings);
+  static Future<void> setGamepadBindings(String value) async {
+    final prefs = await _prefs;
+    if (value.isEmpty) {
+      await prefs.remove(_gamepadBindings);
+    } else {
+      await prefs.setString(_gamepadBindings, value);
+    }
+  }
 }

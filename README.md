@@ -1,37 +1,54 @@
 # RetroEngine
 
-基于 Flutter 的 **SaveDeck 游戏库管理 + ScreenScraper 自动搜刮工具**，仅面向 Android。
+基于 Flutter 的 **RetroEngine 游戏库管理 + ScreenScraper 自动搜刮 + 模拟器启动工具**，仅面向 Android。
 
-[GitHub 仓库](https://github.com/BanBrick-zhang/RetroEngine) · [问题反馈](https://github.com/BanBrick-zhang/RetroEngine/issues) · 当前版本：`0.1.3`
+[GitHub 仓库](https://github.com/BanBrick-zhang/RetroEngine) · [问题反馈](https://github.com/BanBrick-zhang/RetroEngine/issues) · 当前版本：`0.1.4`
 
-RetroEngine（pubspec 包名 `savedeck_toolkit`）直接读写设备共享存储中的游戏库目录，识别各平台 ROM 与 `savedeck.toml`，并从 ScreenScraper.fr 拉取封面（box-2D）、视频、简介、开发商、发售日期及 wheel、box-texture、box-3D、support-2D、fanart、mixrbv 等资源，写回配置与 `media/` 目录。
+RetroEngine（pubspec 包名 `retroengine`）直接读写设备共享存储中的游戏库目录，识别各平台 ROM 与 `savedeck.toml`，并从 ScreenScraper.fr 拉取封面（box-2D）、视频、简介、开发商、发售日期及 wheel、box-texture、box-3D、support-2D、fanart、mixrbv 等资源，写回配置与 `media/` 目录；同时可以按平台或单个游戏指定模拟器并直接拉起游戏，配套云存档与游玩统计。
 
 ## 一、功能
 
 - **游戏库**：绑定游戏库总目录后自动扫描各平台子目录，识别 ROM；无 `savedeck.toml`
   时按扩展名自动生成条目，搜刮或保存时自动创建配置文件。「游戏库」标题与平台标签
-  合并为顶部同一行，平台可横向滚动切换；右上角可切换列表视图、网格视图与轮播图
-  视图，选择会被记住。横屏优先：网格按可用宽度自适应列数、列表变为双列紧凑行、
-  轮播图左侧大封面右侧信息栏，一屏展示更多内容。竖屏轮播卡片上下排列封面与简介，
-  保证首屏完整可见；卡片统一带阴影、按压缩放反馈与翻页缩放淡入动画。
+  合并为顶部同一行，平台可横向滚动切换；右上角可在**轮播图**与**网格**两种视图间
+  切换，选择会被记住。
+  - 轮播视图横屏时按可用宽度计算卡片宽高与卡片间距，中心卡片左右紧贴着前后两张，
+    同屏可见多张封面（居中卡 + 左右各一张），不再「一页只显示一张」；竖屏卡片
+    上下排列封面与简介，保证首屏完整可见。
+  - 网格卡片封面区使用固定比例 + `BoxFit.contain`，GB/GBA 的 1:1、横版 4:3 与竖版
+    海报等任意比例封面都能完整显示、不被裁切，卡片尺寸随列宽与平台自适应。
+  - 卡片统一带阴影、按压缩放反馈与翻页缩放淡入动画；底部按键提示条两端对称展示，
+    显示时机由设置页的「手柄按键提示」统一控制（自动 / 始终 / 关闭），
+    提示条本身不再提供关闭按钮。
 - **次级菜单**：左上角菜单按钮滑出侧栏（横屏约占 1/4 屏宽），依次为账号、
-  游戏生涯、云存档、设置选项；账号页展示 ScreenScraper 账号状态并可跳转设置，
-  游戏生涯与云存档为后续功能预留说明页。
-- **游戏详情**：只读展示，支持列表视图与轮播视图两种模式（可记住）。
-  轮播视图左侧显示 box2D 封面、开发商、发行日期与简介，右侧依次轮播
-  wheel / box-texture / support-2D / fanart / mixrbv / 视频。横屏时列表视图
-  自动分左右两栏（信息+简介 / 视频+缩略图），信息栏宽度与封面高度随屏幕伸缩。
+  游戏生涯、云存档、设置选项；账号页展示 ScreenScraper 账号状态并可跳转设置。
+- **游戏详情**：只读展示，所有修改都通过右上角「编辑」弹窗完成。左侧显示 box2D
+  封面、名称、元信息与简介，右侧依次轮播全家福（mixrbv）、游戏视频、wheel、
+  box-texture、support-2D、fanart、box-3D；有同人图时整页以虚化同人图铺底。
+  按**可用宽度**分档布局：`< 600` 为封面 +「信息 / 媒体」两个 Tab，
+  `600 ~ 900` 左右分栏，`>= 900` 分栏加宽。横屏高度紧张时信息栏进一步收窄、留白压到最小，把横向空间
+  让给媒体轮播，信息栏只保留封面 / 名称 / 操作行 / 统计 / 简介。操作行固定为
+  「启动游戏」主按钮 +「收藏」「通关」两个图标开关（与库页面状态同步），
+  存档映射、云同步、启动诊断与编辑仍收在 AppBar 的溢出菜单里。
 - **编辑游戏**：详情页右上角「编辑」弹窗内统一完成——名称、ROM 路径、排序、开发商、
   发售日期、封面、视频、各类附加资源路径、启动指令、UUID、简介均可编辑；
   横屏/宽屏下基本信息与媒体资源分两列并排显示，减少纵向滚动；「手动搜刮」按钮
   置于弹窗顶部，可随时点击。可单独删除封面图片、视频、附加图片资源或简介；
   保存时可开启按游戏名同步重命名 ROM（保留扩展名）与 media 媒体目录。
+- **启动设置（编辑弹窗内）**：原先散落在详情页左侧的模拟器信息与 ROM 路径已全部
+  收敛到这里——顶部显示所属平台与 ROM 绝对路径（随输入即时更新），下面可修改
+  **平台默认模拟器**，以及单独设置**本游戏启动模拟器**（可选择跟随平台默认，
+  或单独指定模拟器 / 核心 / 启动参数）。游戏的独立设置按稳定 ID 保存，改名或
+  换 ROM 后自动迁移，删除游戏时一并清理；弹窗内改动点「保存」才写盘，取消不影响配置。
 - **手动搜刮**：按名称搜索并选择候选，可勾选全部 11 类内容（默认开发商、发行日期、
   box2D、简介、视频）；任务提交后在后台下载，编辑弹窗与详情页均可查看进度条，
   不阻塞其他操作。
-- **设置**：游戏库目录、ScreenScraper 账号（开发者凭据仅构建期注入，应用内不可填写）、
-  首选语言、搜刮选项、游戏详情页展示内容、视频延时自动播放、ROM 与媒体目录重命名开关；
-  所有菜单默认折叠，入口在左上角次级菜单的「设置选项」。
+- **设置**：入口在左上角次级菜单的「设置选项」，左侧分组导航依次为游戏库、
+  外观与动效、搜刮与翻译、详情页、高级与关于，包含游戏库目录与扫描状态、
+  ScreenScraper 账号（开发者凭据仅构建期注入，应用内不可填写）、翻译 KEY、
+  搜刮选项、详情页展示内容、主题与字号、动效强度、手柄按键提示策略与按键映射、
+  配置备份与恢复默认等。内容区在宽度足够（≥640）时改为**双列**：矮卡片并排，
+  只有带路径、长列表或多按钮的卡片独占整行，纵向空间不再被大量留白占满。
 - **添加 ROM**：源文件若已在目标平台目录内则直接引用，不再重复复制；添加后自动打开
   编辑弹窗便于立即搜刮。
 - **操作适配**：以横屏为主要使用场景，竖屏为次要场景，各页面横屏均做了
@@ -44,7 +61,7 @@ RetroEngine（pubspec 包名 `savedeck_toolkit`）直接读写设备共享存储
 ```bash
 git clone https://github.com/BanBrick-zhang/RetroEngine.git
 cd RetroEngine
-git checkout 0.0.1
+git checkout 0.1.4
 flutter pub get
 flutter build apk
 ```
@@ -104,38 +121,46 @@ flutter test
 ```
 .
 ├── android/                          Android 平台工程（唯一构建目标）
-│   └── app/src/main/kotlin/com/retroengine/app/MainActivity.kt  权限 MethodChannel
+│   └── app/src/main/kotlin/com/retroengine/app/MainActivity.kt  权限 / 启动 MethodChannel
 ├── assets
 │   └── screenscraper_systems.json    平台 systemeid 映射表
 ├── lib
-│   ├── main.dart                     入口：游戏库单页 + 顶部设置入口，全局后台进度面板
-│   ├── theme.dart                    灰白毛玻璃设计系统
-│   ├── models/library.dart           数据模型与平台目录表
+│   ├── main.dart                     入口：游戏库单页 + 侧边菜单，全局后台进度面板
+│   ├── theme.dart / theme_controller.dart   毛玻璃设计系统与主题切换
+│   ├── models                         游戏库、模拟器、云存档、游玩统计、设置等数据模型
 │   ├── data
 │   │   ├── platform_extensions.dart  ES-DE 平台扩展名表
+│   │   ├── emulator_catalog.dart     内置模拟器目录
+│   │   ├── pinyin_initials.dart      拼音首字母检索表
 │   │   └── screenscraper_systems.dart  平台映射表加载器
 │   ├── services
 │   │   ├── toml_service.dart         savedeck.toml 解析与序列化
 │   │   ├── library_service.dart      文件系统、权限、ROM 扫描、哈希、下载
+│   │   ├── library_controller.dart   游戏库内存快照与全局刷新通知
 │   │   ├── screenscraper_service.dart  ScreenScraper API v2 客户端
+│   │   ├── emulator_service.dart     平台默认模拟器配置与启动
+│   │   ├── game_emulator_service.dart 单个游戏的模拟器 / 核心 / 启动参数覆盖
+│   │   ├── emulator_preflight.dart   启动前依赖检查（ROM / 核心 / BIOS / 权限）
+│   │   ├── playtime_service.dart / playtime_meter.dart  游玩时长统计
+│   │   ├── cloud_save_service.dart / webdav_service.dart  云存档与 WebDAV
 │   │   ├── preferences_service.dart   设置持久化（密码走加密存储）
 │   │   ├── secure_store.dart          Keystore/Keychain 加密存储与明文迁移
 │   │   ├── background_scrape_service.dart  后台搜刮队列与进度
 │   │   └── version_service.dart       读取 pubspec 版本号
-│   ├── screens                       游戏库 / 详情 / 设置 / 文件浏览器
+│   ├── screens                       游戏库 / 详情 / 设置 / 账号 / 云存档 / 生涯 / 任务中心等
 │   └── widgets
-│       ├── game_edit_dialog.dart     游戏编辑弹窗（含资源路径与搜刮）
+│       ├── game_edit_dialog.dart     游戏编辑弹窗（含资源路径、启动设置与搜刮）
+│       ├── game_emulator_override_dialog.dart  单游戏启动设置弹窗
 │       ├── library_carousel.dart     游戏库轮播图视图
+│       ├── library/game_card.dart    游戏库网格卡片
+│       ├── settings/settings_nav.dart  设置页分组导航
 │       ├── video_preview.dart        内嵌视频播放
 │       └── permission_dialog.dart    权限引导
-├── test                              单元测试（toml / library / screenscraper / systems）
+├── test                              单元测试与组件测试（含横屏 / 小屏 / 大字号溢出）
 ├── tool/fetch_screenscraper_systems.dart  平台映射表生成脚本
 ├── pubspec.yaml
 └── README.md
 ```
-
-> `lib/` 根目录下的 `*_screen.dart`（`component_screen.dart` 等）为 Flutter 模板遗留文件，
-> 当前入口未引用。
 
 ## 四、游戏库结构约定
 
@@ -228,6 +253,25 @@ mixrbv = "media/示例游戏/mixrbv-7ca294ab-8018-45cd-9fc7-481d6b504bb3.png"
   目录已自动保存，会自动重新扫描，无需重新选择。
 
 ## 八、版本记录
+
+### 0.1.4
+
+- 游戏库：移除列表视图，只保留轮播图与网格两种视图；轮播视图横屏按可用宽度换算
+  卡片尺寸与间距，前后卡片紧贴中间卡片、同屏可见多张，不再「一页只显示一张」。
+- 游戏库：网格卡片封面区改为固定比例 + `BoxFit.contain`，任意比例封面都能完整显示、
+  不被裁切，卡片尺寸随列宽自适应。
+- 游戏库：底部按键提示条去掉关闭按钮，只由设置页「手柄按键提示」（自动 / 始终 /
+  关闭）控制显示时机，提示项改为两端对称分布。
+- 游戏库：移除批量选择，工具栏与底栏分别只承担搜索 / 筛选 / 视图切换与按键提示。
+- 游戏详情：重构横屏布局，信息栏收窄、留白压到最小，把横向空间让给媒体轮播；
+  原先左侧的模拟器信息与 ROM 名称移入「编辑游戏」，详情页只保留封面、名称、
+  操作行、统计与简介，其余操作收进溢出菜单。
+- 游戏详情：收藏与通关从溢出菜单移到启动按钮右侧，成为并排的图标开关；
+  去掉同人图铺底上的压暗蒙版，并缩小游戏名称字号，信息栏更紧凑。
+- 编辑游戏：新增「启动设置」分区，显示平台与 ROM 绝对路径，可修改平台默认模拟器，
+  也可单独指定本游戏使用的模拟器 / 核心 / 启动参数（或跟随平台默认）。
+- 设置：内容区在宽屏下改为双列排布，矮卡片并排显示，长卡片独占整行，减少纵向留白。
+- 版本号升至 `0.1.4+14`。
 
 ### 0.3.0
 

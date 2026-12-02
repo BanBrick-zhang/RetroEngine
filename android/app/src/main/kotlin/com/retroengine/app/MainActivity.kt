@@ -1,23 +1,37 @@
 package com.retroengine.app
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.Drawable
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.Settings
+import android.util.Base64
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.Locale
 
 class MainActivity : FlutterActivity() {
     companion object {
-        private const val CHANNEL = "com.savedeck.toolkit/permission"
-        private const val LAUNCHER_CHANNEL = "com.savedeck.toolkit/launcher"
+        private const val CHANNEL = "com.retroengine.app/permission"
+        private const val LAUNCHER_CHANNEL = "com.retroengine.app/launcher"
+        private const val SYNC_CHANNEL_ID = "save_sync"
+        private const val SYNC_NOTIFICATION_ID = 1001
         private const val RETROARCH_ACTIVITY =
             "com.retroarch.browser.retroactivity.RetroActivityFuture"
     }
@@ -57,6 +71,14 @@ class MainActivity : FlutterActivity() {
                     }
                     // 供 Dart 侧判断是否需要申请传统存储权限（API 30+ 已不适用）。
                     "sdkInt" -> result.success(Build.VERSION.SDK_INT)
+                    // 自动同步的前置条件：当前是否连接 Wi-Fi。
+                    "isWifi" -> result.success(isWifiConnected())
+                    // 同步结果通知（通知栏展示上一次同步的摘要）。
+                    "notify" -> {
+                        val title = call.argument<String>("title") ?: "存档同步"
+                        val body = call.argument<String>("body") ?: ""
+                        result.success(postSyncNotification(title, body))
+                    }
                     else -> result.notImplemented()
                 }
             }
@@ -66,11 +88,28 @@ class MainActivity : FlutterActivity() {
                 when (call.method) {
                     "listApps" -> {
                         try {
-                            result.success(listLaunchableApps())
+                            // Dart 侧只给「预置模拟器包名」请求图标，避免把上百个
+                            // 应用的图标全部编码进通道拖慢首次加载。
+                            val icons = (call.argument<List<*>>("icons"))
+                                ?.filterIsInstance<String>()
+                                ?.toSet()
+                                ?: emptySet()
+                            result.success(listLaunchableApps(icons))
                         } catch (e: Exception) {
                             result.error("list_failed", e.message, null)
                         }
                     }
+                    // 单个应用的安装信息（图标 + 版本），用于模拟器管理页刷新。
+                    "packageInfo" -> {
+                        val pkg = call.argument<String>("package")?.trim().orEmpty()
+                        if (pkg.isEmpty()) {
+                            result.error("bad_args", "缺少包名", null)
+                        } else {
+                            result.success(packageInfo(pkg, withIcon = true))
+                        }
+                    }
+                    // 设备信息：用于多设备同步列表里的设备名与平台标识。
+                    "deviceInfo" -> result.success(deviceInfo())
                     "launch" -> {
                         try {
                             val args = call.arguments as? Map<*, *> ?: emptyMap<Any, Any>()
@@ -84,12 +123,64 @@ class MainActivity : FlutterActivity() {
             }
     }
 
-    private fun listLaunchableApps(): List<Map<String, String>> {
+    /** 当前网络是否通过 Wi-Fi 连接（旧系统退化为 NetworkInfo 判断）。 */
+    private fun isWifiConnected(): Boolean {
+        return try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val caps = cm.getNetworkCapabilities(cm.activeNetwork)
+                caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+            } else {
+                @Suppress("DEPRECATION")
+                cm.activeNetworkInfo?.type == ConnectivityManager.TYPE_WIFI
+            }
+        } catch (e: Exception) {
+            // 无法判断时按「满足条件」处理，避免自动同步被静默禁用。
+            true
+        }
+    }
+
+    /**
+     * 在通知栏展示一次同步结果。
+     *
+     * 通知渠道固定复用，重复同步只更新同一条通知（ID 固定为 1001），
+     * 不会在通知栏堆积历史记录。
+     */
+    private fun postSyncNotification(title: String, body: String): Boolean {
+        return try {
+            val manager = NotificationManagerCompat.from(this)
+            if (!manager.areNotificationsEnabled()) return false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val channel = NotificationChannel(
+                    SYNC_CHANNEL_ID,
+                    "存档同步",
+                    NotificationManager.IMPORTANCE_DEFAULT
+                )
+                channel.description = "云存档同步与快照结果"
+                manager.createNotificationChannel(channel)
+            }
+            val icon = applicationInfo.icon
+            val notification = NotificationCompat.Builder(this, SYNC_CHANNEL_ID)
+                .setSmallIcon(icon)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+                .setAutoCancel(true)
+                .setOnlyAlertOnce(true)
+                .build()
+            manager.notify(SYNC_NOTIFICATION_ID, notification)
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    private fun listLaunchableApps(iconPackages: Set<String>): List<Map<String, String?>> {
         val pm = packageManager
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         @Suppress("DEPRECATION")
         val resolved = pm.queryIntentActivities(intent, 0)
-        val apps = LinkedHashMap<String, Map<String, String>>()
+        val apps = LinkedHashMap<String, Map<String, String?>>()
         for (info in resolved) {
             val pkg = info.activityInfo?.packageName ?: continue
             if (pkg == packageName) continue
@@ -99,9 +190,86 @@ class MainActivity : FlutterActivity() {
             } catch (e: Exception) {
                 pkg
             }
-            apps[pkg] = mapOf("package" to pkg, "label" to label)
+            val version = packageVersion(pkg)
+            val icon = if (iconPackages.contains(pkg)) {
+                iconBase64(info.loadIcon(pm))
+            } else {
+                null
+            }
+            apps[pkg] = mapOf(
+                "package" to pkg,
+                "label" to label,
+                "version" to version,
+                "icon" to icon
+            )
         }
         return apps.values.toList()
+    }
+
+    /** 单个应用的安装信息；未安装时 `installed=false`。 */
+    private fun packageInfo(pkg: String, withIcon: Boolean): Map<String, Any?> {
+        val pm = packageManager
+        return try {
+            val info = pm.getApplicationInfo(pkg, 0)
+            val label = try {
+                pm.getApplicationLabel(info).toString()
+            } catch (e: Exception) {
+                pkg
+            }
+            mapOf(
+                "package" to pkg,
+                "installed" to true,
+                "label" to label,
+                "version" to packageVersion(pkg),
+                "icon" to if (withIcon) iconBase64(pm.getApplicationIcon(info)) else null
+            )
+        } catch (e: Exception) {
+            mapOf("package" to pkg, "installed" to false)
+        }
+    }
+
+    /** 设备信息：厂商/型号/SDK 版本，供多设备列表显示与区分。 */
+    private fun deviceInfo(): Map<String, Any?> = mapOf(
+        "manufacturer" to Build.MANUFACTURER.orEmpty(),
+        "brand" to Build.BRAND.orEmpty(),
+        "model" to Build.MODEL.orEmpty(),
+        "device" to Build.DEVICE.orEmpty(),
+        "sdkInt" to Build.VERSION.SDK_INT,
+        "release" to Build.VERSION.RELEASE.orEmpty()
+    )
+
+    private fun packageVersion(pkg: String): String {
+        return try {
+            @Suppress("DEPRECATION")
+            val info = packageManager.getPackageInfo(pkg, 0)
+            info.versionName.orEmpty()
+        } catch (e: Exception) {
+            ""
+        }
+    }
+
+    /**
+     * 把应用图标编码成 96px 的 PNG Base64。
+     *
+     * 用绘制而非直接取 BitmapDrawable 的位图，兼容自适应图标与矢量图；
+     * 尺寸压到 96px 是为了让上百个图标的传输量保持在几百 KB 以内。
+     */
+    private fun iconBase64(drawable: Drawable?, size: Int = 96): String? {
+        if (drawable == null) return null
+        return try {
+            val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bitmap)
+            drawable.setBounds(0, 0, size, size)
+            drawable.draw(canvas)
+            val out = ByteArrayOutputStream()
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+            bitmap.recycle()
+            Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        } catch (e: Exception) {
+            null
+        } catch (e: OutOfMemoryError) {
+            null
+        }
     }
 
     /**
@@ -114,39 +282,87 @@ class MainActivity : FlutterActivity() {
      */
     private fun launchApp(args: Map<*, *>): Map<String, Any?> {
         val pkg = (args["package"] as? String)?.trim()
-            ?: throw IllegalArgumentException("缺少目标应用包名")
+            ?: return launchResult(
+                success = false,
+                reason = "missing_package",
+                message = "缺少目标应用包名"
+            )
         val mode = (args["mode"] as? String ?: "app").lowercase(Locale.ROOT)
         val activity = (args["activity"] as? String)?.trim().orEmpty()
         val filePath = (args["filePath"] as? String)?.trim()
         val mime = (args["mime"] as? String)?.takeIf { it.isNotBlank() } ?: "*/*"
         val core = (args["core"] as? String)?.trim().orEmpty()
         val cores = (args["cores"] as? List<*>)?.filterIsInstance<String>().orEmpty()
+        val extras = (args["extras"] as? Map<*, *>)
+            ?.entries
+            ?.mapNotNull { entry ->
+                val key = entry.key?.toString()?.trim().orEmpty()
+                val value = entry.value?.toString()
+                if (key.isEmpty() || value == null) null else key to value
+            }
+            ?.toMap()
+            .orEmpty()
         val pm = packageManager
 
-        val launchIntent = pm.getLaunchIntentForPackage(pkg)
-            ?: throw IllegalStateException("应用未安装或没有启动入口")
+        val launchIntent = try {
+            pm.getLaunchIntentForPackage(pkg)
+        } catch (e: Exception) {
+            null
+        } ?: return launchResult(
+            success = false,
+            reason = "not_installed",
+            message = "「$pkg」未安装或没有启动入口",
+            packageName = pkg,
+            mode = mode
+        )
 
-        fun openMainScreen(): Map<String, Any?> {
+        fun openMainScreen(reason: String, message: String): Map<String, Any?> {
             launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            startActivity(launchIntent)
-            return mapOf("direct" to false)
+            return try {
+                startActivity(launchIntent)
+                launchResult(
+                    success = true,
+                    direct = false,
+                    reason = reason,
+                    message = message,
+                    packageName = pkg,
+                    mode = mode,
+                    activity = launchIntent.component?.className
+                )
+            } catch (e: Exception) {
+                launchResult(
+                    success = false,
+                    reason = "start_failed",
+                    message = "无法打开「$pkg」：${e.message ?: e.javaClass.simpleName}",
+                    packageName = pkg,
+                    mode = mode
+                )
+            }
         }
 
         val rom = if (mode != "app" && !filePath.isNullOrBlank()) File(filePath) else null
-        if (rom == null) return openMainScreen()
+        if (rom == null) {
+            return openMainScreen("app_only", "该配置只打开模拟器主界面，没有传入游戏")
+        }
         if (!rom.exists()) {
-            throw IllegalArgumentException("游戏文件不存在：${rom.absolutePath}")
+            return launchResult(
+                success = false,
+                reason = "rom_missing",
+                message = "游戏文件不存在：${rom.absolutePath}",
+                packageName = pkg,
+                mode = mode
+            )
         }
 
         // 依次尝试可用的启动方式；显式组件或 intent-filter 不匹配时跳过，
         // 而不是把“打不开游戏”当成成功。
         val builders = ArrayList<() -> LaunchAttempt>()
         when (mode) {
-            "retroarch" -> builders.add { buildRetroArchIntent(pkg, activity, rom, core, cores) }
-            "aethersx2" -> builders.add { buildAetherSx2Intent(pkg, activity, rom) }
+            "retroarch" -> builders.add { buildRetroArchIntent(pkg, activity, rom, core, cores, extras) }
+            "aethersx2" -> builders.add { buildAetherSx2Intent(pkg, activity, rom, extras) }
             else -> {
                 if (isAetherSx2Package(pkg)) {
-                    builders.add { buildAetherSx2Intent(pkg, activity, rom) }
+                    builders.add { buildAetherSx2Intent(pkg, activity, rom, extras) }
                 }
                 builders.add {
                     LaunchAttempt(
@@ -154,6 +370,7 @@ class MainActivity : FlutterActivity() {
                             setDataAndType(contentUri(rom), mime)
                             setPackage(pkg)
                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            extras.forEach { (k, v) -> putExtra(k, v) }
                         },
                         direct = true
                     )
@@ -172,16 +389,58 @@ class MainActivity : FlutterActivity() {
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             try {
                 startActivity(intent)
-                return mapOf("direct" to attempt.direct)
+                return launchResult(
+                    success = true,
+                    direct = attempt.direct,
+                    reason = if (attempt.direct) "ok" else "core_unresolved",
+                    message = attempt.message ?: "",
+                    packageName = pkg,
+                    mode = mode,
+                    activity = intent.component?.className,
+                    corePath = attempt.corePath,
+                    configPath = attempt.configPath
+                )
             } catch (e: Exception) {
                 // 目标应用拒绝该 intent（未导出/权限不足等），继续尝试下一种。
             }
         }
-        return openMainScreen()
+        return openMainScreen("fallback", "目标模拟器不接受直接加载游戏，已打开其主界面")
     }
 
-    /** 一种启动尝试：[direct] 表示该方式是否真的把 ROM 交给了模拟器。 */
-    private class LaunchAttempt(val intent: Intent, val direct: Boolean)
+    /** 统一结果结构，Dart 侧据此展示成功/失败原因与诊断信息。 */
+    private fun launchResult(
+        success: Boolean,
+        reason: String,
+        message: String,
+        direct: Boolean = false,
+        packageName: String? = null,
+        mode: String? = null,
+        activity: String? = null,
+        corePath: String? = null,
+        configPath: String? = null
+    ): Map<String, Any?> = mapOf(
+        "success" to success,
+        "direct" to direct,
+        "reason" to reason,
+        "message" to message,
+        "package" to packageName,
+        "mode" to mode,
+        "activity" to activity,
+        "corePath" to corePath,
+        "configPath" to configPath
+    )
+
+    /**
+     * 一种启动尝试：[direct] 表示该方式是否真的把 ROM 交给了模拟器。
+     * [message] 为空表示无额外说明。
+     */
+    private class LaunchAttempt(
+        val intent: Intent,
+        val direct: Boolean,
+        val message: String? = null,
+        val corePath: String? = null,
+        val configPath: String? = null
+    )
 
     private fun isAetherSx2Package(pkg: String): Boolean =
         pkg == "xyz.aethersx2.android" || pkg == "org.pcsx2.pcsx2"
@@ -194,7 +453,12 @@ class MainActivity : FlutterActivity() {
      * 带上 URI 前缀时无法还原成真实路径，表现为黑屏或停在 BIOS 引导界面。
      * 配合 CLEAR_TASK/CLEAR_TOP/NO_HISTORY 重建任务栈。
      */
-    private fun buildAetherSx2Intent(pkg: String, activity: String, rom: File): LaunchAttempt {
+    private fun buildAetherSx2Intent(
+        pkg: String,
+        activity: String,
+        rom: File,
+        extras: Map<String, String>
+    ): LaunchAttempt {
         val targetActivity = activity.ifEmpty {
             findEmulationActivity(pkg) ?: "$pkg.EmulationActivity"
         }
@@ -202,6 +466,7 @@ class MainActivity : FlutterActivity() {
             component = ComponentName(pkg, targetActivity)
             // 直接传绝对路径字符串，不要包成 Uri。
             putExtra("bootPath", rom.absolutePath)
+            extras.forEach { (k, v) -> putExtra(k, v) }
             addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK)
             addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
             addFlags(Intent.FLAG_ACTIVITY_NO_HISTORY)
@@ -233,26 +498,64 @@ class MainActivity : FlutterActivity() {
         activity: String,
         rom: File,
         core: String,
-        cores: List<String>
+        cores: List<String>,
+        extras: Map<String, String>
     ): LaunchAttempt {
         val dataDir = File(packageManager.getApplicationInfo(pkg, 0).dataDir)
         val corePath = resolveRetroArchCore(pkg, dataDir, core, cores)
-        // CONFIGFILE 固定指向外部私有目录下的 retroarch.cfg（每个 RetroArch
-        // 变体各自独立），仅在文件确实存在时才传。
-        val configFile = File(externalFilesRoot(pkg), "retroarch.cfg")
+        // CONFIGFILE 必须无条件传：RetroArch 靠它确定配置目录，缺省时会提示
+        // Config directory not set，读不到用户配置（核心、存档、按键映射全部
+        // 退回默认值）。每个 RetroArch 变体各自的配置文件互相独立。
+        val configPath = resolveRetroArchConfig(pkg)
 
         val intent = Intent(Intent.ACTION_MAIN).apply {
             component = ComponentName(pkg, activity.ifEmpty { RETROARCH_ACTIVITY })
             putExtra("ROM", rom.absolutePath)
             corePath?.let { putExtra("LIBRETRO", it) }
-            if (configFile.isFile) {
-                putExtra("CONFIGFILE", configFile.absolutePath)
-            }
+            putExtra("CONFIGFILE", configPath)
+            // 用户自定义参数放在最后，允许覆盖 CONFIGFILE 等默认值。
+            extras.forEach { (k, v) -> putExtra(k, v) }
             // 注意：不要加 QUITFOCUS。它会让 RetroArch 在加载内容后立即退出当前
             // 会话，全新启动时表现为黑屏；成熟前端均不使用该 extra。
         }
         // 只要能给出核心完整路径就算“已把 ROM 交给模拟器”。
-        return LaunchAttempt(intent, direct = corePath != null)
+        return LaunchAttempt(
+            intent,
+            direct = corePath != null,
+            message = if (corePath == null) {
+                "未能定位libretro核心，RetroArch 可能停在主界面"
+            } else {
+                null
+            },
+            corePath = corePath,
+            configPath = configPath
+        )
+    }
+
+    /**
+     * 解析 RetroArch 配置文件 retroarch.cfg 的绝对路径。
+     *
+     * 不能再用“文件存在才传”的写法：Android 11+ 的分区存储下，本应用即使持有
+     * MANAGE_EXTERNAL_STORAGE 也无法可靠探测其它应用 Android/data/<pkg>
+     * 里的文件（[File.isFile] 常常恒为 false），于是 CONFIGFILE 被丢弃，
+     * RetroArch 因为没有配置目录而提示 Config directory not set。
+     *
+     * 解析顺序：
+     * 1. RetroArch 默认位置 Android/data/<pkg>/files/retroarch.cfg；
+     * 2. 用户把配置目录改到共享存储时的 RetroArch/retroarch.cfg；
+     * 3. 都探测不到时仍返回默认位置，由 RetroArch 自行创建，避免缺参数。
+     */
+    private fun resolveRetroArchConfig(pkg: String): String {
+        val storageRoot = Environment.getExternalStorageDirectory().absolutePath
+        val defaultPath = File(storageRoot, "Android/data/$pkg/files/retroarch.cfg").absolutePath
+        if (File(defaultPath).isFile) return defaultPath
+        // 默认位置探测不到有两种可能：配置还没生成（首次启动，RetroArch 会在
+        // 该路径自行创建），或分区存储让我们看不到其它应用的 Android/data。
+        // 后者的情况下再看用户是否把配置放到了共享存储的 RetroArch 目录，
+        // 该目录本应用可以真实读取，探测结果可信。
+        val shared = File(storageRoot, "RetroArch/retroarch.cfg")
+        if (shared.isFile) return shared.absolutePath
+        return defaultPath
     }
 
     /**

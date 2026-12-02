@@ -31,7 +31,7 @@ Future<void> main() async {
   final client = HttpClient();
   try {
     final request = await client.getUrl(uri);
-    request.headers.set(HttpHeaders.userAgentHeader, 'SaveDeckToolkit/1.0');
+    request.headers.set(HttpHeaders.userAgentHeader, 'RetroEngine/1.0');
     final response = await request.close();
     final body = await response.transform(utf8.decoder).join();
 

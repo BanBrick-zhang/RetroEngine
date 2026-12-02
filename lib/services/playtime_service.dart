@@ -24,12 +24,12 @@ class _ActiveSession {
   });
 
   Map<String, dynamic> toJson() => <String, dynamic>{
-        'game_key': gameKey,
-        'platform': platform,
-        'game_name': gameName,
-        'started_at': startedAt.toIso8601String(),
-        'saved_seconds': savedSeconds,
-      };
+    'game_key': gameKey,
+    'platform': platform,
+    'game_name': gameName,
+    'started_at': startedAt.toIso8601String(),
+    'saved_seconds': savedSeconds,
+  };
 
   factory _ActiveSession.fromJson(Map<String, dynamic> json) {
     return _ActiveSession(
@@ -38,9 +38,8 @@ class _ActiveSession {
       gameName: (json['game_name'] ?? '').toString(),
       startedAt:
           DateTime.tryParse((json['started_at'] ?? '').toString()) ??
-              DateTime.now(),
-      savedSeconds:
-          int.tryParse(json['saved_seconds']?.toString() ?? '') ?? 0,
+          DateTime.now(),
+      savedSeconds: int.tryParse(json['saved_seconds']?.toString() ?? '') ?? 0,
     );
   }
 }
@@ -58,7 +57,7 @@ class _ActiveSession {
 /// - 短于 [minSessionSeconds] 的会话视为误启动，不计入累计时长（但仍清空快照）。
 class PlaytimeService extends ChangeNotifier with WidgetsBindingObserver {
   PlaytimeService._({DateTime Function()? clock})
-      : _clock = clock ?? DateTime.now {
+    : _clock = clock ?? DateTime.now {
     WidgetsBinding.instance.addObserver(this);
   }
 
@@ -122,8 +121,9 @@ class PlaytimeService extends ChangeNotifier with WidgetsBindingObserver {
         if (decoded is Map) {
           decoded.forEach((key, value) {
             if (value is Map) {
-              result[key.toString()] =
-                  PlayStats.fromJson(Map<String, dynamic>.from(value));
+              result[key.toString()] = PlayStats.fromJson(
+                Map<String, dynamic>.from(value),
+              );
             }
           });
         }
@@ -190,14 +190,15 @@ class PlaytimeService extends ChangeNotifier with WidgetsBindingObserver {
   /// 最近游玩的游戏条目（按最近游玩时间倒序），用于生涯页。
   Future<List<PlayStatsEntry>> recent({int limit = 20}) async {
     final all = await _allStats();
-    final entries = <PlayStatsEntry>[
-      for (final entry in all.entries)
-        PlayStatsEntry(gameKey: entry.key, stats: entry.value),
-    ]..sort((a, b) {
-        final ta = a.stats.lastPlayedAt?.millisecondsSinceEpoch ?? 0;
-        final tb = b.stats.lastPlayedAt?.millisecondsSinceEpoch ?? 0;
-        return tb.compareTo(ta);
-      });
+    final entries =
+        <PlayStatsEntry>[
+          for (final entry in all.entries)
+            PlayStatsEntry(gameKey: entry.key, stats: entry.value),
+        ]..sort((a, b) {
+          final ta = a.stats.lastPlayedAt?.millisecondsSinceEpoch ?? 0;
+          final tb = b.stats.lastPlayedAt?.millisecondsSinceEpoch ?? 0;
+          return tb.compareTo(ta);
+        });
     return entries.take(limit).toList();
   }
 
@@ -216,8 +217,7 @@ class PlaytimeService extends ChangeNotifier with WidgetsBindingObserver {
     var changed = 0;
     data.forEach((key, value) {
       if (value is! Map) return;
-      final incoming =
-          PlayStats.fromJson(Map<String, dynamic>.from(value));
+      final incoming = PlayStats.fromJson(Map<String, dynamic>.from(value));
       final existing = all[key];
       if (existing == null) {
         all[key] = incoming;
@@ -267,26 +267,6 @@ class PlaytimeService extends ChangeNotifier with WidgetsBindingObserver {
     return updated;
   }
 
-  /// 批量标记 / 取消通关：一次落盘并只通知一次，供游戏库批量操作使用。
-  Future<void> setCompletedMany(
-    Iterable<String> gameKeys,
-    bool completed,
-  ) async {
-    final all = await _allStats();
-    final keys = gameKeys.toList();
-    if (keys.isEmpty) return;
-    final stamp = DateTime.now().toIso8601String();
-    for (final key in keys) {
-      final previous = all[key] ?? const PlayStats();
-      all[key] = completed
-          ? previous.copyWith(completed: true, completedAt: stamp)
-          : previous.copyWith(completed: false, clearCompletedAt: true);
-    }
-    _stats = all;
-    await _writeStats();
-    notifyListeners();
-  }
-
   static String? _laterIso(String? a, String? b) {
     if (a == null || a.isEmpty) return b;
     if (b == null || b.isEmpty) return a;
@@ -333,9 +313,7 @@ class PlaytimeService extends ChangeNotifier with WidgetsBindingObserver {
     final session = _session;
     if (session == null) return;
     session.savedSeconds = _elapsedSeconds();
-    await PreferencesService.setActivePlaySession(
-      jsonEncode(session.toJson()),
-    );
+    await PreferencesService.setActivePlaySession(jsonEncode(session.toJson()));
   }
 
   /// 应用退到后台：立即落盘当前秒数，但**不暂停计时**（用户正在模拟器里游玩）。
@@ -385,8 +363,9 @@ class PlaytimeService extends ChangeNotifier with WidgetsBindingObserver {
     await PreferencesService.setActivePlaySession(null);
     if (raw == null || raw.isEmpty) return;
     try {
-      final session =
-          _ActiveSession.fromJson(jsonDecode(raw) as Map<String, dynamic>);
+      final session = _ActiveSession.fromJson(
+        jsonDecode(raw) as Map<String, dynamic>,
+      );
       if (session.gameKey.isEmpty) return;
       final seconds = session.savedSeconds.clamp(0, maxSessionSeconds);
       if (seconds < minSessionSeconds) return;

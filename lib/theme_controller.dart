@@ -14,6 +14,29 @@ enum AppThemeMode {
   final String label;
 }
 
+/// 动效强度：统一控制转场时长、背景光斑与加载动画。
+enum MotionLevel {
+  full('完整', '转场、背景光斑与加载动画全部开启', 1.0),
+  balanced('均衡', '保留转场，关闭背景光斑动画', 0.75),
+  reduced('精简', '转场与加载动画更快、无背景动效', 0.35),
+  off('关闭', '所有动画立即完成，画面完全静止', 0.0);
+
+  const MotionLevel(this.label, this.description, this.scale);
+
+  final String label;
+  final String description;
+
+  /// 时长缩放系数，0 表示静止。
+  final double scale;
+
+  bool get disablesAnimation => scale <= 0;
+
+  static MotionLevel fromId(String? id) => MotionLevel.values.firstWhere(
+        (value) => value.name == id,
+        orElse: () => MotionLevel.full,
+      );
+}
+
 /// 可选主题色（同时用于浅色与深色两套调色板）。
 class AccentOption {
   const AccentOption(this.label, this.color);
@@ -45,6 +68,9 @@ class ThemeController extends ChangeNotifier {
 
   /// 应用内字号倍率，与系统字号相乘后生效。
   double fontScale = 1.0;
+
+  /// 动效强度。
+  MotionLevel motionLevel = MotionLevel.full;
 
   Brightness _systemBrightness = Brightness.light;
 
@@ -80,7 +106,9 @@ class ThemeController extends ChangeNotifier {
     );
     accent = Color(await PreferencesService.accentColor);
     fontScale = await PreferencesService.fontScale;
+    motionLevel = MotionLevel.fromId(await PreferencesService.motionLevel);
     _apply();
+    _applyMotion();
   }
 
   Future<void> setMode(AppThemeMode value) async {
@@ -105,6 +133,22 @@ class ThemeController extends ChangeNotifier {
     fontScale = next;
     notifyListeners();
     await PreferencesService.setFontScale(next);
+  }
+
+  /// 修改动效强度：立即生效并持久化。
+  Future<void> setMotionLevel(MotionLevel value) async {
+    if (motionLevel == value) return;
+    motionLevel = value;
+    _applyMotion();
+    notifyListeners();
+    await PreferencesService.setMotionLevel(value.name);
+  }
+
+  /// 把动效强度写入全局 notifier，供背景、路由与页面动画读取。
+  void _applyMotion() {
+    AppTheme.motionScale.value = motionLevel.scale;
+    AppTheme.reduceMotion.value = motionLevel.disablesAnimation;
+    AppTheme.backgroundMotion.value = motionLevel == MotionLevel.full;
   }
 
   /// 系统明暗变化（仅「跟随系统」时生效）。

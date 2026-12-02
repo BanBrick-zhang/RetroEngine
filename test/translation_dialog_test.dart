@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:savedeck_toolkit/widgets/translation_dialog.dart';
+import 'package:retroengine/widgets/translation_dialog.dart';
 
 Widget _host(void Function(BuildContext) onOpen) {
   return MaterialApp(

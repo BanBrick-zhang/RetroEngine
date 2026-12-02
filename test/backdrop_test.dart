@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:savedeck_toolkit/theme.dart';
+import 'package:retroengine/theme.dart';
 
 /// 背景动画的耗电优化：简洁模式（静态背景）与后台暂停。
 void main() {

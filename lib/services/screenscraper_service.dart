@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 
@@ -26,12 +27,73 @@ class ScreenscraperConfig {
   static const String defaultLanguage = 'en';
 }
 
+/// 账号当前配额（ScreenScraper 在每次响应里返回 `ssuser`）。
+///
+/// 批量搜刮很容易撞上每日/每分钟限制，任务中心把它显示出来，
+/// 用户就能判断「是没匹配到」还是「额度用完了」。
+class ScrapeQuota {
+  /// 今日已用请求数。
+  final int requestsToday;
+
+  /// 今日上限（匿名或普通用户通常较小）。
+  final int maxRequestsPerDay;
+
+  /// 每分钟上限。
+  final int maxRequestsPerMin;
+
+  /// 服务端允许的并发线程数。
+  final int maxThreads;
+
+  final DateTime updatedAt;
+
+  const ScrapeQuota({
+    required this.requestsToday,
+    required this.maxRequestsPerDay,
+    required this.maxRequestsPerMin,
+    required this.maxThreads,
+    required this.updatedAt,
+  });
+
+  bool get exhausted =>
+      maxRequestsPerDay > 0 && requestsToday >= maxRequestsPerDay;
+
+  double get dayRatio => maxRequestsPerDay <= 0
+      ? 0
+      : (requestsToday / maxRequestsPerDay).clamp(0.0, 1.0).toDouble();
+
+  /// 今日剩余可用请求数；上限未知时返回 null。
+  int? get remaining =>
+      maxRequestsPerDay <= 0 ? null : maxRequestsPerDay - requestsToday;
+
+  static ScrapeQuota? fromJson(dynamic value) {
+    if (value is! Map) return null;
+    int read(String key) =>
+        int.tryParse(value[key]?.toString().trim() ?? '') ?? 0;
+    final today = read('requeststoday');
+    final perDay = read('maxrequestsperday');
+    final perMin = read('maxrequestspermin');
+    final threads = read('maxthreads');
+    if (today == 0 && perDay == 0 && perMin == 0 && threads == 0) return null;
+    return ScrapeQuota(
+      requestsToday: today,
+      maxRequestsPerDay: perDay,
+      maxRequestsPerMin: perMin,
+      maxThreads: threads,
+      updatedAt: DateTime.now(),
+    );
+  }
+}
+
 /// ScreenScraper.fr API v2 客户端。
 ///
 /// 开发者凭据由用户自行填写（见 [ScreenscraperConfig]）；
 /// 个人账号为可选（填写后可提升配额），未配置时以匿名访客身份调用。
 class ScreenscraperService {
   static const String host = 'api.screenscraper.fr';
+
+  /// 最近一次响应带回的配额信息（供任务中心展示，无需登录即可读取）。
+  static final ValueNotifier<ScrapeQuota?> quotaNotifier =
+      ValueNotifier<ScrapeQuota?>(null);
 
   final String username;
   final String password;
@@ -113,7 +175,7 @@ class ScreenscraperService {
             .get(
               uri,
               headers: const <String, String>{
-                'User-Agent': 'SaveDeckToolkit/1.0 (android)',
+                'User-Agent': 'RetroEngine/1.0 (android)',
                 'Accept': 'application/json',
               },
             )
@@ -206,7 +268,22 @@ class ScreenscraperService {
     if (header is Map && header['success']?.toString() != 'true') {
       throw SsException(header['error']?.toString() ?? '接口请求失败');
     }
+    _captureQuota(decoded);
     return decoded;
+  }
+
+  /// 把响应里的 `ssuser` 更新到全局配额通知器。
+  static void _captureQuota(Map<String, dynamic> data) {
+    final quota = ScrapeQuota.fromJson(data['ssuser']);
+    if (quota == null) return;
+    final previous = quotaNotifier.value;
+    // 只在新数据更「新」时覆盖，避免并发响应把计数改小。
+    if (previous != null &&
+        quota.requestsToday < previous.requestsToday &&
+        quota.maxRequestsPerDay == previous.maxRequestsPerDay) {
+      return;
+    }
+    quotaNotifier.value = quota;
   }
 
   /// 用 ssuserInfos.php 校验 ScreenScraper 凭据（借鉴 neostation-frontend）。
@@ -411,6 +488,7 @@ class ScreenscraperService {
     void Function(String message)? onProgress,
     void Function(int received, int? total)? onDownloadProgress,
   }) async {
+    final fillOnly = options.fillMissingOnly;
     var detail = candidate;
     final lacksAllMedia = candidate.coverUrl == null &&
         candidate.videoUrl == null &&
@@ -462,7 +540,11 @@ class ScreenscraperService {
 
     final mediaDir = await LibraryService.mediaDirectory(platform, newName);
 
-    if (options.downloadCover && detail.coverUrl != null) {
+    final hasCover = (game.cover ?? '').trim().isNotEmpty;
+    final hasVideo = (game.video ?? '').trim().isNotEmpty;
+    if (options.downloadCover &&
+        detail.coverUrl != null &&
+        !(fillOnly && hasCover)) {
       onProgress?.call('正在下载封面…');
       final ext = _mediaExtension(detail.coverFormat, 'png');
       final fileName = 'cover-$id.$ext';
@@ -476,7 +558,9 @@ class ScreenscraperService {
       await _removePreviousMedia(mediaDir, 'cover', fileName, _imageExtensions);
     }
 
-    if (options.downloadVideo && detail.videoUrl != null) {
+    if (options.downloadVideo &&
+        detail.videoUrl != null &&
+        !(fillOnly && hasVideo)) {
       onProgress?.call('正在下载视频…');
       final ext = _mediaExtension(detail.videoFormat, 'mp4');
       final fileName = 'video-$id.$ext';
@@ -501,6 +585,8 @@ class ScreenscraperService {
     for (final tag in options.resourceTags) {
       final media = detail.resources[tag];
       if (media == null || media.url.isEmpty) continue;
+      // 仅补齐模式：已有该资源的跳过，不做无用下载。
+      if (fillOnly && (resourcePaths[tag] ?? '').trim().isNotEmpty) continue;
       final label = resourceLabels[tag] ?? tag;
       onProgress?.call('正在下载$label…');
       final ext = _mediaExtension(media.format, 'png');
@@ -522,16 +608,19 @@ class ScreenscraperService {
 
     if (options.overwriteDescription &&
         detail.description != null &&
-        detail.description!.isNotEmpty) {
+        detail.description!.isNotEmpty &&
+        !(fillOnly && (description ?? '').trim().isNotEmpty)) {
       description = detail.description;
     }
 
     final developer = options.includeDeveloper &&
-            (detail.developer?.trim().isNotEmpty ?? false)
+            (detail.developer?.trim().isNotEmpty ?? false) &&
+            !(fillOnly && (game.developer ?? '').trim().isNotEmpty)
         ? detail.developer!.trim()
         : game.developer;
     final releaseDate = options.includeReleaseDate &&
-            (detail.releaseDate?.trim().isNotEmpty ?? false)
+            (detail.releaseDate?.trim().isNotEmpty ?? false) &&
+            !(fillOnly && (game.releaseDate ?? '').trim().isNotEmpty)
         ? detail.releaseDate!.trim()
         : game.releaseDate;
 
@@ -563,9 +652,25 @@ class ScreenscraperService {
     final index = platform.games.indexWhere((g) => g.file == game.file);
     if (index >= 0) platform.games[index] = updated;
 
-    onProgress?.call('正在写入 savedeck.toml…');
+    onProgress?.call('正在写入 retroengine.toml…');
     await TomlService.save(platform);
     return updated;
+  }
+
+  /// 「仅补齐缺失」模式下判断这个游戏是否还有需要补的字段。
+  ///
+  /// 只看用户勾选的目标字段：已有值的不算缺失，因此不会覆盖手填内容。
+  static bool needsScrape(GameEntry game, ScrapeOptions options) {
+    bool isEmpty(String? value) => (value ?? '').trim().isEmpty;
+    if (options.downloadCover && isEmpty(game.cover)) return true;
+    if (options.downloadVideo && isEmpty(game.video)) return true;
+    for (final tag in options.resourceTags) {
+      if (isEmpty(game.resourcePath(tag))) return true;
+    }
+    if (options.overwriteDescription && isEmpty(game.description)) return true;
+    if (options.includeDeveloper && isEmpty(game.developer)) return true;
+    if (options.includeReleaseDate && isEmpty(game.releaseDate)) return true;
+    return false;
   }
 
   /// 一次性搜刮：自动匹配 + 应用第一个候选（用于批量任务）。
@@ -576,6 +681,11 @@ class ScreenscraperService {
     void Function(String message)? onProgress,
     void Function(int received, int? total)? onDownloadProgress,
   }) async {
+    // 仅补齐模式且没有任何缺失项时直接跳过，省下一次搜索请求（配额很宝贵）。
+    if (options.fillMissingOnly && !needsScrape(game, options)) {
+      onProgress?.call('已完整，跳过');
+      return game;
+    }
     final systemId = PlatformCatalog.ssIdFor(platform.platform);
     final romPath = p.join(platform.directory, game.file);
     if (!await File(romPath).exists()) {

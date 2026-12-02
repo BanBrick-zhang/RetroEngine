@@ -249,6 +249,26 @@ class PinyinInitials {
     return '#';
   }
 
+  /// 取整串文本的拼音首字母串，用于搜索匹配。
+  ///
+  /// 汉字取拼音首字母，拉丁字母保留（大写），数字保留，其他符号忽略。
+  /// 例如「超级马里奥 Odyssey」-> `CJMLAODYSSEY`。
+  static String initialsOf(String text) {
+    final buffer = StringBuffer();
+    for (final rune in text.runes) {
+      if (rune >= 0x61 && rune <= 0x7A) {
+        buffer.writeCharCode(rune - 32);
+      } else if ((rune >= 0x41 && rune <= 0x5A) ||
+          (rune >= 0x30 && rune <= 0x39)) {
+        buffer.writeCharCode(rune);
+      } else if (rune >= _start && rune <= _end) {
+        final letter = _table[rune - _start];
+        if (letter != '#') buffer.write(letter);
+      }
+    }
+    return buffer.toString();
+  }
+
   static String? _ofRune(int rune) {
     if (rune >= 0x61 && rune <= 0x7A) return String.fromCharCode(rune - 32);
     if (rune >= 0x41 && rune <= 0x5A) return String.fromCharCode(rune);

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../services/background_scrape_service.dart';
+import '../services/screenscraper_service.dart';
 import '../theme.dart';
 import '../widgets/a11y.dart';
 import '../widgets/app_toast.dart';
@@ -139,10 +140,38 @@ class TaskCenterScreen extends StatelessWidget {
             ),
           ],
           const SizedBox(height: 10),
+          _quotaRow(context),
+          const SizedBox(height: 10),
+          _rateLimitRow(context, service),
+          const SizedBox(height: 10),
           Wrap(
             spacing: 10,
             runSpacing: 8,
             children: [
+              if (running || service.isPaused)
+                OutlinedButton.icon(
+                  onPressed: () {
+                    if (service.isPaused) {
+                      service.resume();
+                      AppToast.show(context, '已继续执行队列');
+                    } else {
+                      service.pause();
+                      AppToast.show(context, '已暂停：当前任务结束后停止');
+                    }
+                  },
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(0, kMinTouchTarget),
+                    foregroundColor: AppTheme.textPrimary,
+                    side: BorderSide(color: AppTheme.border),
+                  ),
+                  icon: Icon(
+                    service.isPaused
+                        ? Icons.play_arrow_rounded
+                        : Icons.pause_circle_outline,
+                    size: 18,
+                  ),
+                  label: Text(service.isPaused ? '继续' : '暂停'),
+                ),
               if (running)
                 OutlinedButton.icon(
                   onPressed: () {
@@ -184,6 +213,96 @@ class TaskCenterScreen extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+
+  /// 配额展示：今日用量进度 + 每分钟上限。
+  Widget _quotaRow(BuildContext context) {
+    return ValueListenableBuilder<ScrapeQuota?>(
+      valueListenable: ScreenscraperService.quotaNotifier,
+      builder: (context, quota, _) {
+        if (quota == null) {
+          return Text(
+            '配额：发一次请求后显示今日已用 / 上限',
+            style: TextStyle(color: AppTheme.textSecondary, fontSize: 11),
+          );
+        }
+        final color = quota.exhausted
+            ? AppTheme.danger
+            : (quota.dayRatio > 0.8 ? AppTheme.warning : AppTheme.success);
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.speed_rounded, size: 14, color: color),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    quota.maxRequestsPerDay > 0
+                        ? '今日配额 ${quota.requestsToday}/${quota.maxRequestsPerDay}'
+                            '${quota.exhausted ? '（已用尽）' : '，剩余 ${quota.remaining}'}'
+                        : '今日已用 ${quota.requestsToday} 次',
+                    style: TextStyle(
+                        color: quota.exhausted
+                            ? AppTheme.danger
+                            : AppTheme.textSecondary,
+                        fontSize: 11.5),
+                  ),
+                ),
+                if (quota.maxRequestsPerMin > 0)
+                  Text('${quota.maxRequestsPerMin}/分钟',
+                      style: TextStyle(
+                          color: AppTheme.textSecondary, fontSize: 11)),
+              ],
+            ),
+            if (quota.maxRequestsPerDay > 0) ...[
+              const SizedBox(height: 5),
+              LinearProgressIndicator(
+                value: quota.dayRatio,
+                minHeight: 3,
+                backgroundColor: AppTheme.border,
+                valueColor: AlwaysStoppedAnimation<Color>(color),
+              ),
+            ],
+          ],
+        );
+      },
+    );
+  }
+
+  /// 请求间隔（限速）：避免批量搜刮瞬间打满每分钟配额。
+  Widget _rateLimitRow(BuildContext context, BackgroundScrapeService service) {
+    const options = <int>[0, 500, 1000, 2000];
+    return Row(
+      children: [
+        Icon(Icons.timer_outlined, size: 14, color: AppTheme.textSecondary),
+        const SizedBox(width: 6),
+        Text('任务间隔',
+            style: TextStyle(color: AppTheme.textSecondary, fontSize: 11.5)),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Wrap(
+            spacing: 6,
+            children: options.map((ms) {
+              final selected = service.intervalMs == ms;
+              return ChoiceChip(
+                label: Text(ms == 0 ? '不限' : '${ms ~/ 1000}s',
+                    style: TextStyle(
+                        fontSize: 10.5,
+                        color: selected ? Colors.white : AppTheme.textPrimary)),
+                selected: selected,
+                selectedColor: AppTheme.accent,
+                backgroundColor: AppTheme.subtleFill,
+                side: BorderSide(
+                    color: selected ? AppTheme.accent : AppTheme.border),
+                visualDensity: VisualDensity.compact,
+                onSelected: (_) => service.setInterval(ms),
+              );
+            }).toList(),
+          ),
+        ),
+      ],
     );
   }
 
@@ -274,6 +393,19 @@ class TaskCenterScreen extends StatelessWidget {
               onPressed: () {
                 service.retryTask(task.key);
                 AppToast.show(context, '已重新排队：${task.name}');
+              },
+            ),
+          if (task.state == ScrapeTaskState.queued ||
+              task.isRunning)
+            AppIconButton(
+              icon: Icons.close_rounded,
+              label: '取消 ${task.name}',
+              onPressed: () {
+                service.cancelTask(task.key);
+                AppToast.show(
+                  context,
+                  task.isRunning ? '将在当前步骤结束后停止' : '已取消：${task.name}',
+                );
               },
             ),
         ],

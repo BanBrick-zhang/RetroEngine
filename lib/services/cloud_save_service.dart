@@ -8,9 +8,18 @@ import 'package:path_provider/path_provider.dart';
 
 import '../models/cloud_save.dart';
 import 'app_log.dart';
+import '../models/save_snapshot.dart';
+import 'atomic_file.dart';
+import 'conflict_center.dart';
 import 'emulator_save_service.dart';
+import 'game_save_matcher.dart';
+import 'save_binding_service.dart';
+import 'snapshot_service.dart';
+import 'system_service.dart';
 import 'preferences_service.dart';
 import 'webdav_service.dart';
+
+export 'game_save_matcher.dart';
 
 /// 云存档同步引擎（参考 retro-save-sync 的双向时间戳同步逻辑）。
 ///
@@ -103,13 +112,72 @@ class CloudSaveService extends ChangeNotifier {
     }
   }
 
-  /// 启动时按设置自动同步；未启用或未配置时返回 null。
+  /// 启动时按设置自动同步；未启用、未配置或条件不满足时返回 null。
+  ///
+  /// 自动同步遵循三项条件：仅 Wi-Fi、仅前台、仅在检测到存档变化时执行。
   Future<CloudSyncStatus?> autoSyncOnStart() async {
     if (!await PreferencesService.cloudSaveAutoSync) return null;
     if (await validateConfig() != null) return null;
     final folders = await PreferencesService.cloudSaveFolders;
     if (!folders.any((f) => f.enabled)) return null;
-    return syncAll(mode: SyncMode.bidirectional);
+
+    if (!SystemService.isForeground) {
+      _log('自动同步已跳过：应用不在前台');
+      return null;
+    }
+    if (await PreferencesService.cloudSaveWifiOnly &&
+        !await SystemService.isWifi(useCache: false)) {
+      _log('自动同步已跳过：当前不是 Wi-Fi 网络');
+      return null;
+    }
+    if (await PreferencesService.cloudSaveOnlyWhenChanged &&
+        !await hasLocalChanges()) {
+      _log('自动同步已跳过：没有检测到存档变化');
+      return null;
+    }
+
+    final result = await syncAll(mode: SyncMode.bidirectional);
+    await _notifyResult('自动同步完成', result);
+    return result;
+  }
+
+  /// 与上次同步基线比较，判断本地是否存在新增或修改过的存档。
+  ///
+  /// 只比对大小与修改时间，不做内容哈希，足够在启动瞬间快速判断。
+  Future<bool> hasLocalChanges() async {
+    final folders = (await PreferencesService.cloudSaveFolders)
+        .where((f) => f.enabled)
+        .toList();
+    if (folders.isEmpty) return false;
+    await _loadSnapshots();
+    for (final folder in folders) {
+      final local = await _scanLocal(folder);
+      if (local.isEmpty) continue;
+      final baseline = _snapshots[folder.id] ?? const <String, CloudFileSnapshot>{};
+      for (final entry in local.entries) {
+        final snapshot = baseline[entry.key];
+        if (snapshot == null) return true;
+        if (_changed(
+          snapshot.localMs,
+          entry.value.modifiedMs,
+          snapshot.size,
+          entry.value.size,
+        )) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /// 同步结束后在通知栏展示一行摘要（用户可在设置中关闭）。
+  Future<void> _notifyResult(String title, CloudSyncStatus status) async {
+    if (!await PreferencesService.cloudSaveNotifyResult) return;
+    final text = _failed > 0
+        ? status.message
+        : '$_uploaded 个上传 · $_downloaded 个下载'
+            '${_conflicts > 0 ? ' · $_conflicts 个冲突' : ''}';
+    await SystemService.notify(title: title, body: text);
   }
 
   /// 同步全部启用的目录。
@@ -164,12 +232,19 @@ class CloudSaveService extends ChangeNotifier {
   /// 由调用方决定是否显式改为全量同步。
   Future<CloudSyncStatus> syncGame({
     required String gameName,
+    String? gameKey,
     SyncMode mode = SyncMode.bidirectional,
   }) async {
     if (_running) return status;
 
+    // 用户为这个游戏建过映射时严格按映射同步；否则退回按游戏名匹配。
+    SaveBinding? binding;
+    if (gameKey != null && gameKey.isNotEmpty) {
+      binding = await SaveBindingService.instance.forGame(gameKey);
+      if (binding != null && binding.fileCount == 0) binding = null;
+    }
     final matcher = GameSaveMatcher.forGame(gameName);
-    if (matcher == null) {
+    if (binding == null && matcher == null) {
       // 不计为失败：交由调用方提示，并由用户决定是否改为全量同步。
       return _notice('游戏名过短，无法定位「$gameName」的存档文件');
     }
@@ -194,7 +269,15 @@ class CloudSaveService extends ChangeNotifier {
         _message = '正在同步「${folder.label}」';
         _currentFile = '';
         notifyListeners();
-        await _syncOne(client, folder, mode, policy, matcher: matcher);
+        await _syncOne(
+          client,
+          folder,
+          mode,
+          policy,
+          matcher: matcher,
+          binding: binding,
+          gameName: gameName,
+        );
       }
       if (_matched == 0) {
         _message = _failed == 0
@@ -257,6 +340,8 @@ class CloudSaveService extends ChangeNotifier {
     SyncMode mode,
     ConflictPolicy policy, {
     GameSaveMatcher? matcher,
+    SaveBinding? binding,
+    String? gameName,
   }) async {
     final root = folder.localPath;
     final localDir = Directory(root);
@@ -298,7 +383,18 @@ class CloudSaveService extends ChangeNotifier {
     }.toList()
       ..sort();
 
-    if (matcher != null) {
+    // 映射优先：用户在映射里勾选的文件就是这个游戏在这台设备上的存档。
+    final bindingFiles = binding?.filesFor(folder.id).toSet();
+    if (bindingFiles != null && bindingFiles.isNotEmpty) {
+      relativePaths =
+          relativePaths.where((path) => bindingFiles.contains(path)).toList();
+      if (relativePaths.isEmpty) {
+        _log('「${folder.label}」没有映射到「$gameName」的存档文件');
+        _currentFile = '';
+        notifyListeners();
+        return;
+      }
+    } else if (matcher != null) {
       relativePaths = relativePaths.where(matcher.matches).toList();
       if (relativePaths.isEmpty) {
         // 该目录没有属于此游戏的文件：既不写文件，也不更新最近同步时间。
@@ -354,9 +450,23 @@ class CloudSaveService extends ChangeNotifier {
     }
 
     if (_batch.dirPath != null) {
+      // 把本次被覆盖的本地文件登记成时间线上的一个快照。
+      await SnapshotService.instance.finalizeBatch(
+        dirPath: _batch.dirPath!,
+        folder: folder,
+        source: SnapshotSource.beforeSync,
+        gameName: gameName,
+        note: gameName == null ? null : '同步「$gameName」前自动备份',
+      );
       await _trimBackups(folder.id);
     }
-    await _reconcileSnapshots(client, folder, remoteBase, matcher: matcher);
+    await _reconcileSnapshots(
+      client,
+      folder,
+      remoteBase,
+      matcher: matcher,
+      binding: binding,
+    );
     await _saveSnapshots();
     await _persistFolderResult(
       folder,
@@ -442,6 +552,18 @@ class CloudSaveService extends ChangeNotifier {
     if (localChanged && remoteChanged) {
       _conflicts++;
       _log('$relative：本地与云端均已修改', failed: true);
+      // 记录到冲突中心，用户事后可以在那里看到两端差异并改选处理方式。
+      unawaited(ConflictCenter.instance.record(SaveConflict(
+        id: '${folder.id}|$relative',
+        folderId: folder.id,
+        folderLabel: folder.label,
+        relative: relative,
+        localMs: local.modifiedMs,
+        remoteMs: remote.modifiedMs ?? 0,
+        localSize: local.size,
+        remoteSize: remote.size,
+        detectedAtMs: DateTime.now().millisecondsSinceEpoch,
+      )));
       switch (policy) {
         case ConflictPolicy.preferLocal:
           if (mode == SyncMode.download) return;
@@ -549,7 +671,14 @@ class CloudSaveService extends ChangeNotifier {
     await file.parent.create(recursive: true);
     final bytes = await client.download(
         _joinRemote(client.folderPath(folder.remoteName), relative));
-    await file.writeAsBytes(bytes, flush: true);
+    // 服务端声明了大小却对不上，说明下载被截断：宁可失败也不写坏存档。
+    if (remote.size > 0 && bytes.length != remote.size) {
+      throw WebDavException(
+        '下载不完整：$relative（${bytes.length}/${remote.size} 字节）',
+      );
+    }
+    // 原子写入：先落临时文件再 rename，中断不会留下半文件。
+    await AtomicFile.writeBytes(file.path, bytes);
     if (remote.modified != null) {
       try {
         await file.setLastModified(remote.modified!);
@@ -620,7 +749,9 @@ class CloudSaveService extends ChangeNotifier {
     CloudSaveFolder folder,
     String remoteBase, {
     GameSaveMatcher? matcher,
+    SaveBinding? binding,
   }) async {
+    final allowed = binding?.filesFor(folder.id).toSet();
     // 重新读取两端，记录服务端实际写入的 Last-Modified，避免下次误判。
     final localFiles = await _scanLocal(folder);
     Map<String, WebDavEntry> remoteFiles;
@@ -632,11 +763,16 @@ class CloudSaveService extends ChangeNotifier {
     }
 
     // 单游戏同步只更新该游戏的快照，其余文件沿用旧基线，避免丢掉冲突判断依据。
-    final snaps = matcher == null
-        ? <String, CloudFileSnapshot>{}
-        : <String, CloudFileSnapshot>{...?_snapshots[folder.id]};
+    final partial = (matcher != null) || (allowed != null && allowed.isNotEmpty);
+    final snaps = partial
+        ? <String, CloudFileSnapshot>{...?_snapshots[folder.id]}
+        : <String, CloudFileSnapshot>{};
     for (final entry in localFiles.entries) {
-      if (matcher != null && !matcher.matches(entry.key)) continue;
+      if (allowed != null && allowed.isNotEmpty) {
+        if (!allowed.contains(entry.key)) continue;
+      } else if (matcher != null && !matcher.matches(entry.key)) {
+        continue;
+      }
       final remote = remoteFiles[entry.key];
       if (remote == null) continue;
       // 仅在两端的文件大小一致时才记录，避免把失败的上传/下载误标为已同步。
@@ -739,10 +875,12 @@ class CloudSaveService extends ChangeNotifier {
         await base.create(recursive: true);
         batch.dirPath = base.path;
       }
-      final target = File(
-          p.joinAll(<String>[batch.dirPath!, ...relative.split('/')]));
-      await target.parent.create(recursive: true);
-      await file.copy(target.path);
+      final target = p.joinAll(<String>[
+        batch.dirPath!,
+        ...relative.split('/'),
+      ]);
+      await AtomicFile.writeBytes(target, await file.readAsBytes());
+      batch.files.add(relative);
       _log('已备份本地 $relative');
     } catch (e) {
       _log('备份失败：${_friendlyError(e)}', failed: true);
@@ -753,21 +891,8 @@ class CloudSaveService extends ChangeNotifier {
     try {
       final max = await PreferencesService.cloudSaveMaxBackups;
       if (max <= 0) return;
-      final documents = await getApplicationDocumentsDirectory();
-      final dir = Directory(
-          p.join(documents.path, 'cloud_save_backups', folderId));
-      if (!await dir.exists()) return;
-      final batches = await dir
-          .list(followLinks: false)
-          .where((e) => e is Directory)
-          .cast<Directory>()
-          .toList();
-      batches.sort((a, b) => b.path.compareTo(a.path));
-      for (var i = max; i < batches.length; i++) {
-        try {
-          await batches[i].delete(recursive: true);
-        } catch (_) {}
-      }
+      // 快照时间线统一由 SnapshotService 管理（只裁剪自动快照）。
+      await SnapshotService.instance.prune(folderId, keepAuto: max);
     } catch (_) {}
   }
 
@@ -809,8 +934,7 @@ class CloudSaveService extends ChangeNotifier {
         if (await target.exists()) {
           await _backupLocal(folder, relative, target, batch);
         }
-        await target.parent.create(recursive: true);
-        await entity.copy(target.path);
+        await AtomicFile.writeBytes(target.path, await entity.readAsBytes());
         count++;
       }
       if (batch.dirPath != null) await _trimBackups(folder.id);
@@ -824,6 +948,148 @@ class CloudSaveService extends ChangeNotifier {
     } catch (e) {
       _log('恢复备份失败：${_friendlyError(e)}', failed: true);
       return CloudRestoreResult(count: count, error: _friendlyError(e));
+    }
+  }
+
+  /// 为单个游戏创建快照（启动前 / 启动后使用）。
+  ///
+  /// 只备份属于该游戏的文件，避免每次启动都把整个存档目录复制一遍。
+  /// 映射优先：用户为这个游戏指定过文件时按映射取，否则按游戏名匹配。
+  Future<SaveSnapshot?> snapshotForGame(
+    String gameName, {
+    required SnapshotSource source,
+    String? gameKey,
+    String? note,
+  }) async {
+    final folders = await PreferencesService.cloudSaveFolders;
+    SaveBinding? binding;
+    if (gameKey != null && gameKey.isNotEmpty) {
+      binding = await SaveBindingService.instance.forGame(gameKey);
+    }
+    SaveSnapshot? latest;
+    for (final folder in folders) {
+      if (!folder.enabled) continue;
+      final bound = binding?.filesFor(folder.id) ?? const <String>[];
+      final files = bound.isNotEmpty
+          ? bound
+          : await SnapshotService.instance.filesForGame(folder, gameName);
+      if (files.isEmpty) continue;
+      final snapshot = await SnapshotService.instance.create(
+        folder: folder,
+        source: source,
+        files: files,
+        gameName: gameName,
+        note: note,
+      );
+      if (snapshot != null) latest = snapshot;
+    }
+    return latest;
+  }
+
+  /// 某目录的存档快照时间线（最新在前）。
+  Future<List<SaveSnapshot>> listSnapshots(CloudSaveFolder folder) =>
+      SnapshotService.instance.list(folder.id);
+
+  /// 手动创建一次快照（例如「同步前先手动存一个点」）。
+  Future<SaveSnapshot?> createSnapshot(
+    CloudSaveFolder folder, {
+    SnapshotSource source = SnapshotSource.manual,
+    String? gameName,
+    String? note,
+  }) async {
+    final snapshot = await SnapshotService.instance.create(
+      folder: folder,
+      source: source,
+      gameName: gameName,
+      note: note,
+    );
+    if (snapshot != null) {
+      _log('已创建快照 ${snapshot.id}（${snapshot.fileCount} 个文件）');
+      notifyListeners();
+    }
+    return snapshot;
+  }
+
+  /// 一键回滚到指定快照（回滚前会自动再存一个快照，可撤销）。
+  Future<CloudRestoreResult> restoreSnapshot(
+    CloudSaveFolder folder,
+    SaveSnapshot snapshot, {
+    String? onlyGame,
+  }) async {
+    final result = await SnapshotService.instance.rollback(
+      snapshot,
+      folder,
+      onlyGame: onlyGame,
+    );
+    if (result.error != null) {
+      _log('回滚失败：${result.error}', failed: true);
+    } else {
+      _log('已回滚到快照 ${snapshot.id}（${result.count} 个文件）');
+    }
+    notifyListeners();
+    return CloudRestoreResult(count: result.count, error: result.error);
+  }
+
+  /// 按用户在冲突中心的选择立即落地一次单文件同步。
+  ///
+  /// 冲突中心只记录「哪一端被覆盖」，用户事后改主意时可以在这里重新指定：
+  /// 保留本地 → 上传本地文件；保留云端 → 备份本地后下载云端文件；
+  /// 两者都保留 → 不改动文件，仅把记录标记为已处理。
+  Future<CloudRestoreResult> resolveConflict(
+    SaveConflict conflict,
+    ConflictResolution choice,
+  ) async {
+    final folders = await PreferencesService.cloudSaveFolders;
+    CloudSaveFolder? folder;
+    for (final item in folders) {
+      if (item.id == conflict.folderId) {
+        folder = item;
+        break;
+      }
+    }
+    if (folder == null) {
+      return const CloudRestoreResult(count: 0, error: '对应的存档目录已被移除');
+    }
+
+    final segments = conflict.relative.split('/');
+    final localFile = File(p.joinAll(<String>[folder.localPath, ...segments]));
+
+    WebDavService? client;
+    try {
+      client = await createClient();
+      final remotePath = _joinRemote(
+        client.folderPath(folder.remoteName),
+        conflict.relative,
+      );
+      switch (choice) {
+        case ConflictResolution.local:
+          if (!await localFile.exists()) {
+            return const CloudRestoreResult(
+              count: 0,
+              error: '本地文件已不存在，无法用本地版本覆盖云端',
+            );
+          }
+          await client.upload(remotePath, localFile);
+        case ConflictResolution.remote:
+          final bytes = await client.download(remotePath);
+          // 覆盖前先存快照，避免「一怒之下选了云端」后无法追回本地版本。
+          await SnapshotService.instance.create(
+            folder: folder,
+            source: SnapshotSource.beforeRestore,
+            note: '处理冲突前自动备份',
+          );
+          await AtomicFile.writeBytes(localFile.path, bytes);
+        case ConflictResolution.both:
+          break;
+      }
+      await ConflictCenter.instance.resolve(conflict.id, choice);
+      _log('冲突已处理：${conflict.relative}（${choice.label}）');
+      notifyListeners();
+      return const CloudRestoreResult(count: 1);
+    } catch (e) {
+      return CloudRestoreResult(count: 0, error: _friendlyError(e));
+    } finally {
+      client?.close();
     }
   }
 
@@ -959,66 +1225,6 @@ class CloudRestoreResult {
   bool get hasUndo => snapshotPath != null;
 }
 
-/// 按游戏名在存档目录里匹配属于该游戏的文件。
-///
-/// 多数模拟器用游戏名命名存档（RetroArch 的 `Game Name.srm`、
-/// `states/Game Name.state1`、以及部分模拟器的 `saves/Game Name/` 目录），
-/// 因此这里把路径的每一级与「去掉地区/版本标注后的游戏名」做子串比对。
-/// 名字过短（少于 3 个有效字符）时返回 null，调用方应退回全量同步前先征得确认。
-class GameSaveMatcher {
-  GameSaveMatcher._(this.gameName, this._keys);
-
-  final String gameName;
-  final List<String> _keys;
-
-  static final RegExp _tagPattern =
-      RegExp(r'[\(\[（【][^\)\]）】]*[\)\]）】]');
-  // 保留拉丁字母、数字、中日文假名、汉字与韩文，其余（空格/标点/符号）视为噪声。
-  static final RegExp _noisePattern =
-      RegExp(r'[^0-9a-z\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]+');
-
-  static String _normalize(String value) => value
-      .toLowerCase()
-      .replaceAll(_tagPattern, ' ')
-      .replaceAll(_noisePattern, '');
-
-  static GameSaveMatcher? forGame(String gameName) {
-    final raw = gameName.trim();
-    if (raw.isEmpty) return null;
-    final keys = <String>{_normalize(raw)}
-      ..removeWhere((key) => key.length < 3);
-    if (keys.isEmpty) return null;
-    return GameSaveMatcher._(raw, keys.toList());
-  }
-
-  /// 允许游戏名后带存档槽位标记，如 `Game Name.state1`、`Game Name slot 2`。
-  ///
-  /// 不接受裸数字后缀，否则「Game」会连「Game 2」这种续作一起匹配。
-  static final RegExp _slotSuffix = RegExp(r'^(slot|state|save|srm)[0-9]{0,2}$');
-
-  /// 匹配存档相对路径：文件名或任一级目录名与游戏名一致即视为该游戏的存档。
-  ///
-  /// 这里刻意不用「包含」判断，否则名字里带通用词的条目（如 `Mario`）
-  /// 会把同系列其它游戏的存档一起同步，反而带来误覆盖风险。
-  bool matches(String relativePath) {
-    final lower = relativePath.toLowerCase();
-    if (lower.isEmpty) return false;
-    for (final segment in lower.split('/')) {
-      if (segment.isEmpty) continue;
-      final stem = _normalize(p.basenameWithoutExtension(segment));
-      if (stem.isEmpty) continue;
-      for (final key in _keys) {
-        if (stem == key) return true;
-        if (stem.startsWith(key) &&
-            _slotSuffix.hasMatch(stem.substring(key.length))) {
-          return true;
-        }
-      }
-    }
-    return false;
-  }
-}
-
 class _LocalFile {
   final File file;
   final int modifiedMs;
@@ -1034,4 +1240,7 @@ class _LocalFile {
 /// 一次同步的备份批次：同一次同步中被覆盖的本地文件共享一个时间戳目录。
 class _BackupBatch {
   String? dirPath;
+
+  /// 本批次已备份的相对路径。
+  final List<String> files = <String>[];
 }

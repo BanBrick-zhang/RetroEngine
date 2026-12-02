@@ -1,11 +1,11 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:savedeck_toolkit/data/emulator_catalog.dart';
-import 'package:savedeck_toolkit/models/emulator.dart';
-import 'package:savedeck_toolkit/models/library.dart';
-import 'package:savedeck_toolkit/models/play_stats.dart';
-import 'package:savedeck_toolkit/services/playtime_meter.dart';
-import 'package:savedeck_toolkit/services/playtime_service.dart';
+import 'package:retroengine/data/emulator_catalog.dart';
+import 'package:retroengine/models/emulator.dart';
+import 'package:retroengine/models/library.dart';
+import 'package:retroengine/models/play_stats.dart';
+import 'package:retroengine/services/playtime_meter.dart';
+import 'package:retroengine/services/playtime_service.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();

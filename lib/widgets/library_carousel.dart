@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:ui' show ImageFilter, TileMode;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -14,9 +15,9 @@ import 'decoded_file_image.dart';
 
 /// 游戏库轮播视图：正方形封面卡片，信息直接叠加在封面上。
 ///
-/// 采用“书柜”式布局：居中卡片完整显示，左右相邻卡片略微缩小并下沉露出两侧；
-/// 切换时卡片一升一降，形成上浮/下沉的过渡。卡片不使用投影，也不渲染背景
-/// 毛玻璃铺底，直接使用页面背景，避免切换时模糊层反复重建造成的闪烁。
+/// 采用“书柜”式布局：居中卡片完整显示，左右相邻卡片缩小、下沉并虚化；
+/// 切换时卡片一升一降，形成上浮/下沉的过渡。只有两侧卡片带投影与模糊，
+/// 中间卡片保持干净，既强化层次，也避免模糊层反复重建造成闪烁。
 class LibraryCarousel extends StatefulWidget {
   final PlatformLibrary platform;
 
@@ -44,10 +45,11 @@ class LibraryCarousel extends StatefulWidget {
 }
 
 class _LibraryCarouselState extends State<LibraryCarousel> {
-  /// 视口比例同时决定中间卡片宽度与两侧露出比例。
-  ///
-  /// 竖屏保持一枚卡片居中、两侧露出窄边；横屏卡片受高度约束、实际宽度变小，
-  /// 因此放大视口比例并配合更轻的景深缩放，让相邻卡片一个挨一个、同屏可见多张。
+  /// 相邻两张卡片之间的缝隙；视口比例按「卡片边长 + 该缝隙」换算，
+  /// 保证中间卡片左右两侧的卡片紧贴着它，而不是隔开一整屏。
+  static const double _cardGap = 10;
+
+  /// 视口比例同时决定中间卡片宽度与两侧露出比例，由可用区域动态换算。
   PageController _controller = PageController(viewportFraction: 0.82);
   double _fraction = 0.82;
   int _index = 0;
@@ -79,15 +81,23 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
     });
   }
 
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    final size = MediaQuery.of(context).size;
-    final landscape = size.width > size.height;
-    // 横屏卡片受高度约束、实际宽度较小，放大视口比例让相邻卡片紧挨、同屏
-    // 可见多张；竖屏保持居中卡片 + 两侧窄边。
-    final fraction = landscape ? 0.94 : 0.82;
-    if ((fraction - _fraction).abs() < 0.02) return;
+  /// 按轮播可用区域换算视口比例。
+  ///
+  /// 卡片固定为正方形，边长受可用高度约束：横屏时高度远小于屏宽，若仍按
+  /// 屏宽比例分页，一页会占掉整屏宽、把相邻卡片推到屏幕外，于是出现
+  /// 「一屏只显示一张、左右空一大片」。这里改为让一页刚好等于
+  /// 「卡片边长 + 一条缝隙」，相邻卡片便紧贴中间卡片、同屏可见多张。
+  void _syncViewport(BoxConstraints constraints) {
+    final width = constraints.maxWidth;
+    final height = constraints.maxHeight;
+    if (width <= 0 || height <= 0) return;
+    final landscape = width > height * 1.2;
+    // 竖屏卡片占屏宽 82%（受高度约束时收窄）；横屏则把高度用满。
+    final side = landscape
+        ? math.min(height - 6, width * 0.5)
+        : math.min(width * 0.82, height - 6);
+    final fraction = ((side + _cardGap) / width).clamp(0.2, 0.92);
+    if ((fraction - _fraction).abs() < 0.01) return;
     final previous = _controller;
     _fraction = fraction;
     _controller = PageController(
@@ -168,26 +178,34 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
       child: Column(
         children: [
           Expanded(
-            // 手柄左右方向键切换上一款 / 下一款；点击卡片仍由卡片自身处理。
-            child: Focus(
-              focusNode: _focusNode,
-              autofocus: true,
-              onKeyEvent: _handleKeyEvent,
-              child: PageView.builder(
-                controller: _controller,
-                itemCount: games.length,
-                allowImplicitScrolling: true,
-                onPageChanged: (i) {
-                  setState(() => _index = i);
-                  widget.onIndexChanged?.call(i);
-                  _precacheAround(i);
-                },
-                itemBuilder: (context, i) => _pageItem(games[i], i),
-              ),
+            // 先拿到实际可用区域再换算视口比例：横屏 / 分屏 / 平板都按同一
+            // 规则得到「卡片贴卡片」的排布。
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                _syncViewport(constraints);
+                // 手柄左右方向键切换上一款 / 下一款；点击卡片仍由卡片自身处理。
+                return Focus(
+                  focusNode: _focusNode,
+                  autofocus: true,
+                  onKeyEvent: _handleKeyEvent,
+                  child: PageView.builder(
+                    controller: _controller,
+                    itemCount: games.length,
+                    allowImplicitScrolling: true,
+                    onPageChanged: (i) {
+                      setState(() => _index = i);
+                      widget.onIndexChanged?.call(i);
+                      _precacheAround(i);
+                    },
+                    itemBuilder: (context, i) => _pageItem(games[i], i),
+                  ),
+                );
+              },
             ),
           ),
           if (games.length > 1) ...[
-            const SizedBox(height: 6),
+            // 字母条整体下移并缩小，把中间区域尽量留给封面卡片。
+            const SizedBox(height: 12),
             _letterStrip(games, index),
           ],
         ],
@@ -229,16 +247,23 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
         // 按页面约束算出正方形边长，封面即按该尺寸解码。
         child: LayoutBuilder(
           builder: (context, constraints) {
-            final cardSide =
-                math.min(constraints.maxWidth - 2, constraints.maxHeight - 8);
+            // 一页宽度已经等于「卡片边长 + 缝隙」，这里减去缝隙两侧的留白，
+            // 卡片就能把高度用满，同时与相邻卡片只隔一条窄缝。
+            final cardSide = math.min(
+              constraints.maxWidth - _cardGap,
+              constraints.maxHeight - 6,
+            );
             // 封面显示区域要再减去卡片自身 8 的内边距。
             final coverSide = cardSide > 16 ? cardSide - 16 : 0.0;
             if (coverSide > 0 && coverSide != _cardSide) _cardSide = coverSide;
             return Center(
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 1, vertical: 4),
-                child: AspectRatio(
-                  aspectRatio: 1,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: _cardGap / 2,
+                  vertical: 3,
+                ),
+                child: SizedBox.square(
+                  dimension: cardSide,
                   child: _gameCard(game, index, coverSide),
                 ),
               ),
@@ -251,6 +276,8 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
 
   Widget _gameCard(GameEntry game, int index, double coverSide) {
     final total = widget.platform.games.length;
+    // 横屏卡片边长更小，标题与角标同步收紧，避免文字把封面盖掉大半。
+    final compact = coverSide > 0 && coverSide < 260;
     final name = game.name.isEmpty ? p.basename(game.file) : game.name;
     final developer = game.developer;
     final releaseDate = game.releaseDate;
@@ -310,7 +337,12 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
               right: 0,
               bottom: 0,
               child: Container(
-                padding: const EdgeInsets.fromLTRB(14, 46, 14, 13),
+                padding: EdgeInsets.fromLTRB(
+                  compact ? 11 : 14,
+                  compact ? 34 : 46,
+                  compact ? 11 : 14,
+                  compact ? 9 : 13,
+                ),
                 decoration: BoxDecoration(
                   gradient: LinearGradient(
                     begin: Alignment.topCenter,
@@ -327,11 +359,11 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
                   children: [
                     Text(
                       name,
-                      maxLines: 2,
+                      maxLines: compact ? 1 : 2,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
+                      style: TextStyle(
                         color: Colors.white,
-                        fontSize: 17,
+                        fontSize: compact ? 13.5 : 17,
                         fontWeight: FontWeight.w700,
                         height: 1.25,
                       ),
@@ -344,7 +376,7 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           color: Colors.white.withValues(alpha: 0.86),
-                          fontSize: 11.5,
+                          fontSize: compact ? 10.5 : 11.5,
                         ),
                       ),
                     ],
@@ -405,8 +437,8 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
     );
   }
 
-  /// 单个字母格的宽度（含左右各 3 的间距），窗口按 3 个字母的宽度固定。
-  static const double _letterCellWidth = 34;
+  /// 单个字母格的宽度（22 的字母 + 左右各 2 的间距），窗口按 3 个字母固定。
+  static const double _letterCellWidth = 26;
   static const double _letterWindowWidth = _letterCellWidth * 3;
 
   /// 底部首字母指示条：按库内顺序取出首字母（重复的只保留第一次出现）。
@@ -416,7 +448,7 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
   /// 滚动到窗口中央。手柄左右切换游戏时同样会跟随居中。
   Widget _letterStrip(List<GameEntry> games, int index) {
     final markers = _buildMarkers(games);
-    if (markers.isEmpty) return const SizedBox(height: 30);
+    if (markers.isEmpty) return const SizedBox(height: 24);
     final current = PinyinInitials.of(_nameOf(games[index]));
     final currentMarker =
         markers.indexWhere((m) => m.letter == current).clamp(0, markers.length - 1);
@@ -430,7 +462,7 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
     return Center(
       child: SizedBox(
         width: _letterWindowWidth,
-        height: 30,
+        height: 24,
         child: Listener(
           onPointerMove: (event) => _hitLetterStrip(event.position, markers),
           child: SingleChildScrollView(
@@ -447,20 +479,20 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
                     onTap: () => _animateTo(marker.index),
                     child: AnimatedContainer(
                       duration: const Duration(milliseconds: 180),
-                      width: 28,
-                      height: 28,
-                      margin: const EdgeInsets.symmetric(horizontal: 3),
+                      width: 22,
+                      height: 22,
+                      margin: const EdgeInsets.symmetric(horizontal: 2),
                       alignment: Alignment.center,
                       decoration: BoxDecoration(
                         color: marker.letter == current
                             ? AppTheme.accent
                             : Colors.transparent,
-                        borderRadius: BorderRadius.circular(8),
+                        borderRadius: BorderRadius.circular(6),
                       ),
                       child: Text(
                         marker.letter,
                         style: TextStyle(
-                          fontSize: 12,
+                          fontSize: 10.5,
                           fontWeight: marker.letter == current
                               ? FontWeight.w700
                               : FontWeight.w500,
@@ -513,7 +545,7 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
         _letterStripKey.currentContext?.findRenderObject() as RenderBox?;
     if (box == null || !box.hasSize) return;
     final local = box.globalToLocal(globalPosition);
-    // 每个字母占 28 宽 + 左右各 3 的间距，共 34。
+    // 每个字母占 22 宽 + 左右各 2 的间距，共 26。
     var target = (local.dx / _letterCellWidth).floor();
     if (target < 0 || target >= markers.length) return;
     _animateTo(markers[target].index);
@@ -593,18 +625,52 @@ class _BookshelfPage extends StatelessWidget {
         final delta = (_page - index);
         final distance = delta.abs().clamp(0.0, 1.0);
         final focus = 1.0 - distance;
-        // 景深：中心卡片最大最清晰，两侧卡片缩小、下沉并轻微向中心倾斜，
-        // 同时降低透明度形成层次。卡片不使用投影。
-        // 横屏弱化缩放/下沉/倾斜，使相邻卡片紧挨且同屏可见多张。
+        // 景深：中心卡片最大最清晰，两侧卡片缩小、下沉、虚化并轻微向中心倾斜，
+        // 同时降低透明度并叠一层投影，让「当前卡」与「邻卡」一眼可辨。
+        // 横屏几乎不做缩放/下沉/倾斜：卡片本身已经贴着中间那张，再有明显的
+        // 缩放下沉就会重新拉开间距。
         final scale = landscape
-            ? 0.95 + 0.05 * focus
-            : 0.86 + 0.14 * focus;
-        final dy = (landscape ? 4.0 : 10.0) * distance;
+            ? 0.99 + 0.01 * focus
+            : 0.84 + 0.16 * focus;
+        final dy = (landscape ? 1.0 : 12.0) * distance;
         final opacity = landscape
-            ? 0.7 + 0.3 * focus
-            : 0.45 + 0.55 * focus;
+            ? 0.78 + 0.22 * focus
+            : 0.42 + 0.58 * focus;
         // 沿 Y 轴做轻微 3D 倾斜，方向跟随滑动方向，增强翻页立体感。
-        final rotationY = (landscape ? 0.05 : 0.12) * delta.clamp(-1.0, 1.0);
+        final rotationY = (landscape ? 0.02 : 0.12) * delta.clamp(-1.0, 1.0);
+        // 失焦程度随距离增长：邻卡轻微发虚，滑动中更远的卡片明显模糊。
+        // 模糊只作用在卡片本身上，不参与投影，避免阴影跟着糊成一片。
+        final blur = (landscape ? 2.5 : 6.0) * distance;
+        // 投影同样按距离加深：中间卡片保持干净，两侧卡片下沉后带出落影。
+        final shadowAlpha = (landscape ? 0.18 : 0.34) * distance;
+
+        Widget card = child!;
+        if (blur > 0.05) {
+          card = ImageFiltered(
+            imageFilter: ImageFilter.blur(
+              sigmaX: blur,
+              sigmaY: blur,
+              tileMode: TileMode.decal,
+            ),
+            child: card,
+          );
+        }
+        if (shadowAlpha > 0.01) {
+          card = DecoratedBox(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(22),
+              boxShadow: <BoxShadow>[
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: shadowAlpha),
+                  blurRadius: 24 * distance + 10,
+                  spreadRadius: 3 * distance,
+                  offset: Offset(0, 10 * distance + 2),
+                ),
+              ],
+            ),
+            child: card,
+          );
+        }
 
         return Opacity(
           opacity: opacity,
@@ -616,7 +682,7 @@ class _BookshelfPage extends StatelessWidget {
                 ..setEntry(3, 2, 0.0012)
                 ..rotateY(rotationY)
                 ..scaleByDouble(scale, scale, scale, 1),
-              child: child,
+              child: card,
             ),
           ),
         );

@@ -1,7 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:savedeck_toolkit/data/emulator_catalog.dart';
-import 'package:savedeck_toolkit/data/pinyin_initials.dart';
-import 'package:savedeck_toolkit/models/emulator.dart';
+import 'package:retroengine/data/emulator_catalog.dart';
+import 'package:retroengine/data/pinyin_initials.dart';
+import 'package:retroengine/models/emulator.dart';
 
 void main() {
   group('拼音首字母', () {
@@ -110,6 +110,58 @@ void main() {
         expect(launchModeFromName(mode.wireName), mode);
         expect(launchModeFromName(mode.name), mode);
       }
+    });
+
+    test('游戏级覆盖只替换指定字段，其余沿用平台默认', () {
+      const platform = EmulatorConfig(
+        label: 'RetroArch (64 位)',
+        packageName: 'com.retroarch.aarch64',
+        activity: retroArchActivity,
+        mode: LaunchMode.retroArch,
+        core: 'mgba_libretro_android.so',
+        args: 'CONFIGFILE=/sdcard/retroarch.cfg',
+      );
+      const coreOnly = GameEmulatorOverride(core: 'gambatte_libretro_android.so');
+      final resolved = coreOnly.resolve(platform)!;
+      expect(resolved.packageName, platform.packageName);
+      expect(resolved.core, 'gambatte_libretro_android.so');
+      expect(resolved.args, platform.args);
+
+      // 没有平台默认时，只有核心覆盖无法独立构成配置。
+      expect(const GameEmulatorOverride(core: 'x.so').resolve(null), isNull);
+
+      const other = EmulatorConfig(
+        label: 'Gambatte',
+        packageName: 'com.example.gambatte',
+        mode: LaunchMode.app,
+      );
+      final switched = const GameEmulatorOverride(
+        emulator: other,
+        args: 'FAST_FORWARD=true',
+      ).resolve(platform)!;
+      expect(switched.label, 'Gambatte');
+      expect(switched.args, 'FAST_FORWARD=true');
+      expect(switched.core, isNull);
+    });
+
+    test('游戏级覆盖的空判断与 JSON 往返', () {
+      expect(const GameEmulatorOverride().isEmpty, isTrue);
+      expect(const GameEmulatorOverride(core: '  ').isEmpty, isTrue);
+
+      const override = GameEmulatorOverride(
+        emulator: EmulatorConfig(
+          label: 'DuckStation',
+          packageName: 'com.github.stenzek.duckstation',
+          mode: LaunchMode.view,
+        ),
+        core: null,
+        args: 'A=1\nB=2',
+      );
+      expect(override.isEmpty, isFalse);
+      final restored = GameEmulatorOverride.fromJson(override.toJson());
+      expect(restored.emulator?.packageName, override.emulator?.packageName);
+      expect(restored.core, isNull);
+      expect(restored.args, override.args);
     });
 
     test('旧配置中的 ACTION_VIEW 升级为 AetherSX2 启动方式', () {

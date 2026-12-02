@@ -3,19 +3,37 @@ import 'dart:io';
 
 import '../models/library.dart';
 
-/// 轻量 TOML 读写器，专门适配 savedeck.toml 的字段结构。
+/// 轻量 TOML 读写器，专门适配 RetroEngine 游戏库配置的字段结构。
 ///
 /// 支持：顶层键值、`[[games]]` 表、基本/字面字符串、多行字符串、
 /// 整数、布尔与简单数组；未识别字段会原样保留，避免回写丢失配置。
 class TomlService {
-  static const fileName = 'savedeck.toml';
+  /// 当前品牌使用的库配置文件名。
+  static const fileName = 'retroengine.toml';
+
+  /// 旧版本（SaveDeck）文件名。
+  ///
+  /// 仍可读写：同一目录下已存在旧文件时继续沿用，避免一次升级把
+  /// 已有游戏库「一分为二」——新版另写一份配置，旧工具再改动就看不到了。
+  static const legacyFileName = 'savedeck.toml';
+
+  /// 目录内实际使用的配置文件。
+  ///
+  /// 优先级：新文件名 > 旧文件名 > 新文件名（不存在时作为新建目标）。
+  static File fileFor(String directory) {
+    final primary = File('$directory${Platform.pathSeparator}$fileName');
+    if (primary.existsSync()) return primary;
+    final legacy = File('$directory${Platform.pathSeparator}$legacyFileName');
+    if (legacy.existsSync()) return legacy;
+    return primary;
+  }
 
   /// 从磁盘读取并解析平台配置。
   ///
   /// 对编码做容错处理：优先 UTF-8，失败后尝试 GBK/GB18030，最后使用
   /// `allowMalformed` 解码，避免因为非 UTF-8 编码的中文 TOML 导致整个平台加载失败。
   static Future<PlatformLibrary> load(String directory) async {
-    final file = File('$directory${Platform.pathSeparator}$fileName');
+    final file = fileFor(directory);
     final bytes = await file.readAsBytes();
     final content = _decodeTolerant(bytes);
     DateTime? tomlModified;
@@ -59,8 +77,11 @@ class TomlService {
   }
 
   /// 将平台配置写回磁盘（UTF-8）。
+  ///
+  /// 沿用目录内已有的配置文件名（可能是旧版 `savedeck.toml`），
+  /// 只有全新目录才会创建 `retroengine.toml`。
   static Future<void> save(PlatformLibrary library) async {
-    final file = File('${library.directory}${Platform.pathSeparator}$fileName');
+    final file = fileFor(library.directory);
     await file.parent.create(recursive: true);
     await file.writeAsString(serialize(library), flush: true);
     library.tomlModified = await file.lastModified();
@@ -69,7 +90,7 @@ class TomlService {
 
   /// 检查文件是否被外部修改。
   static Future<bool> isExternallyModified(PlatformLibrary library) async {
-    final file = File('${library.directory}${Platform.pathSeparator}$fileName');
+    final file = fileFor(library.directory);
     if (!await file.exists()) return true;
     final current = await file.lastModified();
     final known = library.tomlModified;
@@ -172,7 +193,7 @@ class TomlService {
     return doc;
   }
 
-  /// 序列化为符合 savedeck 规范的 TOML 文本。
+  /// 序列化为符合 RetroEngine 库规范的 TOML 文本。
   static String serialize(PlatformLibrary library) {
     final buffer = StringBuffer();
 

@@ -36,6 +36,13 @@ class FavoritesService extends ChangeNotifier {
   /// 预加载收藏，供界面在首帧前准备数据。
   Future<void> load() => _all();
 
+  /// 重新从存储读取收藏（账号同步覆盖本地数据后调用）。
+  Future<void> reload() async {
+    _loaded = false;
+    await _all();
+    notifyListeners();
+  }
+
   bool isFavorite(String gameKey) => _keys.contains(gameKey);
 
   /// 切换收藏状态，返回切换后的状态。
@@ -46,31 +53,6 @@ class FavoritesService extends ChangeNotifier {
     await PreferencesService.setFavorites(_keys.toList());
     notifyListeners();
     return added;
-  }
-
-  /// 直接设置单款游戏的收藏状态（批量操作需要明确的目标状态）。
-  Future<void> setFavorite(String gameKey, bool favorite) async {
-    await _all();
-    final changed = favorite ? _keys.add(gameKey) : _keys.remove(gameKey);
-    if (!changed) return;
-    await PreferencesService.setFavorites(_keys.toList());
-    notifyListeners();
-  }
-
-  /// 批量设置收藏状态：只写一次存储、只通知一次，避免逐条刷盘。
-  Future<void> setMany(Iterable<String> gameKeys, bool favorite) async {
-    await _all();
-    var changed = false;
-    for (final key in gameKeys) {
-      if (favorite) {
-        if (_keys.add(key)) changed = true;
-      } else if (_keys.remove(key)) {
-        changed = true;
-      }
-    }
-    if (!changed) return;
-    await PreferencesService.setFavorites(_keys.toList());
-    notifyListeners();
   }
 
   /// 当前收藏的全部 gameKey（需先 [load]）。

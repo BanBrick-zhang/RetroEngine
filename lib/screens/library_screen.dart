@@ -4,10 +4,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
+import '../models/gamepad_binding.dart';
 import '../models/library.dart';
 import '../models/play_stats.dart';
+import '../services/cover_aspect.dart';
 import '../services/favorites_service.dart';
-import '../services/app_log.dart';
+import '../services/game_query.dart';
+import '../services/gamepad_binding_service.dart';
+import '../services/library_controller.dart';
 import '../services/library_service.dart';
 import '../services/playtime_service.dart';
 import '../services/preferences_service.dart';
@@ -18,7 +22,7 @@ import '../widgets/a11y.dart';
 import '../widgets/app_error_view.dart';
 import '../widgets/app_toast.dart';
 import '../widgets/log_viewer.dart';
-import '../widgets/decoded_file_image.dart';
+import '../widgets/library/game_card.dart';
 import '../widgets/library_carousel.dart';
 import '../widgets/permission_dialog.dart';
 import '../widgets/side_menu.dart';
@@ -29,57 +33,17 @@ import 'file_browser_screen.dart';
 import 'game_detail_screen.dart';
 import 'library_edit_screen.dart';
 import 'settings_screen.dart';
+import 'storage_analysis_screen.dart';
 import 'task_center_screen.dart';
 
-/// 游戏列表排序方式。
-enum _SortMode { platform, name, releaseDate, developer, lastPlayed, playTime }
-
-/// 通关状态筛选。
-enum _CompletionFilter { all, completed, uncompleted }
-
-/// 搜刮状态筛选（以是否已有封面作为已搜刮的近似判断）。
-enum _ScrapeFilter { all, scraped, unscraped }
-
-/// 批量操作。
-enum _BatchAction { favorite, unfavorite, complete, uncomplete }
-
-/// 游戏列表的筛选条件集合。
-class _GameFilter {
-  final bool favoriteOnly;
-  final _CompletionFilter completion;
-  final _ScrapeFilter scrape;
-  final bool playedOnly;
-
-  const _GameFilter({
-    this.favoriteOnly = false,
-    this.completion = _CompletionFilter.all,
-    this.scrape = _ScrapeFilter.all,
-    this.playedOnly = false,
-  });
-
-  /// 生效中的筛选条件数量，用于在筛选按钮上显示角标。
-  int get activeCount =>
-      (favoriteOnly ? 1 : 0) +
-      (completion != _CompletionFilter.all ? 1 : 0) +
-      (scrape != _ScrapeFilter.all ? 1 : 0) +
-      (playedOnly ? 1 : 0);
-
-  bool get isActive => activeCount > 0;
-
-  _GameFilter copyWith({
-    bool? favoriteOnly,
-    _CompletionFilter? completion,
-    _ScrapeFilter? scrape,
-    bool? playedOnly,
-  }) {
-    return _GameFilter(
-      favoriteOnly: favoriteOnly ?? this.favoriteOnly,
-      completion: completion ?? this.completion,
-      scrape: scrape ?? this.scrape,
-      playedOnly: playedOnly ?? this.playedOnly,
-    );
-  }
-}
+/// 筛选面板里的游玩状态选项（与 [GamePlayedFilter] 一一对应）。
+const Map<GamePlayedFilter, String> _playedFilterLabels =
+    <GamePlayedFilter, String>{
+      GamePlayedFilter.all: '全部',
+      GamePlayedFilter.played: '有游玩记录',
+      GamePlayedFilter.unplayed: '未游玩',
+      GamePlayedFilter.recent: '最近 7 天',
+    };
 
 /// 游戏库加载状态：`loading` 首次扫描中，`ready` 已有可展示数据，
 /// `error` 没有任何数据且扫描失败。
@@ -110,8 +74,8 @@ class _LibraryScreenState extends State<LibraryScreen>
   _LibraryStatus _status = _LibraryStatus.loading;
   String? _error;
 
-  /// 加载序号，交错触发时只应用最新一次扫描结果。
-  int _loadEpoch = 0;
+  /// 已应用到界面的快照版本，避免同一 revision 重复 setState。
+  int _appliedRevision = -1;
 
   /// 静默刷新是否正在进行，避免回前台时重复扫描。
   bool _refreshing = false;
@@ -154,25 +118,28 @@ class _LibraryScreenState extends State<LibraryScreen>
   /// 统计加载序号，快速连续触发时只应用最新一次结果。
   int _statsEpoch = 0;
 
-  /// 搜索框内容（实时过滤当前平台 / 分类下的游戏）。
-  final TextEditingController _searchController = TextEditingController();
+  /// 当前搜索词（由顶部搜索按钮的弹窗写入，实时过滤当前平台 / 分类）。
   String _query = '';
 
-  /// 当前筛选条件与排序方式。
-  _GameFilter _filter = const _GameFilter();
-  _SortMode _sortMode = _SortMode.platform;
-  bool _sortAscending = true;
+  /// 当前筛选条件。
+  GameQueryFilter _filter = const GameQueryFilter();
 
-  /// 批量选择模式：长按卡片进入，点按在选中 / 取消之间切换。
-  bool _selecting = false;
-  final Set<String> _selectedKeys = <String>{};
+  /// 筛选面板可选项（年份 / 类型 / 平台），整库变化时重建。
+  GameFacets _facets = const GameFacets(
+    years: <int>[],
+    genres: <String>[],
+    platforms: <String>[],
+  );
 
   /// 手柄提示策略：auto（检测到手柄才显示）/ always / off。
   String _gamepadHintMode = 'auto';
 
-  /// 是否已经检测到手柄按键；本次会话内用户手动关闭后不再显示。
+  /// 手柄按键映射：设置页修改后立即生效。
+  GamepadBindings _bindings = GamepadBindings.defaults;
+
+  /// 是否已经检测到手柄按键。提示只受设置页的开关控制，底栏不再单独提供
+  /// 「关闭」按钮，避免误触后无法恢复。
   bool _gamepadDetected = false;
-  bool _gamepadHintDismissed = false;
 
   /// 手柄（含虚拟手柄映射）会发出的按键；键盘按键不计入。
   ///
@@ -191,9 +158,8 @@ class _LibraryScreenState extends State<LibraryScreen>
     LogicalKeyboardKey.gameButtonSelect,
   };
 
-  /// 当前是否显示底栏手柄提示。
+  /// 当前是否显示底栏手柄提示（仅由设置页的开关决定）。
   bool get _shouldShowGamepadHint {
-    if (_gamepadHintDismissed) return false;
     switch (_gamepadHintMode) {
       case 'always':
         return true;
@@ -213,6 +179,9 @@ class _LibraryScreenState extends State<LibraryScreen>
     _gamepadFocus = FocusNode(debugLabel: 'gamepad');
     PlaytimeService.instance.addListener(_loadStats);
     FavoritesService.instance.addListener(_onFavoritesChanged);
+    LibraryController.instance.addListener(_onLibraryChanged);
+    GamepadBindingService.instance.addListener(_onBindingsChanged);
+    _loadBindings();
     _loadCategoryVisibility();
     _loadViewMode();
     _loadGamepadHint();
@@ -237,6 +206,21 @@ class _LibraryScreenState extends State<LibraryScreen>
     _loadGamepadHint();
     // 静默刷新数据，避免返回设置页后整屏闪一次扫描动画。
     _refreshIfAccessible();
+  }
+
+  /// 读取手柄映射（设置页可重新绑定，保存后立即生效）。
+  Future<void> _loadBindings() async {
+    await GamepadBindingService.instance.load();
+    if (!mounted) return;
+    final bindings = GamepadBindingService.instance.bindings;
+    if (bindings == _bindings) return;
+    setState(() => _bindings = bindings);
+  }
+
+  void _onBindingsChanged() {
+    final bindings = GamepadBindingService.instance.bindings;
+    if (!mounted || bindings == _bindings) return;
+    setState(() => _bindings = bindings);
   }
 
   /// 读取「手柄按键提示」策略（设置页可改为自动 / 始终 / 关闭）。
@@ -281,9 +265,11 @@ class _LibraryScreenState extends State<LibraryScreen>
     final epoch = ++_statsEpoch;
     final updated = await PlaytimeService.instance.statsForKeys(keys);
     if (!mounted || epoch != _statsEpoch) return;
-    setState(() => _statsCache
-      ..clear()
-      ..addAll(updated));
+    setState(
+      () => _statsCache
+        ..clear()
+        ..addAll(updated),
+    );
   }
 
   int _playSecondsOf(PlatformLibrary platform, GameEntry game) {
@@ -317,11 +303,13 @@ class _LibraryScreenState extends State<LibraryScreen>
       }
     }
     entries.sort((a, b) {
-      final ta = _statsCache[PlaytimeService.gameKeyOf(a.platform, a.game)]
+      final ta =
+          _statsCache[PlaytimeService.gameKeyOf(a.platform, a.game)]
               ?.lastPlayedAt
               ?.millisecondsSinceEpoch ??
           0;
-      final tb = _statsCache[PlaytimeService.gameKeyOf(b.platform, b.game)]
+      final tb =
+          _statsCache[PlaytimeService.gameKeyOf(b.platform, b.game)]
               ?.lastPlayedAt
               ?.millisecondsSinceEpoch ??
           0;
@@ -333,7 +321,8 @@ class _LibraryScreenState extends State<LibraryScreen>
   Future<void> _loadViewMode() async {
     final mode = await PreferencesService.libraryViewMode;
     if (!mounted) return;
-    setState(() => _viewMode = mode);
+    // 旧版本可能保存过已被移除的 `list`：统一回退为网格视图。
+    setState(() => _viewMode = mode == 'carousel' ? 'carousel' : 'grid');
   }
 
   Future<void> _setViewMode(String mode) async {
@@ -346,224 +335,197 @@ class _LibraryScreenState extends State<LibraryScreen>
     await PreferencesService.setLibraryViewMode(mode);
   }
 
-  IconData get _viewModeIcon {
-    switch (_viewMode) {
-      case 'list':
-        return Icons.view_list_outlined;
-      case 'carousel':
-        return Icons.view_carousel_outlined;
-      default:
-        return Icons.grid_view_outlined;
-    }
-  }
+  IconData get _viewModeIcon =>
+      _viewMode == 'carousel'
+          ? Icons.view_carousel_outlined
+          : Icons.grid_view_outlined;
 
   // ---------------------------------------------------------------------------
-  // 搜索 / 筛选 / 排序
+  // 搜索 / 筛选
   // ---------------------------------------------------------------------------
 
-  static String _displayName(GameEntry game) =>
-      game.name.isEmpty ? game.file : game.name;
-
-  /// 排序方式的中文名。
-  String get _sortLabel {
-    switch (_sortMode) {
-      case _SortMode.platform:
-        return '默认顺序';
-      case _SortMode.name:
-        return '名称';
-      case _SortMode.releaseDate:
-        return '发售日期';
-      case _SortMode.developer:
-        return '开发商';
-      case _SortMode.lastPlayed:
-        return '最近游玩';
-      case _SortMode.playTime:
-        return '累计时长';
-    }
-  }
-
-  /// 对一组游戏应用搜索词、筛选条件与排序。
+  /// 对一组游戏应用搜索词与筛选条件。
   ///
-  /// 网格 / 列表 / 轮播 / 虚拟分类全部走这里，保证四个视图看到同一批结果。
+  /// 网格 / 轮播 / 虚拟分类全部走这里，保证各视图看到同一批结果。
   List<_CategoryGame> _decorateGames(Iterable<_CategoryGame> source) {
-    final query = _query.trim().toLowerCase();
+    final terms = splitQueryTerms(_query);
     final favoriteKeys = FavoritesService.instance.keys;
-    final result = <_CategoryGame>[];
+    final matched = <(_CategoryGame, GameQueryItem)>[];
 
     for (final entry in source) {
       final game = entry.game;
+      if (!matchesQuery(game, entry.platform.platform, terms)) continue;
+
       final key = PlaytimeService.gameKeyOf(entry.platform, game);
-
-      if (query.isNotEmpty) {
-        final haystack = <String>[
-          game.name,
-          game.file,
-          game.developer ?? '',
-          game.releaseDate ?? '',
-          game.id ?? '',
-          entry.platform.platform,
-        ].join(' ').toLowerCase();
-        if (!haystack.contains(query)) continue;
-      }
-
-      if (_filter.favoriteOnly && !favoriteKeys.contains(key)) continue;
-
       final stats = _statsCache[key];
-      final completed = stats?.completed ?? false;
-      if (_filter.completion == _CompletionFilter.completed && !completed) {
-        continue;
-      }
-      if (_filter.completion == _CompletionFilter.uncompleted && completed) {
-        continue;
-      }
-
-      final scraped = game.cover != null && game.cover!.isNotEmpty;
-      if (_filter.scrape == _ScrapeFilter.scraped && !scraped) continue;
-      if (_filter.scrape == _ScrapeFilter.unscraped && scraped) continue;
-
-      if (_filter.playedOnly && (stats == null || stats.playCount == 0)) {
-        continue;
-      }
-
-      result.add(entry);
+      final item = GameQueryItem(
+        game: game,
+        platformName: entry.platform.platform,
+        key: key,
+        favorite: favoriteKeys.contains(key),
+        completed: stats?.completed ?? false,
+        playCount: stats?.playCount ?? 0,
+        playSeconds: stats?.playSeconds ?? 0,
+        lastPlayedAt: stats?.lastPlayedAt,
+      );
+      if (!matchesFilter(item, _filter)) continue;
+      matched.add((entry, item));
     }
 
-    // 默认顺序跟随 TOML / 目录扫描；选择降序时直接反转该顺序。
-    if (_sortMode == _SortMode.platform) {
-      return _sortAscending ? result : result.reversed.toList();
-    }
-    result.sort(_compareGames);
-    return result;
+    // 顺序跟随 TOML / 目录扫描，不再提供额外排序。
+    return matched.map((pair) => pair.$1).toList();
   }
 
-  int _compareGames(_CategoryGame a, _CategoryGame b) {
-    final keyA = PlaytimeService.gameKeyOf(a.platform, a.game);
-    final keyB = PlaytimeService.gameKeyOf(b.platform, b.game);
-    int base;
-
-    switch (_sortMode) {
-      case _SortMode.platform:
-        // 默认顺序由 TOML / 目录扫描决定，不重排。
-        return 0;
-      case _SortMode.name:
-        base = _displayName(a.game)
-            .toLowerCase()
-            .compareTo(_displayName(b.game).toLowerCase());
-        break;
-      case _SortMode.releaseDate:
-        base = (a.game.releaseDate ?? '')
-            .compareTo(b.game.releaseDate ?? '');
-        break;
-      case _SortMode.developer:
-        base =
-            (a.game.developer ?? '').compareTo(b.game.developer ?? '');
-        break;
-      case _SortMode.lastPlayed:
-        base = (_statsCache[keyA]?.lastPlayedAt?.millisecondsSinceEpoch ?? 0)
-            .compareTo(
-                _statsCache[keyB]?.lastPlayedAt?.millisecondsSinceEpoch ?? 0);
-        break;
-      case _SortMode.playTime:
-        base = (_statsCache[keyA]?.playSeconds ?? 0)
-            .compareTo(_statsCache[keyB]?.playSeconds ?? 0);
-        break;
-    }
-
-    if (base == 0) {
-      // 主键相同的条目按名称兜底，保持顺序稳定可预期。
-      base = _displayName(a.game)
-          .toLowerCase()
-          .compareTo(_displayName(b.game).toLowerCase());
-    }
-    return _sortAscending ? base : -base;
-  }
-
-  /// 搜索 / 筛选 / 排序工具条，位于 AppBar 下方，始终可见。
-  Widget _libraryToolbar(bool compact) {
-    return Padding(
-      padding: EdgeInsets.fromLTRB(12, compact ? 2 : 4, 12, compact ? 2 : 6),
-      child: Row(
-        children: [
-          Expanded(child: _searchField(compact)),
-          const SizedBox(width: 8),
-          _filterButton(),
-          const SizedBox(width: 4),
-          _sortButton(),
-          const SizedBox(width: 4),
-          _toolbarIcon(
-            icon: Icons.checklist_rounded,
-            tooltip: _selecting ? '退出批量选择' : '批量选择（也可长按游戏卡片）',
-            onTap: _startSelection,
-            active: _selecting,
-          ),
-        ],
-      ),
+  /// 顶部搜索按钮：弹出搜索框，输入即时过滤下方卡片。
+  Future<void> _openSearchDialog() async {
+    final controller = TextEditingController(text: _query);
+    controller.selection = TextSelection.collapsed(
+      offset: controller.text.length,
     );
-  }
-
-  /// 工具条上的「批量选择」：进入时不预选任何游戏，点按卡片即可勾选；
-  /// 已在选择模式时再次点击等价于退出。
-  void _startSelection() {
-    if (_selecting) {
-      _exitSelection();
-      return;
-    }
-    setState(() {
-      _selecting = true;
-      _selectedKeys.clear();
-    });
-  }
-
-  Widget _searchField(bool compact) {
-    // 高度随字号放大，避免大字体下输入框把文字裁掉。
-    final scale =
-        MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 2.0);
-    return SizedBox(
-      height: (compact ? 34 : 38) + (scale - 1) * 22,
-      child: TextField(
-        controller: _searchController,
-        textInputAction: TextInputAction.search,
-        style: TextStyle(color: AppTheme.textPrimary, fontSize: 13),
-        decoration: InputDecoration(
-          isDense: true,
-          hintText: '搜索游戏名称、文件或开发商',
-          hintStyle:
-              TextStyle(color: AppTheme.textSecondary, fontSize: 12.5),
-          prefixIcon: const Icon(Icons.search_rounded, size: 18),
-          prefixIconConstraints:
-              const BoxConstraints(minWidth: 34, minHeight: 34),
-          contentPadding:
-              EdgeInsets.symmetric(vertical: compact ? 5 : 8),
-          suffixIcon: _query.isEmpty
-              ? null
-              : IconButton(
-                  tooltip: '清除搜索',
-                  icon: const Icon(Icons.close_rounded, size: 16),
-                  constraints: const BoxConstraints(
-                      minWidth: kMinTouchTarget, minHeight: kMinTouchTarget),
-                  onPressed: () {
-                    _searchController.clear();
-                    setState(() => _query = '');
-                  },
+    try {
+      await showDialog<void>(
+        context: context,
+        builder: (dialogContext) => StatefulBuilder(
+          builder: (dialogContext, setDialogState) {
+            final matchedCount = _matchCount(_query);
+            return AlertDialog(
+              backgroundColor: AppTheme.surface,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(18),
+              ),
+              titlePadding: const EdgeInsets.fromLTRB(20, 18, 20, 0),
+              contentPadding: const EdgeInsets.fromLTRB(20, 14, 20, 4),
+              title: Text(
+                '搜索游戏',
+                style: TextStyle(
+                  color: AppTheme.textPrimary,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
                 ),
-          suffixIconConstraints:
-              const BoxConstraints(minWidth: 34, minHeight: 34),
-          border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(12),
-            borderSide: BorderSide(color: AppTheme.border),
-          ),
-          enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(12),
-            borderSide: BorderSide(color: AppTheme.border),
-          ),
-          focusedBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(12),
-            borderSide: BorderSide(color: AppTheme.accent, width: 1.2),
-          ),
+              ),
+              content: SizedBox(
+                width: 360,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    TextField(
+                      controller: controller,
+                      autofocus: true,
+                      textInputAction: TextInputAction.search,
+                      style: TextStyle(
+                        color: AppTheme.textPrimary,
+                        fontSize: 13.5,
+                      ),
+                      onChanged: (value) {
+                        // 弹窗外的列表立即按新关键词过滤，弹窗内的
+                        // 命中数量提示同步刷新。
+                        setState(() => _query = value);
+                        setDialogState(() {});
+                      },
+                      onSubmitted: (_) => Navigator.of(dialogContext).maybePop(),
+                      decoration: InputDecoration(
+                        isDense: true,
+                        hintText: '名称 / 文件名 / 开发商 / 平台',
+                        hintStyle: TextStyle(
+                          color: AppTheme.textSecondary,
+                          fontSize: 12.5,
+                        ),
+                        prefixIcon: const Icon(Icons.search_rounded, size: 18),
+                        prefixIconConstraints: const BoxConstraints(
+                          minWidth: 36,
+                          minHeight: 36,
+                        ),
+                        suffixIcon: _query.isEmpty
+                            ? null
+                            : IconButton(
+                                tooltip: '清除搜索',
+                                icon: const Icon(
+                                  Icons.close_rounded,
+                                  size: 16,
+                                ),
+                                constraints: const BoxConstraints(
+                                  minWidth: kMinTouchTarget,
+                                  minHeight: kMinTouchTarget,
+                                ),
+                                onPressed: () {
+                                  controller.clear();
+                                  setState(() => _query = '');
+                                  setDialogState(() {});
+                                },
+                              ),
+                        suffixIconConstraints: const BoxConstraints(
+                          minWidth: 36,
+                          minHeight: 36,
+                        ),
+                        contentPadding: const EdgeInsets.symmetric(
+                          vertical: 10,
+                        ),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide: BorderSide(color: AppTheme.border),
+                        ),
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide: BorderSide(color: AppTheme.border),
+                        ),
+                        focusedBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide: BorderSide(
+                            color: AppTheme.accent,
+                            width: 1.2,
+                          ),
+                        ),
+                        filled: true,
+                        fillColor: AppTheme.subtleFill,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Text(
+                      _query.isEmpty
+                          ? '支持拼音首字母，例如「kdyx」可匹配「口袋妖怪」'
+                          : '匹配到 $matchedCount 个游戏',
+                      style: TextStyle(
+                        color: _query.isEmpty
+                            ? AppTheme.textSecondary
+                            : AppTheme.accent,
+                        fontSize: 11.5,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () {
+                    controller.clear();
+                    setState(() => _query = '');
+                    setDialogState(() {});
+                  },
+                  child: const Text('清除'),
+                ),
+                TextButton(
+                  onPressed: () => Navigator.of(dialogContext).pop(),
+                  child: const Text('完成'),
+                ),
+              ],
+            );
+          },
         ),
-        onChanged: (value) => setState(() => _query = value),
-      ),
-    );
+      );
+    } finally {
+      controller.dispose();
+    }
+  }
+
+  /// 搜索词命中的游戏数量，用于搜索框内的即时提示。
+  int _matchCount(String query) {
+    final terms = splitQueryTerms(query);
+    return _visibleGames()
+        .where(
+          (item) => matchesQuery(item.game, item.platform.platform, terms),
+        )
+        .length;
   }
 
   /// 工具条上的小图标按钮（带可选角标）。
@@ -585,11 +547,13 @@ class _LibraryScreenState extends State<LibraryScreen>
           child: Stack(
             alignment: Alignment.center,
             children: [
-              Icon(icon,
-                  size: 19,
-                  color: (badge > 0 || active)
-                      ? AppTheme.accent
-                      : AppTheme.textPrimary),
+              Icon(
+                icon,
+                size: 19,
+                color: (badge > 0 || active)
+                    ? AppTheme.accent
+                    : AppTheme.textPrimary,
+              ),
               if (badge > 0)
                 Positioned(
                   right: 4,
@@ -605,7 +569,10 @@ class _LibraryScreenState extends State<LibraryScreen>
                       '$badge',
                       textAlign: TextAlign.center,
                       style: TextStyle(
-                          color: AppTheme.onAccent, fontSize: 11, height: 1.4),
+                        color: AppTheme.onAccent,
+                        fontSize: 11,
+                        height: 1.4,
+                      ),
                     ),
                   ),
                 ),
@@ -625,72 +592,19 @@ class _LibraryScreenState extends State<LibraryScreen>
     );
   }
 
-  Widget _sortButton() {
-    return PopupMenuButton<String>(
-      tooltip: '排序：$_sortLabel（${_sortAscending ? '升序' : '降序'}）',
-      icon: const Icon(Icons.sort_rounded, size: 20),
-      padding: EdgeInsets.zero,
-      constraints: const BoxConstraints(minWidth: 210),
-      onSelected: (value) {
-        if (value == 'direction') {
-          setState(() => _sortAscending = !_sortAscending);
-          return;
-        }
-        setState(() => _sortMode = _SortMode.values.byName(value));
-      },
-      itemBuilder: (context) => <PopupMenuEntry<String>>[
-        for (final mode in _SortMode.values)
-          PopupMenuItem<String>(
-            value: mode.name,
-            child: Row(
-              children: [
-                Icon(
-                  mode == _sortMode
-                      ? Icons.check_circle_rounded
-                      : Icons.circle_outlined,
-                  size: 16,
-                  color: mode == _sortMode
-                      ? AppTheme.accent
-                      : AppTheme.textSecondary,
-                ),
-                const SizedBox(width: 10),
-                Text(
-                  switch (mode) {
-                    _SortMode.platform => '默认顺序',
-                    _SortMode.name => '名称',
-                    _SortMode.releaseDate => '发售日期',
-                    _SortMode.developer => '开发商',
-                    _SortMode.lastPlayed => '最近游玩',
-                    _SortMode.playTime => '累计时长',
-                  },
-                ),
-              ],
-            ),
-          ),
-        const PopupMenuDivider(),
-        PopupMenuItem<String>(
-          value: 'direction',
-          child: Row(
-            children: [
-              Icon(
-                _sortAscending
-                    ? Icons.arrow_downward_rounded
-                    : Icons.arrow_upward_rounded,
-                size: 16,
-                color: AppTheme.accent,
-              ),
-              const SizedBox(width: 10),
-              Text(_sortAscending ? '改为降序' : '改为升序'),
-            ],
-          ),
-        ),
-      ],
+  /// 顶部搜索按钮：弹出搜索框，输入即时过滤下方卡片。
+  Widget _searchButton() {
+    return _toolbarIcon(
+      icon: Icons.search_rounded,
+      tooltip: _query.isEmpty ? '搜索' : '搜索：$_query',
+      active: _query.isNotEmpty,
+      onTap: _openSearchDialog,
     );
   }
 
   Future<void> _openFilterSheet() async {
     var draft = _filter;
-    final applied = await showModalBottomSheet<_GameFilter>(
+    final applied = await showModalBottomSheet<GameQueryFilter>(
       context: context,
       backgroundColor: AppTheme.surface,
       isScrollControlled: true,
@@ -700,16 +614,20 @@ class _LibraryScreenState extends State<LibraryScreen>
       builder: (sheetContext) => StatefulBuilder(
         builder: (sheetContext, setSheetState) {
           Widget section(String title, List<Widget> chips) {
+            if (chips.isEmpty) return const SizedBox.shrink();
             return Padding(
               padding: const EdgeInsets.only(bottom: 14),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(title,
-                      style: TextStyle(
-                          color: AppTheme.textPrimary,
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600)),
+                  Text(
+                    title,
+                    style: TextStyle(
+                      color: AppTheme.textPrimary,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
                   const SizedBox(height: 8),
                   Wrap(spacing: 8, runSpacing: 8, children: chips),
                 ],
@@ -717,84 +635,187 @@ class _LibraryScreenState extends State<LibraryScreen>
             );
           }
 
-          Widget choice(String label, bool selected, VoidCallback onTap) {
-            return GlassChip(label: label, selected: selected, onTap: onTap);
+          Widget choice(String label, bool selected, VoidCallback onTap) =>
+              GlassChip(label: label, selected: selected, onTap: onTap);
+
+          /// 多选筛选项：点一次加入、再点一次移除。
+          Widget multiChip(
+            String label,
+            Set<String> current,
+            void Function(Set<String>) update,
+          ) {
+            final selected = current.contains(label);
+            return GlassChip(
+              label: label,
+              selected: selected,
+              onTap: () => setSheetState(() {
+                final next = Set<String>.from(current);
+                if (!next.remove(label)) next.add(label);
+                update(next);
+              }),
+            );
           }
 
+          updatePlatforms(Set<String> next) =>
+              draft = draft.copyWith(platforms: next);
+          updateYears(Set<String> next) => draft = draft.copyWith(
+            years: next.map(int.tryParse).whereType<int>().toSet(),
+          );
+          updateGenres(Set<String> next) =>
+              draft = draft.copyWith(genres: next);
+
           return SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text('筛选',
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.sizeOf(sheetContext).height * 0.82,
+              ),
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            '筛选',
                             style: TextStyle(
-                                color: AppTheme.textPrimary,
-                                fontSize: 16,
-                                fontWeight: FontWeight.w600)),
-                      ),
-                      TextButton(
-                        onPressed: () =>
-                            setSheetState(() => draft = const _GameFilter()),
-                        child: const Text('重置'),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 4),
-                  section('收藏', [
-                    choice('全部', !draft.favoriteOnly,
-                        () => setSheetState(
-                            () => draft = draft.copyWith(favoriteOnly: false))),
-                    choice('仅收藏', draft.favoriteOnly,
-                        () => setSheetState(
-                            () => draft = draft.copyWith(favoriteOnly: true))),
-                  ]),
-                  section('通关', [
-                    choice('全部', draft.completion == _CompletionFilter.all,
-                        () => setSheetState(() => draft = draft.copyWith(
-                            completion: _CompletionFilter.all))),
-                    choice('已通关', draft.completion == _CompletionFilter.completed,
-                        () => setSheetState(() => draft = draft.copyWith(
-                            completion: _CompletionFilter.completed))),
-                    choice(
-                        '未通关',
-                        draft.completion == _CompletionFilter.uncompleted,
-                        () => setSheetState(() => draft = draft.copyWith(
-                            completion: _CompletionFilter.uncompleted))),
-                  ]),
-                  section('搜刮', [
-                    choice('全部', draft.scrape == _ScrapeFilter.all,
-                        () => setSheetState(() =>
-                            draft = draft.copyWith(scrape: _ScrapeFilter.all))),
-                    choice('已搜刮', draft.scrape == _ScrapeFilter.scraped,
-                        () => setSheetState(() => draft =
-                            draft.copyWith(scrape: _ScrapeFilter.scraped))),
-                    choice('待搜刮', draft.scrape == _ScrapeFilter.unscraped,
-                        () => setSheetState(() => draft =
-                            draft.copyWith(scrape: _ScrapeFilter.unscraped))),
-                  ]),
-                  section('游玩记录', [
-                    choice('全部', !draft.playedOnly,
-                        () => setSheetState(
-                            () => draft = draft.copyWith(playedOnly: false))),
-                    choice('有游玩记录', draft.playedOnly,
-                        () => setSheetState(
-                            () => draft = draft.copyWith(playedOnly: true))),
-                  ]),
-                  const SizedBox(height: 4),
-                  SizedBox(
-                    width: double.infinity,
-                    child: FilledButton(
-                      onPressed: () =>
-                          Navigator.of(sheetContext).pop(draft),
-                      child: const Text('应用筛选'),
+                              color: AppTheme.textPrimary,
+                              fontSize: 16,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: () => setSheetState(
+                            () => draft = const GameQueryFilter(),
+                          ),
+                          child: const Text('重置'),
+                        ),
+                      ],
                     ),
-                  ),
-                ],
+                    const SizedBox(height: 4),
+                    if (_facets.platforms.length > 1)
+                      section('平台', [
+                        choice(
+                          '全部',
+                          draft.platforms.isEmpty,
+                          () =>
+                              setSheetState(() => updatePlatforms(<String>{})),
+                        ),
+                        for (final platform in _facets.platforms)
+                          multiChip(platform, draft.platforms, updatePlatforms),
+                      ]),
+                    if (_facets.years.isNotEmpty)
+                      section('年份', [
+                        choice(
+                          '全部',
+                          draft.years.isEmpty,
+                          () => setSheetState(() => updateYears(<String>{})),
+                        ),
+                        for (final year in _facets.years)
+                          multiChip(
+                            '$year',
+                            draft.years.map((y) => '$y').toSet(),
+                            updateYears,
+                          ),
+                      ]),
+                    if (_facets.genres.isNotEmpty)
+                      section('类型', [
+                        choice(
+                          '全部',
+                          draft.genres.isEmpty,
+                          () => setSheetState(() => updateGenres(<String>{})),
+                        ),
+                        for (final genre in _facets.genres)
+                          multiChip(genre, draft.genres, updateGenres),
+                      ]),
+                    section('收藏', [
+                      choice(
+                        '全部',
+                        !draft.favoriteOnly,
+                        () => setSheetState(
+                          () => draft = draft.copyWith(favoriteOnly: false),
+                        ),
+                      ),
+                      choice(
+                        '仅收藏',
+                        draft.favoriteOnly,
+                        () => setSheetState(
+                          () => draft = draft.copyWith(favoriteOnly: true),
+                        ),
+                      ),
+                    ]),
+                    section('通关', [
+                      choice(
+                        '全部',
+                        !draft.completedOnly && !draft.uncompletedOnly,
+                        () => setSheetState(
+                          () => draft = draft.copyWith(
+                            completedOnly: false,
+                            uncompletedOnly: false,
+                          ),
+                        ),
+                      ),
+                      choice(
+                        '已通关',
+                        draft.completedOnly,
+                        () => setSheetState(
+                          () => draft = draft.copyWith(completedOnly: true),
+                        ),
+                      ),
+                      choice(
+                        '未通关',
+                        draft.uncompletedOnly,
+                        () => setSheetState(
+                          () => draft = draft.copyWith(uncompletedOnly: true),
+                        ),
+                      ),
+                    ]),
+                    section('游玩状态', [
+                      for (final entry in _playedFilterLabels.entries)
+                        choice(
+                          entry.value,
+                          draft.played == entry.key,
+                          () => setSheetState(
+                            () => draft = draft.copyWith(played: entry.key),
+                          ),
+                        ),
+                    ]),
+                    section('搜刮', [
+                      choice(
+                        '全部',
+                        draft.scraped == null,
+                        () => setSheetState(
+                          () => draft = draft.copyWith(clearScraped: true),
+                        ),
+                      ),
+                      choice(
+                        '已搜刮',
+                        draft.scraped == true,
+                        () => setSheetState(
+                          () => draft = draft.copyWith(scraped: true),
+                        ),
+                      ),
+                      choice(
+                        '待搜刮',
+                        draft.scraped == false,
+                        () => setSheetState(
+                          () => draft = draft.copyWith(scraped: false),
+                        ),
+                      ),
+                    ]),
+                    const SizedBox(height: 4),
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton(
+                        onPressed: () => Navigator.of(sheetContext).pop(draft),
+                        child: const Text('应用筛选'),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           );
@@ -805,118 +826,17 @@ class _LibraryScreenState extends State<LibraryScreen>
     setState(() => _filter = applied);
   }
 
-  // ---------------------------------------------------------------------------
-  // 批量选择
-  // ---------------------------------------------------------------------------
-
-  void _enterSelection(PlatformLibrary platform, GameEntry game) {
-    setState(() {
-      _selecting = true;
-      _selectedKeys
-        ..clear()
-        ..add(PlaytimeService.gameKeyOf(platform, game));
-    });
-  }
-
-  void _exitSelection() {
-    setState(() {
-      _selecting = false;
-      _selectedKeys.clear();
-    });
-  }
-
-  void _onGameTap(PlatformLibrary platform, GameEntry game) {
-    if (!_selecting) {
-      _openGame(platform, game);
-      return;
-    }
-    _toggleSelection(platform, game);
-  }
-
-  void _onGameLongPress(PlatformLibrary platform, GameEntry game) {
-    if (_selecting) {
-      _toggleSelection(platform, game);
-      return;
-    }
-    _enterSelection(platform, game);
-  }
-
-  void _toggleSelection(PlatformLibrary platform, GameEntry game) {
-    final key = PlaytimeService.gameKeyOf(platform, game);
-    setState(() {
-      if (!_selectedKeys.add(key)) _selectedKeys.remove(key);
-    });
-    if (_selectedKeys.isEmpty) {
-      setState(() => _selecting = false);
-    }
-  }
-
-  /// 当前可见（已过滤 + 已排序）的游戏，用于全选。
+  /// 当前视图（平台或虚拟分类）经搜索 / 筛选后的游戏。
   List<_CategoryGame> _visibleGames() {
-    if (_category != null) {
+    if (_category == null) {
+      if (_platforms.isEmpty) return <_CategoryGame>[];
+      final platform = _platforms[_selected];
       return _decorateGames(
-          _category == 'favorite' ? _favoriteGames() : _recentGames());
+        platform.games.map((game) => _CategoryGame(platform, game)),
+      );
     }
-    if (_platforms.isEmpty) return const <_CategoryGame>[];
-    final platform = _platforms[_selected];
-    return _decorateGames(
-        platform.games.map((game) => _CategoryGame(platform, game)));
-  }
-
-  void _selectAllVisible() {
-    setState(() {
-      _selectedKeys
-        ..clear()
-        ..addAll(_visibleGames()
-            .map((e) => PlaytimeService.gameKeyOf(e.platform, e.game)));
-    });
-  }
-
-  /// 按 gameKey 在当前数据中重新解析选中的条目。
-  List<_CategoryGame> _selectedGames() {
-    final result = <_CategoryGame>[];
-    for (final platform in _platforms) {
-      for (final game in platform.games) {
-        if (_selectedKeys.contains(PlaytimeService.gameKeyOf(platform, game))) {
-          result.add(_CategoryGame(platform, game));
-        }
-      }
-    }
-    return result;
-  }
-
-  Future<void> _applyBatch(_BatchAction action) async {
-    final items = _selectedGames();
-    if (items.isEmpty) {
-      _showMessage('请先选择游戏');
-      return;
-    }
-    final keys = <String>[
-      for (final item in items)
-        PlaytimeService.gameKeyOf(item.platform, item.game),
-    ];
-    switch (action) {
-      case _BatchAction.favorite:
-        await FavoritesService.instance.setMany(keys, true);
-        break;
-      case _BatchAction.unfavorite:
-        await FavoritesService.instance.setMany(keys, false);
-        break;
-      case _BatchAction.complete:
-        await PlaytimeService.instance.setCompletedMany(keys, true);
-        break;
-      case _BatchAction.uncomplete:
-        await PlaytimeService.instance.setCompletedMany(keys, false);
-        break;
-    }
-    if (!mounted) return;
-    _showMessage(switch (action) {
-      _BatchAction.favorite => '已收藏 ${keys.length} 款游戏',
-      _BatchAction.unfavorite => '已取消收藏 ${keys.length} 款游戏',
-      _BatchAction.complete => '已标记 ${keys.length} 款游戏为通关',
-      _BatchAction.uncomplete => '已取消 ${keys.length} 款游戏的通关标记',
-    });
-    _exitSelection();
+    final source = _category == 'favorite' ? _favoriteGames() : _recentGames();
+    return _decorateGames(source);
   }
 
   @override
@@ -924,7 +844,8 @@ class _LibraryScreenState extends State<LibraryScreen>
     WidgetsBinding.instance.removeObserver(this);
     PlaytimeService.instance.removeListener(_loadStats);
     FavoritesService.instance.removeListener(_onFavoritesChanged);
-    _searchController.dispose();
+    LibraryController.instance.removeListener(_onLibraryChanged);
+    GamepadBindingService.instance.removeListener(_onBindingsChanged);
     _gamepadFocus.dispose();
     super.dispose();
   }
@@ -938,50 +859,57 @@ class _LibraryScreenState extends State<LibraryScreen>
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
     final key = event.logicalKey;
     // 只有真正的手柄按键才把底栏提示「点亮」，键盘操作不占用底栏空间。
-    if (!_gamepadDetected && _gamepadKeys.contains(key)) {
+    if (!_gamepadDetected &&
+        (_gamepadKeys.contains(key) || _bindings.actionOf(key) != null)) {
       setState(() => _gamepadDetected = true);
     }
-    if (key == LogicalKeyboardKey.gameButtonA ||
-        key == LogicalKeyboardKey.enter) {
+
+    // 先用用户自定义映射判定，再回落键盘别名（Enter / X / Q / E / Esc）。
+    final action = _bindings.actionOf(key);
+    switch (action) {
+      case GamepadAction.open:
+        final target = _gamepadTarget();
+        if (target == null) return KeyEventResult.ignored;
+        _openGame(target.platform, target.game);
+        return KeyEventResult.handled;
+      case GamepadAction.addRom:
+        if (_platforms.isNotEmpty) _addRom();
+        return KeyEventResult.handled;
+      case GamepadAction.prevPlatform:
+        _switchPlatform(-1);
+        return KeyEventResult.handled;
+      case GamepadAction.nextPlatform:
+        _switchPlatform(1);
+        return KeyEventResult.handled;
+      case GamepadAction.menu:
+        _openSideMenu();
+        return KeyEventResult.handled;
+      case null:
+        break;
+    }
+
+    if (key == LogicalKeyboardKey.enter) {
       // Enter 也是卡片 / 按钮的默认激活键：子级持有焦点时交给它自己处理。
-      if (key == LogicalKeyboardKey.enter && _childHasFocus) {
-        return KeyEventResult.ignored;
-      }
+      if (_childHasFocus) return KeyEventResult.ignored;
       final target = _gamepadTarget();
       if (target == null) return KeyEventResult.ignored;
-      // 批量选择模式下 A 键改为勾选 / 取消勾选当前项。
-      if (_selecting) {
-        _toggleSelection(target.platform, target.game);
-      } else {
-        _openGame(target.platform, target.game);
-      }
+      _openGame(target.platform, target.game);
       return KeyEventResult.handled;
     }
-    if (key == LogicalKeyboardKey.gameButtonX ||
-        key == LogicalKeyboardKey.keyX) {
+    if (key == LogicalKeyboardKey.keyX) {
       if (_platforms.isNotEmpty) _addRom();
       return KeyEventResult.handled;
     }
-    if (key == LogicalKeyboardKey.gameButtonLeft1 ||
-        key == LogicalKeyboardKey.gameButtonLeft2 ||
-        key == LogicalKeyboardKey.keyQ) {
+    if (key == LogicalKeyboardKey.keyQ) {
       _switchPlatform(-1);
       return KeyEventResult.handled;
     }
-    if (key == LogicalKeyboardKey.gameButtonRight1 ||
-        key == LogicalKeyboardKey.gameButtonRight2 ||
-        key == LogicalKeyboardKey.keyE) {
+    if (key == LogicalKeyboardKey.keyE) {
       _switchPlatform(1);
       return KeyEventResult.handled;
     }
-    if (key == LogicalKeyboardKey.gameButtonStart ||
-        key == LogicalKeyboardKey.escape) {
-      // 批量选择时 START / Esc 直接退出选择，而不是弹次级菜单。
-      if (_selecting) {
-        _exitSelection();
-      } else {
-        _openSideMenu();
-      }
+    if (key == LogicalKeyboardKey.escape) {
+      _openSideMenu();
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
@@ -995,8 +923,6 @@ class _LibraryScreenState extends State<LibraryScreen>
       if (_selected < 0) _selected += _platforms.length;
       _carouselIndex = 0;
       _focusedEntry = null;
-      _selecting = false;
-      _selectedKeys.clear();
     });
     _centerSelectedTab();
   }
@@ -1087,7 +1013,8 @@ class _LibraryScreenState extends State<LibraryScreen>
 
   /// 本页是否是当前可见路由。详情页等覆盖在本页之上时不刷新，
   /// 避免重复全量重扫并与上层页面争抢平台对象。
-  bool get _isVisible => mounted && (ModalRoute.of(context)?.isCurrent ?? false);
+  bool get _isVisible =>
+      mounted && (ModalRoute.of(context)?.isCurrent ?? false);
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
@@ -1124,10 +1051,41 @@ class _LibraryScreenState extends State<LibraryScreen>
     if (oldWidget.libraryPath != widget.libraryPath) _load();
   }
 
+  /// 控制器发布新快照后，把快照映射成本页状态。
+  ///
+  /// 页面不再自行扫描磁盘：所有扫描都由 [LibraryController] 完成，
+  /// 详情页、设置页与库页读到的是同一份快照，不会出现「持有旧平台对象」。
+  void _onLibraryChanged() {
+    final snapshot = LibraryController.instance.snapshot;
+    if (snapshot.revision == _appliedRevision) return;
+    _appliedRevision = snapshot.revision;
+    if (!mounted) return;
+    final wasLoading = _status == _LibraryStatus.loading;
+    setState(() {
+      _boundPath = snapshot.rootPath;
+      _scannedDirs = snapshot.scannedDirs;
+      _applyPlatforms(snapshot.platforms);
+      if (snapshot.loading && _platforms.isEmpty) {
+        _status = _LibraryStatus.loading;
+      } else if (snapshot.error != null && snapshot.platforms.isEmpty) {
+        _error = snapshot.error;
+        _status = _LibraryStatus.error;
+      } else if (!snapshot.loading) {
+        // 成功的刷新（含静默刷新）必须清掉历史错误，
+        // 否则一次瞬时失败会让后续刷新一直停在错误页。
+        _error = null;
+        _status = _LibraryStatus.ready;
+      }
+    });
+    if (snapshot.loading) return;
+    _refreshing = false;
+    if (wasLoading) _centerSelectedTab();
+    _loadStats();
+  }
+
   Future<void> _load({bool silent = false}) async {
-    // 静默刷新期间避免并发扫描；显式刷新会顶替旧扫描（见 _loadEpoch）。
+    // 静默刷新期间避免并发扫描；显式刷新由控制器内部的 epoch 兜底。
     if (silent && (_refreshing || _status == _LibraryStatus.loading)) return;
-    final epoch = ++_loadEpoch;
     if (silent) _refreshing = true;
     if (!silent) {
       setState(() {
@@ -1138,285 +1096,154 @@ class _LibraryScreenState extends State<LibraryScreen>
     try {
       // 以本地持久化为准，避免主页面状态尚未同步时误判为未绑定。
       final stored = await PreferencesService.libraryPath;
-      final path =
-          (stored != null && stored.isNotEmpty) ? stored : widget.libraryPath;
-      if (!mounted || epoch != _loadEpoch) return;
-      setState(() => _boundPath = path);
-
-      if (path == null || path.isEmpty) {
-        setState(() {
-          _platforms = const <PlatformLibrary>[];
-          _tabKeys = <GlobalKey>[];
-          _selected = 0;
-          _scannedDirs = 0;
-          _status = _LibraryStatus.ready;
-          _error = null;
-        });
-        return;
-      }
-
-      final platforms = await LibraryService.loadLibrary(path);
-      final dir = Directory(path);
-      final dirs = await dir.exists()
-          ? (await dir.list().toList()).whereType<Directory>().length
-          : 0;
-      if (!mounted || epoch != _loadEpoch) return;
-      setState(() {
-        _applyPlatforms(platforms);
-        _scannedDirs = dirs;
-        _status = _LibraryStatus.ready;
-        // 成功的刷新（含静默刷新）必须清掉历史错误，
-        // 否则一次瞬时失败会让后续刷新一直停在错误页。
-        _error = null;
-      });
-      _centerSelectedTab();
-      _loadStats();
-    } catch (e, stack) {
-      AppLogService.instance.error('游戏库', e, stackTrace: stack);
-      if (!mounted || epoch != _loadEpoch) return;
-      // 静默刷新失败时保留现有数据，不打断用户浏览。
-      if (silent && _platforms.isNotEmpty) return;
-      setState(() {
-        _error = e
-            .toString()
-            .replaceFirst(RegExp(r'^Exception:\s*'), '');
-        _status = _LibraryStatus.error;
-      });
+      final path = (stored != null && stored.isNotEmpty)
+          ? stored
+          : widget.libraryPath;
+      await LibraryController.instance.load(path: path, silent: silent);
     } finally {
       if (silent) _refreshing = false;
     }
   }
 
-  /// 应用扫描结果。
+  /// 应用扫描结果：保持当前选中的平台，重建标签定位键与筛选项。
   ///
-  /// 按目录就地更新已有 [PlatformLibrary]，不整体替换对象图：
-  /// 详情页等上层页面可能仍持有平台对象，替换会让它读到陈旧数据。
+  /// 平台对象由快照提供（每次扫描都是新对象），因此这里只做「按目录保持选中」。
+  /// 已聚焦的卡片若在新快照中仍存在，则重新指向新对象，避免手柄打开旧数据。
   void _applyPlatforms(List<PlatformLibrary> platforms) {
-    final previous = _platforms;
-    final selectedDirectory = _selected >= 0 && _selected < previous.length
-        ? previous[_selected].directory
+    final selectedDirectory = _selected >= 0 && _selected < _platforms.length
+        ? _platforms[_selected].directory
         : null;
 
-    if (previous.isNotEmpty) {
-      final byDirectory = <String, PlatformLibrary>{
-        for (final platform in previous) platform.directory: platform,
-      };
-      final merged = <PlatformLibrary>[];
-      for (final next in platforms) {
-        final existing = byDirectory.remove(next.directory);
-        if (existing == null) {
-          merged.add(next);
-          continue;
-        }
-        existing
-          ..platform = next.platform
-          ..formatVersion = next.formatVersion
-          ..sort = next.sort
-          ..launch = next.launch
-          ..games = next.games
-          ..extras = next.extras
-          ..gamesInlineEmpty = next.gamesInlineEmpty
-          ..tomlModified = next.tomlModified
-          ..hasToml = next.hasToml
-          ..loadError = next.loadError;
-        merged.add(existing);
-      }
-      _platforms = merged;
-    } else {
-      _platforms = platforms;
-    }
+    _platforms = List<PlatformLibrary>.of(platforms);
 
-    // 按目录保持当前选中的平台，避免排序变化后跳转到别的平台。
     if (selectedDirectory != null) {
       final index =
           _platforms.indexWhere((p) => p.directory == selectedDirectory);
       if (index >= 0) _selected = index;
     }
     if (_selected >= _platforms.length) _selected = 0;
+
     if (_tabKeys.length != _platforms.length) {
       _tabKeys = List<GlobalKey>.generate(
         _platforms.length,
         (_) => GlobalKey(debugLabel: 'platform-tab'),
       );
     }
+
+    // 聚焦项重新指向新快照中的同名对象；已消失则清空，防止打开陈旧游戏。
+    final focused = _focusedEntry;
+    if (focused != null) {
+      _CategoryGame? next;
+      for (final platform in _platforms) {
+        if (platform.directory != focused.platform.directory) continue;
+        for (final game in platform.games) {
+          final focusId = focused.game.id;
+          final sameId = game.id != null &&
+              game.id!.isNotEmpty &&
+              focusId != null &&
+              focusId.isNotEmpty &&
+              game.id == focusId;
+          if (sameId || game.file == focused.game.file) {
+            next = _CategoryGame(platform, game);
+            break;
+          }
+        }
+      }
+      _focusedEntry = next;
+    }
+
+    // 重建筛选面板可选项（年份 / 类型 / 平台）。
+    _facets = GameFacets.collect(
+      _platforms.expand(
+        (platform) => platform.games.map((game) => (platform.platform, game)),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    // 高度紧张（手机横屏、分屏）时收窄工具栏，与方向无关。
+    // 高度紧张（手机横屏、分屏）时收紧顶栏，与方向无关。
     final compact = MediaQuery.sizeOf(context).height < 480;
     return Scaffold(
       backgroundColor: Colors.transparent,
-      appBar: _selecting
-          ? _selectionAppBar(compact)
-          : AppBar(
-              toolbarHeight: compact ? 48 : kToolbarHeight,
-              titleSpacing: 0,
-              leading: IconButton(
-                icon: const Icon(Icons.menu_rounded),
-                tooltip: '次级菜单',
-                onPressed: _openSideMenu,
-              ),
-              // 顶部栏由平台标签条独占，当前平台与其后所有平台横向排列。
-              title: _platformStrip(),
-              actions: [
-                PopupMenuButton<String>(
-                  tooltip: '切换视图',
-                  icon: Icon(_viewModeIcon),
-                  onSelected: _setViewMode,
-                  itemBuilder: (context) => <PopupMenuEntry<String>>[
-                    _viewMenuItem('list', Icons.view_list_outlined, '列表视图'),
-                    _viewMenuItem('grid', Icons.grid_view_outlined, '网格视图'),
-                    _viewMenuItem(
-                        'carousel', Icons.view_carousel_outlined, '轮播图视图'),
-                  ],
-                ),
-              ],
-            ),
-      // 按键提示占用独立底栏，浮动按钮会自动排在其上方，避免互相遮挡。
+      appBar: _libraryAppBar(compact),
+      // 底栏只承担手柄按键提示，显示时机由设置页统一控制。
       bottomNavigationBar: _buildGamepadHint(),
       body: Focus(
         focusNode: _gamepadFocus,
         autofocus: true,
         onKeyEvent: (_, event) => _handleGamepadKey(event),
-        child: AppTheme.backdrop(
-          child: _status == _LibraryStatus.loading
+        // 背景由主界面外壳统一提供（可能是默认光斑，也可能是用户自定义图片），
+        // 这里不再自己铺一层，否则会盖住自定义背景图。
+        child: _status == _LibraryStatus.loading
               ? const Center(child: GlassLoader(message: '正在扫描游戏库…'))
               : _status == _LibraryStatus.error
-                  ? _errorView()
-                  : _platforms.isEmpty
-                      ? _emptyView()
-                      : Column(
-                          children: [
-                            _libraryToolbar(compact),
-                            Expanded(
-                              child: GestureDetector(
-                                // 左右滑动切换平台；页面内容横向自滑动由轮播自身处理。
-                                behavior: HitTestBehavior.translucent,
-                                onHorizontalDragEnd: (details) {
-                                  final velocity =
-                                      details.primaryVelocity ?? 0;
-                                  if (velocity.abs() < 140) return;
-                                  _switchPlatform(velocity < 0 ? 1 : -1);
-                                },
-                                child: AnimatedSwitcher(
-                                  duration: const Duration(milliseconds: 280),
-                                  switchInCurve: Curves.easeOutCubic,
-                                  switchOutCurve: Curves.easeInCubic,
-                                  layoutBuilder: (current, previous) => Stack(
-                                    fit: StackFit.expand,
-                                    children: <Widget>[
-                                      ...previous,
-                                      if (current != null) current,
-                                    ],
-                                  ),
-                                  transitionBuilder: (child, animation) {
-                                    final curved = CurvedAnimation(
-                                      parent: animation,
-                                      curve: Curves.easeOutCubic,
-                                      reverseCurve: Curves.easeInCubic,
-                                    );
-                                    return FadeTransition(
-                                      opacity: curved,
-                                      child: ScaleTransition(
-                                        scale: Tween<double>(
-                                                begin: 0.985, end: 1.0)
-                                            .animate(curved),
-                                        child: child,
-                                      ),
-                                    );
-                                  },
-                                  child: KeyedSubtree(
-                                    key: ValueKey<String>(_category == null
-                                        ? 'platform-view-${_platforms[_selected].directory}'
-                                        : 'category-view-$_category'),
-                                    child: _category == null
-                                        ? _libraryView()
-                                        : _categoryView(_category!),
-                                  ),
-                                ),
+              ? _errorView()
+              : _platforms.isEmpty
+              ? _emptyView()
+              : Column(
+                  children: [
+                    Expanded(
+                      child: GestureDetector(
+                        // 左右滑动切换平台；页面内容横向自滑动由轮播自身处理。
+                        behavior: HitTestBehavior.translucent,
+                        onHorizontalDragEnd: (details) {
+                          final velocity = details.primaryVelocity ?? 0;
+                          if (velocity.abs() < 140) return;
+                          _switchPlatform(velocity < 0 ? 1 : -1);
+                        },
+                        child: AnimatedSwitcher(
+                          duration: const Duration(milliseconds: 280),
+                          switchInCurve: Curves.easeOutCubic,
+                          switchOutCurve: Curves.easeInCubic,
+                          layoutBuilder: (current, previous) => Stack(
+                            fit: StackFit.expand,
+                            children: <Widget>[
+                              ...previous,
+                              if (current != null) current,
+                            ],
+                          ),
+                          transitionBuilder: (child, animation) {
+                            final curved = CurvedAnimation(
+                              parent: animation,
+                              curve: Curves.easeOutCubic,
+                              reverseCurve: Curves.easeInCubic,
+                            );
+                            return FadeTransition(
+                              opacity: curved,
+                              child: ScaleTransition(
+                                scale: Tween<double>(
+                                  begin: 0.985,
+                                  end: 1.0,
+                                ).animate(curved),
+                                child: child,
                               ),
+                            );
+                          },
+                          child: KeyedSubtree(
+                            key: ValueKey<String>(
+                              _category == null
+                                  ? 'platform-view-${_platforms[_selected].directory}'
+                                  : 'category-view-$_category',
                             ),
-                          ],
+                            child: _category == null
+                                ? _libraryView()
+                                : _categoryView(_category!),
+                          ),
                         ),
-        ),
+                      ),
+                    ),
+                  ],
+                ),
       ),
-    );
-  }
-
-  /// 批量选择模式下的顶部栏：退出、全选、批量操作入口。
-  PreferredSizeWidget _selectionAppBar(bool compact) {
-    return AppBar(
-      toolbarHeight: compact ? 48 : kToolbarHeight,
-      title: Text(
-        _selectedKeys.isEmpty ? '点按游戏卡片进行勾选' : '已选 ${_selectedKeys.length} 项',
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
-      ),
-      leading: IconButton(
-        icon: const Icon(Icons.close_rounded),
-        tooltip: '退出批量选择',
-        onPressed: _exitSelection,
-      ),
-      actions: [
-        IconButton(
-          tooltip: '全选当前列表',
-          icon: const Icon(Icons.select_all_rounded),
-          onPressed: _selectAllVisible,
-        ),
-        PopupMenuButton<_BatchAction>(
-          tooltip: '批量操作',
-          icon: const Icon(Icons.more_vert_rounded),
-          onSelected: _applyBatch,
-          itemBuilder: (context) => <PopupMenuEntry<_BatchAction>>[
-            PopupMenuItem<_BatchAction>(
-              value: _BatchAction.favorite,
-              child: ListTile(
-                dense: true,
-                contentPadding: EdgeInsets.zero,
-                leading: Icon(Icons.favorite_rounded, color: AppTheme.danger),
-                title: Text('收藏所选游戏'),
-              ),
-            ),
-            PopupMenuItem<_BatchAction>(
-              value: _BatchAction.unfavorite,
-              child: ListTile(
-                dense: true,
-                contentPadding: EdgeInsets.zero,
-                leading:
-                    Icon(Icons.favorite_border_rounded, color: AppTheme.accent),
-                title: Text('取消收藏'),
-              ),
-            ),
-            PopupMenuItem<_BatchAction>(
-              value: _BatchAction.complete,
-              child: ListTile(
-                dense: true,
-                contentPadding: EdgeInsets.zero,
-                leading: Icon(Icons.emoji_events, color: AppTheme.success),
-                title: Text('标记为已通关'),
-              ),
-            ),
-            PopupMenuItem<_BatchAction>(
-              value: _BatchAction.uncomplete,
-              child: ListTile(
-                dense: true,
-                contentPadding: EdgeInsets.zero,
-                leading: Icon(Icons.emoji_events_outlined,
-                    color: AppTheme.accent),
-                title: Text('取消通关标记'),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(width: 4),
-      ],
     );
   }
 
   PopupMenuItem<String> _viewMenuItem(
-      String value, IconData icon, String label) {
+    String value,
+    IconData icon,
+    String label,
+  ) {
     return PopupMenuItem<String>(
       value: value,
       child: Row(
@@ -1458,12 +1285,11 @@ class _LibraryScreenState extends State<LibraryScreen>
               child: GlassChip(
                 label: '最近游玩 ($recentCount)',
                 icon: Icons.history_rounded,
+                showCheck: false,
                 selected: _category == 'recent',
                 onTap: () => setState(() {
                   _category = 'recent';
                   _focusedEntry = null;
-                  _selecting = false;
-                  _selectedKeys.clear();
                 }),
               ),
             ),
@@ -1473,19 +1299,19 @@ class _LibraryScreenState extends State<LibraryScreen>
               child: GlassChip(
                 label: '收藏 ($favoriteCount)',
                 icon: Icons.favorite_border_rounded,
+                showCheck: false,
                 selected: _category == 'favorite',
                 onTap: () => setState(() {
                   _category = 'favorite';
                   _focusedEntry = null;
-                  _selecting = false;
-                  _selectedKeys.clear();
                 }),
               ),
             ),
           for (var index = 0; index < _platforms.length; index++)
             Padding(
               padding: EdgeInsets.only(
-                  left: (index == 0 && !_showRecent && !_showFavorite) ? 4 : 6),
+                left: (index == 0 && !_showRecent && !_showFavorite) ? 4 : 6,
+              ),
               child: Center(
                 child: KeyedSubtree(
                   key: index < _tabKeys.length ? _tabKeys[index] : null,
@@ -1495,6 +1321,9 @@ class _LibraryScreenState extends State<LibraryScreen>
                     icon: _platforms[index].hasToml
                         ? null
                         : Icons.auto_awesome_outlined,
+                    // 选中只靠强调色区分，不加对勾：标签行空间紧张，
+                    // 加对勾会让整行左右跳动、宽度也会变化。
+                    showCheck: false,
                     selected: _category == null && index == _selected,
                     onTap: () {
                       setState(() {
@@ -1502,8 +1331,6 @@ class _LibraryScreenState extends State<LibraryScreen>
                         _selected = index;
                         _carouselIndex = 0;
                         _focusedEntry = null;
-                        _selecting = false;
-                        _selectedKeys.clear();
                       });
                       _centerSelectedTab();
                     },
@@ -1516,84 +1343,102 @@ class _LibraryScreenState extends State<LibraryScreen>
     );
   }
 
-  /// 底部手柄按键指示：左侧 A/X，右侧 L/R 与 START。
+  /// 顶部栏：平台标签条与搜索 / 筛选 / 视图按钮同处一行。
+  PreferredSizeWidget _libraryAppBar(bool compact) {
+    return AppBar(
+      toolbarHeight: compact ? 48 : kToolbarHeight,
+      titleSpacing: 0,
+      leading: IconButton(
+        icon: const Icon(Icons.menu_rounded),
+        tooltip: '选项',
+        onPressed: _openSideMenu,
+      ),
+      // 顶部栏由平台标签条独占，当前平台与其后所有平台横向排列；
+      // 搜索 / 筛选 / 视图按钮紧随其后，与平台图标同一行。
+      title: _platformStrip(),
+      actions: [
+        _searchButton(),
+        _filterButton(),
+        PopupMenuButton<String>(
+          tooltip: '切换视图',
+          icon: Icon(_viewModeIcon, size: 19),
+          iconSize: 19,
+          padding: EdgeInsets.zero,
+          onSelected: _setViewMode,
+          itemBuilder: (context) => <PopupMenuEntry<String>>[
+            _viewMenuItem('grid', Icons.grid_view_outlined, '网格视图'),
+            _viewMenuItem('carousel', Icons.view_carousel_outlined, '轮播图视图'),
+          ],
+        ),
+        const SizedBox(width: 4),
+      ],
+    );
+  }
+
   Widget _buildGamepadHint() {
-    // 没有手柄（或用户关闭提示）时完全不占底栏空间。
+    // 没有手柄（或设置中已关闭提示）时完全不占底栏空间。
     if (!_shouldShowGamepadHint) return const SizedBox.shrink();
 
     Widget chip(String key, String label) => Container(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-          decoration: BoxDecoration(
-            color: AppTheme.palette.glassFill,
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: AppTheme.border),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(key,
-                  style: TextStyle(
-                      color: AppTheme.accent,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700)),
-              const SizedBox(width: 4),
-              Text(label,
-                  style: TextStyle(
-                      color: AppTheme.textSecondary, fontSize: 11)),
-            ],
-          ),
-        );
-
-    return SafeArea(
-      top: false,
-      minimum: const EdgeInsets.fromLTRB(12, 2, 12, 8),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: AppTheme.palette.glassFill,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: AppTheme.border),
+      ),
       child: Row(
+        mainAxisSize: MainAxisSize.min,
         children: [
-          Expanded(
-            // 纯说明性内容不参与点击；窄屏放不下时横向滚动，而不是溢出报错。
-            child: IgnorePointer(
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: [
-                    chip('A', _selecting ? '勾选' : '打开'),
-                    const SizedBox(width: 6),
-                    chip('X', '添加'),
-                    const SizedBox(width: 6),
-                    chip('L', '切换平台'),
-                    const SizedBox(width: 6),
-                    chip('R', '切换平台'),
-                    const SizedBox(width: 6),
-                    chip('START', _selecting ? '退出选择' : '菜单'),
-                  ],
-                ),
-              ),
+          Text(
+            key,
+            style: TextStyle(
+              color: AppTheme.accent,
+              fontSize: 11,
+              fontWeight: FontWeight.w700,
             ),
           ),
           const SizedBox(width: 4),
-          // 允许临时收起：本次会话内不再显示，设置页可永久关闭。
-          Semantics(
-            button: true,
-            label: '隐藏手柄按键提示',
-            child: Material(
-              color: Colors.transparent,
-              child: InkResponse(
-                onTap: () => setState(() => _gamepadHintDismissed = true),
-                radius: 18,
-                child: Padding(
-                  padding: const EdgeInsets.all(6),
-                  child: Icon(Icons.close_rounded,
-                      size: 16, color: AppTheme.textSecondary),
-                ),
-              ),
-            ),
+          Text(
+            label,
+            style: TextStyle(color: AppTheme.textSecondary, fontSize: 11),
           ),
         ],
       ),
     );
+
+    return SafeArea(
+      top: false,
+      minimum: const EdgeInsets.fromLTRB(12, 2, 12, 8),
+      // 纯说明性内容不参与点击；整条居中且左右对称，窄屏放不下时横向滚动，
+      // 而不是全部挤在左侧。关闭提示统一在「设置 → 手柄」中操作。
+      child: IgnorePointer(
+        child: LayoutBuilder(
+          builder: (context, constraints) => SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minWidth: constraints.maxWidth),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  chip('A', '打开'),
+                  const SizedBox(width: 6),
+                  chip('X', '添加'),
+                  const SizedBox(width: 6),
+                  chip('L', '切换平台'),
+                  const SizedBox(width: 6),
+                  chip('R', '切换平台'),
+                  const SizedBox(width: 6),
+                  chip('START', '菜单'),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
-  /// 左上角次级菜单：按「库工具 / 同步 / 设置 / 关于」分组，
+  /// 左上角「选项」菜单：按「库工具 / 同步 / 设置 / 关于」分组，
   /// 账号、云存档不再淹没在扁平列表里。
   Future<void> _openSideMenu() async {
     final selected = await showSideMenu(
@@ -1622,6 +1467,13 @@ class _LibraryScreenState extends State<LibraryScreen>
           icon: Icons.task_alt_outlined,
         ),
         SideMenuAction(
+          id: 'storage',
+          group: '库工具',
+          label: '存储分析',
+          subtitle: 'ROM、媒体、存档占用与缓存清理',
+          icon: Icons.pie_chart_outline_rounded,
+        ),
+        SideMenuAction(
           id: 'cloud',
           group: '同步',
           label: '云存档',
@@ -1631,8 +1483,8 @@ class _LibraryScreenState extends State<LibraryScreen>
         SideMenuAction(
           id: 'account',
           group: '同步',
-          label: '账号',
-          subtitle: 'WebDAV 登录与数据备份',
+          label: '账号与多设备',
+          subtitle: '登录、设置同步、设备与冲突记录',
           icon: Icons.person_outline,
         ),
         SideMenuAction(
@@ -1679,6 +1531,9 @@ class _LibraryScreenState extends State<LibraryScreen>
         break;
       case 'tasks':
         await TaskCenterScreen.open(context);
+        break;
+      case 'storage':
+        await _openStorageAnalysis();
         break;
       case 'cloud':
         await Navigator.of(context).push<void>(
@@ -1728,15 +1583,17 @@ class _LibraryScreenState extends State<LibraryScreen>
             const SizedBox(height: 4),
             Text(
               '版本 $version',
-              style: TextStyle(
-                  color: AppTheme.textSecondary, fontSize: 12),
+              style: TextStyle(color: AppTheme.textSecondary, fontSize: 12),
             ),
             const SizedBox(height: 12),
             Text(
               '本地优先的复古游戏库与模拟器启动器：'
-              '游戏数据以 savedeck.toml 保存，可在多设备间同步。',
+              '游戏数据以 retroengine.toml 保存，可在多设备间同步。',
               style: TextStyle(
-                  color: AppTheme.textSecondary, fontSize: 12, height: 1.5),
+                color: AppTheme.textSecondary,
+                fontSize: 12,
+                height: 1.5,
+              ),
             ),
           ],
         ),
@@ -1746,6 +1603,20 @@ class _LibraryScreenState extends State<LibraryScreen>
             child: const Text('关闭'),
           ),
         ],
+      ),
+    );
+  }
+
+  /// 打开存储分析页：复用当前已加载的平台数据，避免重复扫描。
+  Future<void> _openStorageAnalysis() async {
+    if (_platforms.isEmpty) {
+      _showMessage('请先绑定游戏库');
+      return;
+    }
+    await Navigator.of(context).push<void>(
+      AppPageRoute<void>(
+        settings: const RouteSettings(name: 'storage-analysis'),
+        builder: (_) => StorageAnalysisScreen(libraries: _platforms),
       ),
     );
   }
@@ -1813,8 +1684,7 @@ class _LibraryScreenState extends State<LibraryScreen>
                     Text(
                       '当前目录：$_boundPath',
                       textAlign: TextAlign.center,
-                      style: TextStyle(
-                          color: AppTheme.accent, fontSize: 12),
+                      style: TextStyle(color: AppTheme.accent, fontSize: 12),
                     ),
                     const SizedBox(height: 6),
                     Text(
@@ -1829,12 +1699,13 @@ class _LibraryScreenState extends State<LibraryScreen>
                     ),
                   ] else
                     Text(
-                      '在「设置」中绑定 SaveDeck 游戏库总目录，\n即可自动识别各平台 ROM 与 savedeck.toml。',
+                      '在「设置」中绑定 SaveDeck 游戏库总目录，\n即可自动识别各平台 ROM 与 retroengine.toml。',
                       textAlign: TextAlign.center,
                       style: TextStyle(
-                          color: AppTheme.textSecondary,
-                          fontSize: 13,
-                          height: 1.6),
+                        color: AppTheme.textSecondary,
+                        fontSize: 13,
+                        height: 1.6,
+                      ),
                     ),
                   const SizedBox(height: 18),
                   FilledButton.icon(
@@ -1911,12 +1782,12 @@ class _LibraryScreenState extends State<LibraryScreen>
   }
 
   Widget _errorView() => AppErrorView(
-        title: '游戏库加载失败',
-        message: '请确认「所有文件访问权限」已开启，或到设置中重新选择游戏库目录。',
-        detail: _error,
-        onRetry: _load,
-        onViewLogs: () => showAppLogSheet(context),
-      );
+    title: '游戏库加载失败',
+    message: '请确认「所有文件访问权限」已开启，或到设置中重新选择游戏库目录。',
+    detail: _error,
+    onRetry: _load,
+    onViewLogs: () => showAppLogSheet(context),
+  );
 
   Widget _libraryView() {
     final platform = _platforms[_selected];
@@ -1936,7 +1807,7 @@ class _LibraryScreenState extends State<LibraryScreen>
           _statusBanner(
             icon: Icons.info_outline,
             color: AppTheme.accent,
-            text: '尚未建立 savedeck.toml，点击游戏搜刮后自动生成',
+            text: '尚未建立 retroengine.toml，点击游戏搜刮后自动生成',
             compact: compact,
           ),
         SizedBox(height: compact ? 2 : 6),
@@ -1949,20 +1820,26 @@ class _LibraryScreenState extends State<LibraryScreen>
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(Icons.videogame_asset_off_outlined,
-                            size: 44, color: AppTheme.textSecondary),
+                        Icon(
+                          Icons.videogame_asset_off_outlined,
+                          size: 44,
+                          color: AppTheme.textSecondary,
+                        ),
                         const SizedBox(height: 12),
                         Text(
                           platform.hasToml ? '该平台还没有游戏' : '未识别到 ROM 文件',
                           style: TextStyle(
-                              color: AppTheme.textSecondary, fontSize: 13),
+                            color: AppTheme.textSecondary,
+                            fontSize: 13,
+                          ),
                         ),
                         const SizedBox(height: 12),
                         FilledButton.tonal(
                           onPressed: _addRom,
                           style: FilledButton.styleFrom(
-                              foregroundColor: AppTheme.textPrimary,
-                              backgroundColor: AppTheme.subtleFill),
+                            foregroundColor: AppTheme.textPrimary,
+                            backgroundColor: AppTheme.subtleFill,
+                          ),
                           child: const Text('添加 ROM'),
                         ),
                       ],
@@ -1985,8 +1862,10 @@ class _LibraryScreenState extends State<LibraryScreen>
     return Padding(
       padding: EdgeInsets.fromLTRB(16, compact ? 2 : 4, 16, 0),
       child: GlassCard(
-        padding:
-            EdgeInsets.symmetric(horizontal: 12, vertical: compact ? 5 : 8),
+        padding: EdgeInsets.symmetric(
+          horizontal: 12,
+          vertical: compact ? 5 : 8,
+        ),
         radius: 12,
         child: Row(
           children: [
@@ -1997,8 +1876,7 @@ class _LibraryScreenState extends State<LibraryScreen>
                 text,
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                    color: AppTheme.textSecondary, fontSize: 12),
+                style: TextStyle(color: AppTheme.textSecondary, fontSize: 12),
               ),
             ),
           ],
@@ -2013,8 +1891,11 @@ class _LibraryScreenState extends State<LibraryScreen>
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(Icons.search_off_rounded,
-              size: 44, color: AppTheme.textSecondary),
+          Icon(
+            Icons.search_off_rounded,
+            size: 44,
+            color: AppTheme.textSecondary,
+          ),
           const SizedBox(height: 12),
           Text(
             '没有符合条件的游戏',
@@ -2024,15 +1905,17 @@ class _LibraryScreenState extends State<LibraryScreen>
           Text(
             _query.isEmpty ? '试试放宽筛选条件' : '换个关键词，或清除搜索与筛选',
             style: TextStyle(
-                color: AppTheme.textSecondary, fontSize: 12, height: 1.45),
+              color: AppTheme.textSecondary,
+              fontSize: 12,
+              height: 1.45,
+            ),
           ),
           const SizedBox(height: 12),
           TextButton.icon(
             onPressed: () {
-              _searchController.clear();
               setState(() {
                 _query = '';
-                _filter = const _GameFilter();
+                _filter = const GameQueryFilter();
               });
             },
             icon: const Icon(Icons.refresh_rounded, size: 16),
@@ -2045,8 +1928,7 @@ class _LibraryScreenState extends State<LibraryScreen>
 
   /// 虚拟分类（最近游玩 / 收藏）的内容视图：聚合跨平台游戏，统一用网格或列表。
   Widget _categoryView(String category) {
-    final source =
-        category == 'favorite' ? _favoriteGames() : _recentGames();
+    final source = category == 'favorite' ? _favoriteGames() : _recentGames();
     if (source.isEmpty) {
       return Center(
         child: Column(
@@ -2062,16 +1944,16 @@ class _LibraryScreenState extends State<LibraryScreen>
             const SizedBox(height: 12),
             Text(
               category == 'favorite' ? '还没有收藏游戏' : '还没有游玩记录',
-              style: TextStyle(
-                  color: AppTheme.textSecondary, fontSize: 13),
+              style: TextStyle(color: AppTheme.textSecondary, fontSize: 13),
             ),
             const SizedBox(height: 6),
             Text(
-              category == 'favorite'
-                  ? '在游戏详情页点击爱心即可收藏'
-                  : '启动游戏后会自动出现在这里',
+              category == 'favorite' ? '在游戏详情页点击爱心即可收藏' : '启动游戏后会自动出现在这里',
               style: TextStyle(
-                  color: AppTheme.textSecondary, fontSize: 12, height: 1.45),
+                color: AppTheme.textSecondary,
+                fontSize: 12,
+                height: 1.45,
+              ),
             ),
           ],
         ),
@@ -2081,32 +1963,18 @@ class _LibraryScreenState extends State<LibraryScreen>
     final games = _decorateGames(source);
     if (games.isEmpty) return _noMatchView();
 
-    if (_viewMode == 'list') {
-      return ListView.separated(
-        padding: EdgeInsets.fromLTRB(
-            12, 6, 12, AppTheme.bottomNavClearance + 12),
-        itemCount: games.length,
-        separatorBuilder: (_, __) => const SizedBox(height: 8),
-        itemBuilder: (context, index) {
-          final item = games[index];
-          return _gameRow(item.platform, item.game,
-              onTap: () => _onGameTap(item.platform, item.game),
-              onLongPress: () => _onGameLongPress(item.platform, item.game));
-        },
-      );
-    }
-
     // 分类视图不使用轮播（轮播是单平台组件），网格与轮播模式都回退为网格。
     return GridView.builder(
-      padding: EdgeInsets.fromLTRB(
-          12, 6, 12, AppTheme.bottomNavClearance + 12),
-      gridDelegate: _gridDelegate(context),
+      padding: EdgeInsets.fromLTRB(12, 6, 12, AppTheme.bottomNavClearance + 12),
+      gridDelegate: _gridDelegate(context, games),
       itemCount: games.length,
       itemBuilder: (context, index) {
         final item = games[index];
-        return _gameCard(item.platform, item.game,
-            onTap: () => _onGameTap(item.platform, item.game),
-            onLongPress: () => _onGameLongPress(item.platform, item.game));
+        return _gameCard(
+          item.platform,
+          item.game,
+          onTap: () => _openGame(item.platform, item.game),
+        );
       },
     );
   }
@@ -2114,7 +1982,8 @@ class _LibraryScreenState extends State<LibraryScreen>
   /// 按当前视图模式渲染游戏列表（搜索 / 筛选 / 排序在此统一生效）。
   Widget _gamesView(PlatformLibrary platform) {
     final games = _decorateGames(
-        platform.games.map((game) => _CategoryGame(platform, game)));
+      platform.games.map((game) => _CategoryGame(platform, game)),
+    );
 
     // 轮播是单平台组件，无法承载过滤结果；有搜索或筛选时回退为网格。
     final canUseCarousel = _viewMode == 'carousel' &&
@@ -2132,168 +2001,79 @@ class _LibraryScreenState extends State<LibraryScreen>
     }
     if (games.isEmpty) return _noMatchView();
 
-    if (_viewMode == 'list') {
-      return ListView.separated(
-        padding: EdgeInsets.fromLTRB(
-            12, 0, 12, AppTheme.bottomNavClearance + 12),
-        itemCount: games.length,
-        separatorBuilder: (_, __) => const SizedBox(height: 8),
-        itemBuilder: (context, index) {
-          final item = games[index];
-          return _gameRow(item.platform, item.game,
-              onTap: () => _onGameTap(item.platform, item.game),
-              onLongPress: () => _onGameLongPress(item.platform, item.game));
-        },
-      );
-    }
-
     return GridView.builder(
-      padding: EdgeInsets.fromLTRB(
-          12, 0, 12, AppTheme.bottomNavClearance + 12),
-      gridDelegate: _gridDelegate(context),
+      padding: EdgeInsets.fromLTRB(12, 0, 12, AppTheme.bottomNavClearance + 12),
+      gridDelegate: _gridDelegate(context, games),
       itemCount: games.length,
       itemBuilder: (context, index) {
         final item = games[index];
-        return _gameCard(item.platform, item.game,
-            onTap: () => _onGameTap(item.platform, item.game),
-            onLongPress: () => _onGameLongPress(item.platform, item.game));
+        return _gameCard(
+          item.platform,
+          item.game,
+          onTap: () => _openGame(item.platform, item.game),
+        );
       },
     );
   }
 
-  bool _isSelected(PlatformLibrary platform, GameEntry game) =>
-      _selectedKeys.contains(PlaytimeService.gameKeyOf(platform, game));
-
-  /// 网格断点：按宽度选择卡片密度，并按当前字号放大卡片高度，
-  /// 避免大字号下封面把标题挤掉、或在电视上信息过小。
-  SliverGridDelegate _gridDelegate(BuildContext context) {
+  /// 网格布局：按可用宽度决定列数，再按封面实际比例推导卡片尺寸。
+  ///
+  /// 卡片高度 = 封面区 + 文字区，封面区按本屏封面里最常见的宽高比换算，
+  /// 这样 GBA 的方图卡片就是正方形、PSP 的竖图卡片就更高，卡片贴合封面、
+  /// 四周不再出现留白；比例异常的个别封面仍用 `contain` 完整显示。
+  SliverGridDelegate _gridDelegate(
+    BuildContext context,
+    List<_CategoryGame> games,
+  ) {
     final width = MediaQuery.sizeOf(context).width;
-    final extent = width >= 900 ? 250.0 : (width >= 600 ? 215.0 : 200.0);
-    final scale =
-        MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 1.8);
-    return SliverGridDelegateWithMaxCrossAxisExtent(
-      maxCrossAxisExtent: extent,
-      mainAxisExtent: 238 + (scale - 1) * 70,
-      crossAxisSpacing: 10,
-      mainAxisSpacing: 10,
+    final scale = MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 1.8);
+    final count = width >= 1400
+        ? 7
+        : width >= 1100
+            ? 6
+            : width >= 860
+                ? 5
+                : width >= 640
+                    ? 4
+                    : width >= 420
+                        ? 3
+                        : 2;
+    const padding = 12.0;
+    const spacing = 10.0;
+    final tileWidth = (width - padding * 2 - spacing * (count - 1)) / count;
+    // 卡片内边距 8，封面区实际可用宽度要扣掉左右内边距。
+    final innerWidth = tileWidth - 16;
+    final coverHeight = innerWidth / _coverAspectOf(games);
+    final textHeight = 54 * scale;
+    return SliverGridDelegateWithFixedCrossAxisCount(
+      crossAxisCount: count,
+      mainAxisExtent: coverHeight + textHeight,
+      crossAxisSpacing: spacing,
+      mainAxisSpacing: spacing,
     );
   }
 
-  /// 批量选择模式的选中角标。
-  Widget _selectionBadge(bool selected) {
-    return Container(
-      width: 22,
-      height: 22,
-      decoration: BoxDecoration(
-        color: selected ? AppTheme.accent : Colors.black.withValues(alpha: 0.35),
-        shape: BoxShape.circle,
-        border: Border.all(color: Colors.white.withValues(alpha: 0.9)),
-      ),
-      child: Icon(
-        // 形状（对勾 / 空心圈）已能区分选中态，颜色只作辅助。
-        selected ? Icons.check_rounded : Icons.circle_outlined,
-        size: 14,
-        color: selected ? AppTheme.onAccent : Colors.white,
-      ),
-    );
-  }
+  /// 当前列表封面的代表比例（带缓存，避免每次重建都读文件头）。
+  String? _aspectKey;
+  double _aspectValue = CoverAspect.fallback;
 
-  Widget _gameRow(PlatformLibrary platform, GameEntry game,
-      {required VoidCallback onTap, VoidCallback? onLongPress}) {
-    final name = game.name.isEmpty ? game.file : game.name;
-    final developer = game.developer;
-    final releaseDate = game.releaseDate;
-    final cover = _coverPathOf(platform, game);
-    final selected = _isSelected(platform, game);
-
-    return GlassCard(
-      onTap: onTap,
-      onLongPress: onLongPress,
-      borderColor: selected ? AppTheme.accent : null,
-      onFocusChange: (focused) => _onGameFocus(platform, game, focused),
-      padding: const EdgeInsets.all(10),
-      child: Row(
-        children: [
-          ClipRRect(
-            borderRadius: BorderRadius.circular(10),
-            child: SizedBox(
-              width: 46,
-              height: 60,
-              child: cover != null
-                  ? DecodedFileImage(
-                      cover,
-                      displayWidth: 46,
-                      displayHeight: 60,
-                      fit: BoxFit.cover,
-                      gaplessPlayback: true,
-                      errorBuilder: (_, __, ___) => _coverPlaceholder(),
-                    )
-                  : _coverPlaceholder(),
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                      color: AppTheme.textPrimary,
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  [
-                    if (developer != null && developer.isNotEmpty) developer,
-                    if (releaseDate != null && releaseDate.isNotEmpty)
-                      releaseDate,
-                  ].join(' · '),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                      color: AppTheme.textSecondary, fontSize: 11),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  game.file,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                      color: AppTheme.textSecondary, fontSize: 11),
-                ),
-                if (_playSecondsOf(platform, game) > 0) ...[
-                  const SizedBox(height: 6),
-                  Row(
-                    children: [
-                      Icon(Icons.schedule_rounded,
-                          size: 13, color: AppTheme.accent),
-                      const SizedBox(width: 4),
-                      Text(
-                        '累计 ${PlayTimeFormat.compact(_playSecondsOf(platform, game))}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                            color: AppTheme.textSecondary, fontSize: 11),
-                      ),
-                    ],
-                  ),
-                ],
-              ],
-            ),
-          ),
-          if (_selecting)
-            _selectionBadge(selected)
-          else
-            Icon(Icons.chevron_right,
-                size: 18, color: AppTheme.textSecondary),
-        ],
-      ),
+  double _coverAspectOf(List<_CategoryGame> games) {
+    if (games.isEmpty) return CoverAspect.fallback;
+    final key = StringBuffer()
+      ..write(games.length)
+      ..write('|')
+      ..write(games.first.platform.directory)
+      ..write('|')
+      ..write(games.first.game.cover)
+      ..write('|')
+      ..write(games.last.game.cover);
+    final value = key.toString();
+    if (value == _aspectKey) return _aspectValue;
+    _aspectKey = value;
+    _aspectValue = CoverAspect.dominant(
+      games.map((item) => _coverPathOf(item.platform, item.game)),
     );
+    return _aspectValue;
   }
 
   /// 解析封面文件路径，缺失时返回 null。
@@ -2304,117 +2084,29 @@ class _LibraryScreenState extends State<LibraryScreen>
     return File(path).existsSync() ? path : null;
   }
 
-  Widget _gameCard(PlatformLibrary platform, GameEntry game,
-      {required VoidCallback onTap, VoidCallback? onLongPress}) {
-    final name = game.name.isEmpty ? game.file : game.name;
-    final developer = game.developer;
-    final releaseDate = game.releaseDate;
-    final cover = _coverPathOf(platform, game);
-    final selected = _isSelected(platform, game);
-
-    return GlassCard(
+  Widget _gameCard(
+    PlatformLibrary platform,
+    GameEntry game, {
+    required VoidCallback onTap,
+  }) {
+    return GameGridCard(
+      platform: platform,
+      game: game,
+      coverPath: _coverPathOf(platform, game),
+      playSeconds: _playSecondsOf(platform, game),
       onTap: onTap,
-      onLongPress: onLongPress,
-      borderColor: selected ? AppTheme.accent : null,
       onFocusChange: (focused) => _onGameFocus(platform, game, focused),
-      padding: const EdgeInsets.all(8),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Expanded(
-            // 用实际约束计算解码尺寸：网格封面只按卡片大小解码，
-            // 不再把高分辨率盒图整张读入内存。
-            child: LayoutBuilder(
-              builder: (context, constraints) => ClipRRect(
-                borderRadius: BorderRadius.circular(10),
-                child: SizedBox(
-                  width: double.infinity,
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      cover != null
-                          ? DecodedFileImage(
-                              cover,
-                              displayWidth: constraints.maxWidth,
-                              displayHeight: constraints.maxHeight,
-                              fit: BoxFit.cover,
-                              gaplessPlayback: true,
-                              errorBuilder: (_, __, ___) =>
-                                  _coverPlaceholder(),
-                            )
-                          : _coverPlaceholder(),
-                      if (cover == null)
-                        const Positioned(
-                          left: 8,
-                          top: 8,
-                          child: _Badge(text: '待搜刮'),
-                        ),
-                      if (!_selecting)
-                        Positioned(
-                          left: 6,
-                          bottom: 6,
-                          child: _FavoriteButton(
-                              platform: platform, game: game),
-                        ),
-                      if (_selecting)
-                        Positioned(
-                          right: 6,
-                          top: 6,
-                          child: _selectionBadge(selected),
-                        )
-                      else if (_playSecondsOf(platform, game) > 0)
-                        Positioned(
-                          right: 6,
-                          top: 6,
-                          child: _PlaytimePill(
-                            seconds: _playSecondsOf(platform, game),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            name,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-                color: AppTheme.textPrimary,
-                fontSize: 13,
-                fontWeight: FontWeight.w600),
-          ),
-          const SizedBox(height: 3),
-          Text(
-            [
-              if (developer != null && developer.isNotEmpty) developer,
-              if (releaseDate != null && releaseDate.isNotEmpty) releaseDate,
-            ].join(' · '),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style:
-                TextStyle(color: AppTheme.textSecondary, fontSize: 11),
-          ),
-        ],
-      ),
     );
   }
 
-  Widget _coverPlaceholder() => Container(
-        color: AppTheme.subtleFill,
-        child: Center(
-          child: Icon(Icons.gamepad_outlined,
-              size: 32, color: AppTheme.textSecondary),
-        ),
-      );
-
   Future<void> _openGame(PlatformLibrary platform, GameEntry game) async {
     final result = await Navigator.of(context).push<bool>(
-      AppPageRoute(builder: (_) => GameDetailScreen(platform: platform, game: game)),
+      AppPageRoute(
+        builder: (_) => GameDetailScreen(platform: platform, game: game),
+      ),
     );
-    if (result == true) await _load();
+    // 详情页的修改已就地写回并调用 markChanged，无需整库重扫。
+    if (result == true) await _loadStats();
   }
 
   Future<void> _addRom() async {
@@ -2428,9 +2120,36 @@ class _LibraryScreenState extends State<LibraryScreen>
           mode: FileBrowserMode.file,
           title: '选择 ROM 文件',
           extensions: const <String>[
-            'nes', 'fc', 'sfc', 'snes', 'gb', 'gbc', 'gba', 'n64', 'nds', '3ds',
-            'zip', '7z', 'iso', 'bin', 'cue', 'chd', 'pbp', 'cso', 'md', 'gen',
-            'sms', 'gg', 'pce', 'gcm', 'rvz', 'a26', 'vpk', 'wbfs', 'gdi', 'fds',
+            'nes',
+            'fc',
+            'sfc',
+            'snes',
+            'gb',
+            'gbc',
+            'gba',
+            'n64',
+            'nds',
+            '3ds',
+            'zip',
+            '7z',
+            'iso',
+            'bin',
+            'cue',
+            'chd',
+            'pbp',
+            'cso',
+            'md',
+            'gen',
+            'sms',
+            'gg',
+            'pce',
+            'gcm',
+            'rvz',
+            'a26',
+            'vpk',
+            'wbfs',
+            'gdi',
+            'fds',
           ],
         ),
       ),
@@ -2440,7 +2159,10 @@ class _LibraryScreenState extends State<LibraryScreen>
     final targetPlatform = await _selectPlatform(romPath);
     if (targetPlatform == null) return;
 
-    final relative = await LibraryService.copyRomToPlatform(romPath, targetPlatform);
+    final relative = await LibraryService.copyRomToPlatform(
+      romPath,
+      targetPlatform,
+    );
     final generateId = await PreferencesService.autoId;
     final entry = GameEntry(
       name: LibraryService.gameNameFromRom(romPath),
@@ -2461,7 +2183,7 @@ class _LibraryScreenState extends State<LibraryScreen>
           ),
         ),
       );
-      if (result == true) await _load();
+      if (result == true) await _loadStats();
     }
   }
 
@@ -2479,8 +2201,14 @@ class _LibraryScreenState extends State<LibraryScreen>
           children: [
             Padding(
               padding: EdgeInsets.all(16),
-              child: Text('选择目标平台',
-                  style: TextStyle(color: AppTheme.textPrimary, fontSize: 16, fontWeight: FontWeight.w600)),
+              child: Text(
+                '选择目标平台',
+                style: TextStyle(
+                  color: AppTheme.textPrimary,
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
             ),
             Flexible(
               child: ListView.builder(
@@ -2488,16 +2216,32 @@ class _LibraryScreenState extends State<LibraryScreen>
                 itemCount: _platforms.length,
                 itemBuilder: (context, index) {
                   final platform = _platforms[index];
-                  final recommend = platform.platform.toUpperCase() == guessed?.toUpperCase();
+                  final recommend =
+                      platform.platform.toUpperCase() == guessed?.toUpperCase();
                   return ListTile(
-                    leading: Icon(Icons.folder_outlined, color: AppTheme.accent),
-                    title: Text(platform.platform,
-                        style: TextStyle(color: AppTheme.textPrimary)),
+                    leading: Icon(
+                      Icons.folder_outlined,
+                      color: AppTheme.accent,
+                    ),
+                    title: Text(
+                      platform.platform,
+                      style: TextStyle(color: AppTheme.textPrimary),
+                    ),
                     subtitle: recommend
-                        ? Text('根据扩展名推荐',
-                            style: TextStyle(color: AppTheme.success, fontSize: 11))
-                        : Text('${platform.games.length} 款游戏',
-                            style: TextStyle(color: AppTheme.textSecondary, fontSize: 11)),
+                        ? Text(
+                            '根据扩展名推荐',
+                            style: TextStyle(
+                              color: AppTheme.success,
+                              fontSize: 11,
+                            ),
+                          )
+                        : Text(
+                            '${platform.games.length} 款游戏',
+                            style: TextStyle(
+                              color: AppTheme.textSecondary,
+                              fontSize: 11,
+                            ),
+                          ),
                     onTap: () => Navigator.pop(context, platform),
                   );
                 },
@@ -2518,89 +2262,3 @@ class _CategoryGame {
   const _CategoryGame(this.platform, this.game);
 }
 
-/// 封面左上角的角标。
-class _Badge extends StatelessWidget {
-  final String text;
-
-  const _Badge({required this.text});
-
-  @override
-  Widget build(BuildContext context) {
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: AppTheme.accent,
-        borderRadius: BorderRadius.all(Radius.circular(6)),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-        child: Text(text,
-            style: TextStyle(color: AppTheme.onAccent, fontSize: 11)),
-      ),
-    );
-  }
-}
-
-/// 网格卡片封面上的收藏爱心按钮，点击切换收藏并即时刷新。
-class _FavoriteButton extends StatelessWidget {
-  final PlatformLibrary platform;
-  final GameEntry game;
-
-  const _FavoriteButton({required this.platform, required this.game});
-
-  @override
-  Widget build(BuildContext context) {
-    final service = FavoritesService.instance;
-    return AnimatedBuilder(
-      animation: service,
-      builder: (context, _) {
-        final key = FavoritesService.gameKeyOf(platform, game);
-        final favorite = service.isFavorite(key);
-        return Material(
-          color: Colors.black.withValues(alpha: 0.36),
-          shape: const CircleBorder(),
-          child: InkWell(
-            customBorder: const CircleBorder(),
-            onTap: () => service.toggle(key),
-            child: Padding(
-              padding: const EdgeInsets.all(5),
-              child: Icon(
-                favorite ? Icons.favorite : Icons.favorite_border,
-                size: 15,
-                color: favorite ? const Color(0xFFE06A6A) : Colors.white,
-              ),
-            ),
-          ),
-        );
-      },
-    );
-  }
-}
-
-/// 网格卡片封面上的累计游玩时长角标。
-class _PlaytimePill extends StatelessWidget {
-  final int seconds;
-
-  const _PlaytimePill({required this.seconds});
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-      decoration: BoxDecoration(
-        color: Colors.black.withValues(alpha: 0.42),
-        borderRadius: BorderRadius.circular(999),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const Icon(Icons.schedule_rounded, size: 11, color: Colors.white),
-          const SizedBox(width: 3),
-          Text(
-            PlayTimeFormat.compact(seconds),
-            style: const TextStyle(color: Colors.white, fontSize: 11),
-          ),
-        ],
-      ),
-    );
-  }
-}

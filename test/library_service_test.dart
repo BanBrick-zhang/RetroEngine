@@ -2,8 +2,8 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
-import 'package:savedeck_toolkit/models/library.dart';
-import 'package:savedeck_toolkit/services/library_service.dart';
+import 'package:retroengine/models/library.dart';
+import 'package:retroengine/services/library_service.dart';
 
 void main() {
   late Directory root;

@@ -1,7 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:savedeck_toolkit/models/library.dart';
-import 'package:savedeck_toolkit/services/favorites_service.dart';
+import 'package:retroengine/models/library.dart';
+import 'package:retroengine/services/favorites_service.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();

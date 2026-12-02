@@ -1,14 +1,23 @@
-import 'package:flutter/material.dart';
+import 'dart:io';
 
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+
+import '../models/gamepad_binding.dart';
 import '../models/resource_fields.dart';
+import '../services/gamepad_binding_service.dart';
+import '../services/library_controller.dart';
 import '../services/library_service.dart';
 import '../services/preferences_service.dart';
 import '../services/screenscraper_service.dart';
-import '../services/version_service.dart';
+import '../services/settings_backup_service.dart';
 import '../theme.dart';
 import '../theme_controller.dart';
 import '../widgets/app_toast.dart';
 import '../widgets/permission_dialog.dart';
+import '../widgets/settings/settings_nav.dart';
 import 'file_browser_screen.dart';
 import 'library_edit_screen.dart';
 
@@ -37,14 +46,19 @@ class _SettingsScreenState extends State<SettingsScreen>
   bool _renameMedia = true;
   bool _showRecentCategory = true;
   bool _showFavoriteCategory = true;
-  bool _backgroundMotion = true;
-  bool _reduceMotion = false;
+  MotionLevel _motion = MotionLevel.full;
+  GamepadBindings _bindings = GamepadBindings.defaults;
   String _gamepadHint = 'auto';
   bool _obscure = true;
   bool _obscureDev = true;
   bool _testing = false;
   int _videoDelay = 2;
-  String _version = '加载中…';
+
+  /// 主界面自定义背景图的绝对路径；null 表示使用默认背景。
+  String? _backgroundImage;
+
+  /// 当前分组，默认落在「游戏库」——首次配置完向导后回来最常看的状态。
+  SettingsGroup _group = SettingsGroup.library;
 
   /// 是否因缺少权限而等待用户从系统设置返回后自动继续选择目录。
   bool _pendingPick = false;
@@ -99,16 +113,18 @@ class _SettingsScreenState extends State<SettingsScreen>
     final renameMedia = await PreferencesService.renameMediaOnSave;
     final showRecent = await PreferencesService.showRecentCategory;
     final showFavorite = await PreferencesService.showFavoriteCategory;
-    final backgroundMotion = await PreferencesService.backgroundMotion;
-    final reduceMotion = await PreferencesService.reduceMotion;
+    final motion = MotionLevel.fromId(await PreferencesService.motionLevel);
+    final bindings = await GamepadBindingService.instance.load();
     final gamepadHint = await PreferencesService.gamepadHint;
     final translateKey = await PreferencesService.translateKey;
     final videoDelay = await PreferencesService.videoAutoPlayDelay;
-    final version = await VersionService.load();
+    final backgroundImage = await PreferencesService.backgroundImage;
     if (!mounted) return;
-    // 偏好是权威值：以它为准确保全局开关与设置页展示一致。
-    AppTheme.backgroundMotion.value = backgroundMotion;
-    AppTheme.reduceMotion.value = reduceMotion;
+    // 偏好是权威值：以它为准，避免全局状态与设置页展示不一致。
+    ThemeController.instance.motionLevel = motion;
+    AppTheme.motionScale.value = motion.scale;
+    AppTheme.reduceMotion.value = motion.disablesAnimation;
+    AppTheme.backgroundMotion.value = motion == MotionLevel.full;
     setState(() {
       _libraryPath = path;
       _devIdController.text = devId;
@@ -124,41 +140,176 @@ class _SettingsScreenState extends State<SettingsScreen>
       _renameMedia = renameMedia;
       _showRecentCategory = showRecent;
       _showFavoriteCategory = showFavorite;
-      _backgroundMotion = backgroundMotion;
-      _reduceMotion = reduceMotion;
+      _motion = motion;
+      _bindings = bindings;
       _gamepadHint = gamepadHint;
       _videoDelay = videoDelay;
-      _version = version;
+      _backgroundImage = backgroundImage;
     });
+    // 背景图是全局状态，由主界面背景直接监听，改完立即生效。
+    AppTheme.backgroundImage.value = backgroundImage;
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: AppTheme.background,
-      appBar: AppBar(title: const Text('设置')),
+      appBar: AppBar(
+        title: const Text('设置'),
+        actions: [
+          IconButton(
+            tooltip: '恢复默认设置',
+            onPressed: _restoreDefaults,
+            icon: const Icon(Icons.settings_backup_restore),
+          ),
+        ],
+      ),
       body: SafeArea(
         child: AppTheme.backdrop(
-          child: ListView(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 110),
-          children: [
-            _libraryCard(),
-            const SizedBox(height: 14),
-            _appearanceCard(),
-            const SizedBox(height: 14),
-            _accountCard(),
-            const SizedBox(height: 14),
-            _translateCard(),
-            const SizedBox(height: 14),
-            _optionsCard(),
-            const SizedBox(height: 14),
-            _detailCard(),
-            const SizedBox(height: 14),
-            _aboutCard(),
-          ],
-        ),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              // 宽屏（平板 / 横屏）用左侧分组栏，窄屏用横向分组条，
+              // 360dp 竖屏下不牺牲正文宽度。
+              final wide = constraints.maxWidth >= 700;
+              final content = _contentList(showStrip: !wide);
+              if (!wide) return content;
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SizedBox(
+                    width: 188,
+                    child: SettingsGroupRail(
+                      value: _group,
+                      onChanged: (value) => setState(() => _group = value),
+                    ),
+                  ),
+                  Expanded(child: content),
+                ],
+              );
+            },
+          ),
         ),
       ),
+    );
+  }
+
+  Widget _contentList({required bool showStrip}) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // 设置卡片大多只有一两行，单列排布会把纵向空间全部浪费在留白上。
+        // 宽度足够时改为双列：矮卡片并排，长卡片（带路径、列表、多按钮）仍独占整行。
+        final twoColumn = constraints.maxWidth >= 640;
+        return ListView(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 110),
+          children: [
+            if (showStrip)
+              SettingsGroupStrip(
+                value: _group,
+                onChanged: (value) => setState(() => _group = value),
+              ),
+            ..._layoutCards(_groupCards(), twoColumn: twoColumn),
+          ],
+        );
+      },
+    );
+  }
+
+  /// 当前分组对应的卡片（不含间距，由 [_layoutCards] 统一排布）。
+  List<_SettingCard> _groupCards() {
+    switch (_group) {
+      case SettingsGroup.library:
+        return [
+          _SettingCard(_libraryCard(), fullWidth: true, weight: 6),
+        ];
+      case SettingsGroup.appearance:
+        return [
+          _SettingCard(_appearanceCard(), weight: 9),
+          _SettingCard(_motionCard(), weight: 4),
+          // 按键映射是一长串列表，双列会挤到换行，独占整行。
+          _SettingCard(_gamepadCard(), fullWidth: true, weight: 8),
+        ];
+      case SettingsGroup.scrape:
+        return [
+          _SettingCard(_accountCard(), weight: 5),
+          _SettingCard(_translateCard(), weight: 5),
+          _SettingCard(_optionsCard(), fullWidth: true, weight: 9),
+        ];
+      case SettingsGroup.detail:
+        return [
+          _SettingCard(_detailCard(), fullWidth: true, weight: 6),
+        ];
+      case SettingsGroup.advanced:
+        return [
+          _SettingCard(_backupCard(), weight: 5),
+        ];
+    }
+  }
+
+  /// 把卡片排成单列或双列。
+  ///
+  /// 双列时只对相邻的「矮卡片」并排：遇到 [fullWidth] 卡片先结束当前双列块，
+  /// 再输出整行卡片，保持原有先后顺序。
+  List<Widget> _layoutCards(
+    List<_SettingCard> cards, {
+    required bool twoColumn,
+  }) {
+    if (!twoColumn) {
+      return [
+        for (var i = 0; i < cards.length; i++) ...[
+          if (i > 0) const SizedBox(height: 14),
+          cards[i].child,
+        ],
+      ];
+    }
+    final out = <Widget>[];
+    var pending = <_SettingCard>[];
+    void flush() {
+      if (pending.isEmpty) return;
+      if (out.isNotEmpty) out.add(const SizedBox(height: 14));
+      out.add(_twoColumnRow(pending));
+      pending = <_SettingCard>[];
+    }
+
+    for (final card in cards) {
+      if (card.fullWidth) {
+        flush();
+        if (out.isNotEmpty) out.add(const SizedBox(height: 14));
+        out.add(card.child);
+      } else {
+        pending.add(card);
+      }
+    }
+    flush();
+    return out;
+  }
+
+  /// 双列块：按估算高度把卡片分到较矮的一列，避免一列很长、另一列空荡。
+  Widget _twoColumnRow(List<_SettingCard> cards) {
+    final columns = <List<_SettingCard>>[<_SettingCard>[], <_SettingCard>[]];
+    final heights = <int>[0, 0];
+    for (final card in cards) {
+      final target = heights[0] <= heights[1] ? 0 : 1;
+      columns[target].add(card);
+      heights[target] += card.weight;
+    }
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        for (var i = 0; i < columns.length; i++) ...[
+          if (i > 0) const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (var j = 0; j < columns[i].length; j++) ...[
+                  if (j > 0) const SizedBox(height: 14),
+                  columns[i][j].child,
+                ],
+              ],
+            ),
+          ),
+        ],
+      ],
     );
   }
 
@@ -361,8 +512,450 @@ class _SettingsScreenState extends State<SettingsScreen>
           style: TextStyle(
               color: AppTheme.textSecondary, fontSize: 12, height: 1.5),
         ),
+        const SizedBox(height: 16),
+        _appearanceLabel('主界面背景图'),
+        const SizedBox(height: 8),
+        Text(
+          _backgroundImage == null
+              ? '当前使用默认渐变背景。可选一张自己的图片铺满主界面。'
+              : '已使用自定义图片：自动铺满全屏，并做虚化压暗，不遮挡卡片与文字。',
+          style: TextStyle(
+              color: AppTheme.textSecondary, fontSize: 12, height: 1.5),
+        ),
+        // 设置页看不到主界面，这里给一张缩略图确认当前选中的是哪张。
+        if (_backgroundImage != null) ...[
+          const SizedBox(height: 8),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(10),
+            child: SizedBox(
+              height: 64,
+              width: double.infinity,
+              child: Image.file(
+                File(_backgroundImage!),
+                // 缩略图按显示宽度解码，避免为了 64 高的预览解码整张大图。
+                cacheWidth: 640,
+                fit: BoxFit.cover,
+                errorBuilder: (_, __, ___) =>
+                    ColoredBox(color: AppTheme.subtleFill),
+              ),
+            ),
+          ),
+        ],
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            OutlinedButton.icon(
+              onPressed: _pickBackgroundImage,
+              icon: const Icon(Icons.image_outlined, size: 16),
+              label: Text(_backgroundImage == null ? '选择图片' : '更换图片'),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: AppTheme.textPrimary,
+                side: BorderSide(color: AppTheme.border),
+              ),
+            ),
+            if (_backgroundImage != null)
+              TextButton.icon(
+                onPressed: _clearBackgroundImage,
+                icon: const Icon(Icons.close, size: 16),
+                label: const Text('恢复默认'),
+              ),
+          ],
+        ),
       ],
     );
+  }
+
+  /// 选择自定义主界面背景图：拷贝到应用私有目录后写入偏好并立即生效。
+  Future<void> _pickBackgroundImage() async {
+    final root = await LibraryService.defaultRoot();
+    if (!mounted) return;
+    // 再次选择时从上次图片所在目录开始，通常就是用户放壁纸的地方。
+    final current = _backgroundImage == null ? null : File(_backgroundImage!);
+    final start = current != null && current.parent.existsSync()
+        ? current.parent.path
+        : root;
+    final picked = await Navigator.of(context).push<String>(
+      AppPageRoute(
+        builder: (_) => FileBrowserScreen(
+          initialPath: start,
+          mode: FileBrowserMode.file,
+          extensions: const <String>['jpg', 'jpeg', 'png', 'webp'],
+          title: '选择背景图片',
+        ),
+      ),
+    );
+    if (picked == null || !mounted) return;
+    try {
+      // 拷贝到应用私有目录：原图被移动或删除后背景仍然可用。
+      final dir = await getApplicationSupportDirectory();
+      final target = Directory(p.join(dir.path, 'background'));
+      await target.create(recursive: true);
+      final ext = p.extension(picked).toLowerCase();
+      // 固定文件名，换图直接覆盖，不在私有目录堆积旧副本。
+      final file = File(
+        p.join(target.path, ext.isEmpty ? 'main.png' : 'main$ext'),
+      );
+      await File(picked).copy(file.path);
+      // 换了扩展名时旧副本会留在同一目录，顺手清掉。
+      final previous = _backgroundImage;
+      if (previous != null && previous != file.path) {
+        try {
+          await File(previous).delete();
+        } catch (_) {}
+      }
+      await PreferencesService.setBackgroundImage(file.path);
+      AppTheme.backgroundImage.value = file.path;
+      if (!mounted) return;
+      setState(() => _backgroundImage = file.path);
+      _showMessage('背景图已更新');
+    } catch (e) {
+      if (mounted) _showMessage('设置背景图失败：$e');
+    }
+  }
+
+  /// 清除自定义背景图，回到默认渐变背景。
+  Future<void> _clearBackgroundImage() async {
+    final previous = _backgroundImage;
+    await PreferencesService.setBackgroundImage(null);
+    AppTheme.backgroundImage.value = null;
+    if (previous != null) {
+      // 副本只服务背景图，删掉即可；失败也无副作用。
+      try {
+        await File(previous).delete();
+      } catch (_) {}
+    }
+    if (!mounted) return;
+    setState(() => _backgroundImage = null);
+    _showMessage('已恢复默认背景');
+  }
+
+  /// 动效强度：完整 / 均衡 / 精简 / 关闭，修改立即作用于全局动画。
+  Widget _motionCard() {
+    final controller = ThemeController.instance;
+    return GlassExpansionCard(
+      title: '动效强度',
+      icon: Icons.animation,
+      children: [
+        Text(
+          '统一控制页面转场、背景光斑与加载动画。修改立即生效，'
+          '「关闭」后所有动画一步到位，适合晕动症或低性能设备。',
+          style: TextStyle(
+              color: AppTheme.textSecondary, fontSize: 12, height: 1.5),
+        ),
+        const SizedBox(height: 12),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final level in MotionLevel.values)
+              GlassChip(
+                label: level.label,
+                selected: _motion == level,
+                onTap: () async {
+                  await controller.setMotionLevel(level);
+                  if (!mounted) return;
+                  setState(() => _motion = level);
+                },
+              ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        Text(
+          _motion.description,
+          style: TextStyle(
+              color: AppTheme.textSecondary, fontSize: 12, height: 1.5),
+        ),
+      ],
+    );
+  }
+
+  /// 手柄按键映射：每个动作可单独重新绑定，立即生效。
+  Widget _gamepadCard() {
+    return GlassExpansionCard(
+      title: '手柄按键映射',
+      icon: Icons.sports_esports_outlined,
+      children: [
+        Text(
+          '点击「重新绑定」后按下手柄或键盘上的目标按键即可。'
+          '映射保存后立即生效，无需重启；键盘的 Enter / Esc 等默认操作仍然保留。',
+          style: TextStyle(
+              color: AppTheme.textSecondary, fontSize: 12, height: 1.5),
+        ),
+        const SizedBox(height: 6),
+        for (final action in GamepadAction.values)
+          _bindingRow(action),
+        const SizedBox(height: 6),
+        Row(
+          children: [
+            TextButton.icon(
+              onPressed: _bindings.isDefault ? null : _resetBindings,
+              icon: const Icon(Icons.restore, size: 16),
+              label: const Text('恢复默认映射'),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _bindingRow(GamepadAction action) {
+    final key = _bindings.keyOf(action);
+    return Padding(
+      padding: const EdgeInsets.only(top: 10),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  action.label,
+                  style: TextStyle(
+                    color: AppTheme.textPrimary,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  action.description,
+                  style: TextStyle(
+                      color: AppTheme.textSecondary, fontSize: 11),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            decoration: BoxDecoration(
+              color: AppTheme.subtleFill,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: AppTheme.border),
+            ),
+            child: Text(
+              GamepadBindings.labelOf(key),
+              style: TextStyle(
+                color: AppTheme.textPrimary,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+          const SizedBox(width: 4),
+          TextButton(
+            onPressed: () => _rebind(action),
+            child: const Text('重新绑定'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _rebind(GamepadAction action) async {
+    final key = await showDialog<LogicalKeyboardKey>(
+      context: context,
+      builder: (_) => GamepadRebindDialog(action: action),
+    );
+    if (key == null || !mounted) return;
+    final next = _bindings.rebind(action, key);
+    await GamepadBindingService.instance.save(next);
+    if (!mounted) return;
+    setState(() => _bindings = next);
+    _showMessage('「${action.label}」已绑定到 ${GamepadBindings.labelOf(key)}');
+  }
+
+  Future<void> _resetBindings() async {
+    await GamepadBindingService.instance.reset();
+    if (!mounted) return;
+    setState(() => _bindings = GamepadBindingService.instance.bindings);
+    _showMessage('手柄映射已恢复默认');
+  }
+
+  /// 配置备份：导出 / 导入 / 恢复默认。
+  Widget _backupCard() {
+    return GlassExpansionCard(
+      title: '配置备份',
+      icon: Icons.save_outlined,
+      children: [
+        Text(
+          '只备份外观与行为设置（主题、字号、动效、手柄映射、搜刮选项等）。'
+          '账号密码、WebDAV 密码与库目录属于设备数据，不会随配置导出。',
+          style: TextStyle(
+              color: AppTheme.textSecondary, fontSize: 12, height: 1.5),
+        ),
+        const SizedBox(height: 12),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            FilledButton.tonalIcon(
+              onPressed: _exportSettings,
+              icon: const Icon(Icons.ios_share, size: 16),
+              label: const Text('导出配置'),
+              style: FilledButton.styleFrom(
+                foregroundColor: AppTheme.textPrimary,
+                backgroundColor: AppTheme.subtleFill,
+              ),
+            ),
+            OutlinedButton.icon(
+              onPressed: _importSettingsFromFile,
+              icon: const Icon(Icons.file_open_outlined, size: 16),
+              label: const Text('从文件导入'),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: AppTheme.textPrimary,
+                side: BorderSide(color: AppTheme.border),
+              ),
+            ),
+            OutlinedButton.icon(
+              onPressed: _importSettingsFromClipboard,
+              icon: const Icon(Icons.content_paste, size: 16),
+              label: const Text('从剪贴板导入'),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: AppTheme.textPrimary,
+                side: BorderSide(color: AppTheme.border),
+              ),
+            ),
+            TextButton.icon(
+              onPressed: _restoreDefaults,
+              icon: const Icon(Icons.settings_backup_restore, size: 16),
+              label: const Text('恢复默认'),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Future<void> _exportSettings() async {
+    try {
+      final path = await SettingsBackupService.exportToFile();
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (context) => AlertDialog(
+          backgroundColor: AppTheme.surface,
+          title: Text('配置已导出',
+              style: TextStyle(color: AppTheme.textPrimary, fontSize: 17)),
+          content: SelectableText(
+            '已保存到：\n$path\n\n可复制该文件到其它设备，在「从文件导入」中选择它。',
+            style: TextStyle(
+                color: AppTheme.textSecondary, fontSize: 13, height: 1.6),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('知道了'),
+            ),
+          ],
+        ),
+      );
+    } catch (e) {
+      if (mounted) _showMessage('导出失败：$e');
+    }
+  }
+
+  Future<void> _importSettingsFromFile() async {
+    final root = await LibraryService.defaultRoot();
+    if (!mounted) return;
+    final path = await Navigator.of(context).push<String>(
+      AppPageRoute(
+        builder: (_) => FileBrowserScreen(
+          initialPath: root,
+          mode: FileBrowserMode.file,
+          extensions: const <String>['json'],
+          title: '选择配置文件',
+        ),
+      ),
+    );
+    if (path == null || !mounted) return;
+    try {
+      final text = await File(path).readAsString();
+      await _applyImport(text);
+    } catch (e) {
+      if (mounted) _showMessage('导入失败：$e');
+    }
+  }
+
+  Future<void> _importSettingsFromClipboard() async {
+    final controller = TextEditingController();
+    final text = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: AppTheme.surface,
+        title: Text('粘贴配置 JSON',
+            style: TextStyle(color: AppTheme.textPrimary, fontSize: 17)),
+        content: TextField(
+          controller: controller,
+          maxLines: 8,
+          style: TextStyle(color: AppTheme.textPrimary, fontSize: 12),
+          decoration: const InputDecoration(
+            hintText: '粘贴导出的 JSON 内容',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, controller.text),
+            child: const Text('导入'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (text == null || text.trim().isEmpty || !mounted) return;
+    await _applyImport(text);
+  }
+
+  Future<void> _applyImport(String text) async {
+    try {
+      final applied = await SettingsBackupService.importJson(text);
+      if (!mounted) return;
+      await _load();
+      _showMessage('已导入 $applied 项设置');
+    } catch (e) {
+      if (mounted) _showMessage('导入失败：$e');
+    }
+  }
+
+  Future<void> _restoreDefaults() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: AppTheme.surface,
+        title: Text('恢复默认设置？',
+            style: TextStyle(color: AppTheme.textPrimary, fontSize: 17)),
+        content: Text(
+          '将重置主题、字号、动效、手柄映射、搜刮选项与详情页字段等外观与行为设置。'
+          '游戏库目录、账号凭据、收藏与游玩统计不受影响。',
+          style: TextStyle(
+              color: AppTheme.textSecondary, fontSize: 13, height: 1.6),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('恢复默认'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    await SettingsBackupService.restoreDefaults();
+    if (!mounted) return;
+    await ThemeController.instance.load();
+    await _load();
+    _showMessage('已恢复默认设置');
   }
 
   Widget _appearanceLabel(String text) {
@@ -651,19 +1244,10 @@ class _SettingsScreenState extends State<SettingsScreen>
             (v) => setState(() => _showFavoriteCategory = v),
             (v) => PreferencesService.setShowFavoriteCategory(v)),
         const SizedBox(height: 12),
-        _sectionLabel('外观 / 性能'),
-        _switchTile('动态背景（光斑缓慢流动，关闭更省电）', _backgroundMotion, (v) {
-          setState(() => _backgroundMotion = v);
-          // 立刻作用于当前页面，无需返回首页或重启。
-          AppTheme.backgroundMotion.value = v;
-        }, (v) => PreferencesService.setBackgroundMotion(v)),
-        _switchTile(
-            '减少动态效果（关闭转场、淡入与加载动画，适合晕动症）',
-            _reduceMotion, (v) {
-          setState(() => _reduceMotion = v);
-          // 全局立即生效：背景动画、页面转场与加载动画同时停止。
-          AppTheme.reduceMotion.value = v;
-        }, (v) => PreferencesService.setReduceMotion(v)),
+        Text(
+          '动态背景与转场动画统一在「外观与动效 → 动效强度」中调整。',
+          style: TextStyle(color: AppTheme.textSecondary, fontSize: 11),
+        ),
       ],
     );
   }
@@ -774,31 +1358,6 @@ class _SettingsScreenState extends State<SettingsScreen>
     );
   }
 
-  Widget _aboutCard() {
-    return GlassExpansionCard(
-      title: '关于',
-      icon: Icons.info_outline,
-      children: [
-        Text(
-          '本工具完全兼容 SaveDeck 游戏库规范：\n'
-          '· 每个平台目录含一份 savedeck.toml\n'
-          '· ROM 与 toml 同级，媒体位于 media/游戏名/\n'
-          '· 所有修改实时写回 TOML，SaveDeck 刷新即可识别\n'
-          '· 封面 box2D、视频与简介来自 ScreenScraper API',
-          style: TextStyle(color: AppTheme.textSecondary, fontSize: 12, height: 1.8),
-        ),
-        const SizedBox(height: 12),
-        Text(
-          '当前版本：$_version',
-          style: TextStyle(
-              color: AppTheme.textPrimary,
-              fontSize: 13,
-              fontWeight: FontWeight.w600),
-        ),
-      ],
-    );
-  }
-
   Future<void> _pickLibrary() async {
     // Android 11+ 无“所有文件访问权限”时文件浏览器读不到共享存储，先引导授权；
     // 用户从系统设置返回后自动继续选择目录。
@@ -850,8 +1409,9 @@ class _SettingsScreenState extends State<SettingsScreen>
   void _rescanLibrary() {
     final path = _libraryPath;
     if (path == null || path.isEmpty) return;
-    widget.onLibraryChanged(path);
     _showMessage('正在按当前目录重新扫描游戏库');
+    // 统一走 LibraryController：订阅方会自动收到新快照。
+    LibraryController.instance.load(path: path, incremental: false);
   }
 
   Future<void> _saveAccount() async {
@@ -965,4 +1525,16 @@ class _SettingsScreenState extends State<SettingsScreen>
     if (!mounted) return;
     AppToast.show(context, message);
   }
+}
+
+/// 设置页的一张卡片及其在双列布局中的占位方式。
+///
+/// [weight] 只是估算的相对高度，用于把卡片分配到较矮的一列，
+/// 避免一列堆满、另一列空荡。
+class _SettingCard {
+  final Widget child;
+  final bool fullWidth;
+  final int weight;
+
+  const _SettingCard(this.child, {this.fullWidth = false, this.weight = 4});
 }

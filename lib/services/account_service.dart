@@ -65,11 +65,16 @@ class AccountSnapshot {
 class AccountService {
   AccountService._();
 
-  static const String _accountsDir = 'accounts';
+  /// 账号数据目录（WebDAV 根目录下）。
+  static const String accountsDir = 'accounts';
 
   /// 账号数据在 WebDAV 根目录下的相对路径（不含 remoteRoot）。
   static String relativePathFor(String username) =>
-      '$_accountsDir/${sanitizeUsername(username)}/account.json';
+      '$accountsDir/${sanitizeUsername(username)}/account.json';
+
+  /// 账号目录（WebDAV 根目录下的相对路径，不含 remoteRoot）。
+  static String folderFor(String username) =>
+      '$accountsDir/${sanitizeUsername(username)}';
 
   /// 拼上 remoteRoot 后的完整路径。
   static String _remotePath(WebDavService client, String username) {
@@ -109,7 +114,7 @@ class AccountService {
   ///
   /// 服务器地址与根目录沿用「云存档」页的配置（同一台服务器），
   /// 但用户名/密码使用账号自己的凭据，与云存档同步互不影响。
-  static Future<WebDavService> _client() async {
+  static Future<WebDavService> accountClient() async {
     final username = (await PreferencesService.accountUsername) ?? '';
     return WebDavService(
       baseUrl: await PreferencesService.webdavUrl,
@@ -159,7 +164,7 @@ class AccountService {
     if (username == null || username.isEmpty) {
       throw const WebDavException('尚未登录账号');
     }
-    final client = await _client();
+    final client = await accountClient();
     try {
       final stats = await PlaytimeService.instance.exportStats();
       final snapshot = AccountSnapshot(
@@ -197,7 +202,7 @@ class AccountService {
     if (username == null || username.isEmpty) {
       throw const WebDavException('尚未登录账号');
     }
-    final client = await _client();
+    final client = await accountClient();
     try {
       final bytes = await client.download(_remotePath(client, username));
       final decoded = jsonDecode(utf8.decode(bytes));

@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import '../models/library.dart';
 import '../models/scrape_options.dart';
 import 'app_log.dart';
+import 'preferences_service.dart';
 import 'screenscraper_service.dart';
 
 /// 后台搜刮队列中的一个游戏条目。
@@ -138,8 +139,18 @@ class BackgroundScrapeService extends ChangeNotifier {
 
   bool _running = false;
   bool _cancelRequested = false;
+
+  /// 用户主动暂停：当前任务跑完后停在队列里，直到 [resume]。
+  bool _paused = false;
+
+  /// 当前任务期间被用户单独取消的 key。
+  String? _skipKey;
+
   String _currentName = '';
   String _message = '';
+
+  /// 任务之间的人为间隔，用于给接口留出配额余量。
+  int _intervalMs = 700;
 
   /// 任务记录上限，避免长时间使用后无限增长。
   static const int _maxTasks = 200;
@@ -147,6 +158,65 @@ class BackgroundScrapeService extends ChangeNotifier {
   List<ScrapeTask> get tasks => List<ScrapeTask>.unmodifiable(_tasks);
 
   bool get isRunning => _running;
+
+  bool get isPaused => _paused;
+
+  /// 排队中（尚未开始）的任务数。
+  int get queuedCount => _pending.length;
+
+  int get intervalMs => _intervalMs;
+
+  /// 从设置加载任务间隔；[BackgroundScrapeService] 是单例，只需加载一次。
+  Future<void> loadInterval() async {
+    _intervalMs = await PreferencesService.scrapeIntervalMs;
+    _notify();
+  }
+
+  /// 设置任务间隔（毫秒），对后续任务立即生效。
+  Future<void> setInterval(int millis) async {
+    _intervalMs = millis.clamp(0, 10000).toInt();
+    await PreferencesService.setScrapeIntervalMs(_intervalMs);
+    _notify();
+  }
+
+  /// 暂停队列：当前任务继续跑完，之后停在队列里不再取新任务。
+  void pause() {
+    if (_paused) return;
+    _paused = true;
+    _message = '已暂停${_pending.isEmpty ? '' : '，剩余 ${_pending.length} 个任务'}';
+    _notify();
+  }
+
+  /// 继续执行队列。
+  void resume() {
+    if (!_paused) return;
+    _paused = false;
+    _notify();
+    if (!_running) unawaited(_run());
+  }
+
+  /// 取消单个任务：排队中的立即移除；正在执行的会在当前阶段结束后停止。
+  void cancelTask(String key) {
+    final pending = _pending.where((t) => t.key == key).toList();
+    if (pending.isNotEmpty) {
+      final now = DateTime.now();
+      for (final task in pending) {
+        _pending.remove(task);
+        task.state = ScrapeTaskState.canceled;
+        task.message = '已取消';
+        task.progress = 0;
+        task.finishedAt = now;
+      }
+      _notify();
+      return;
+    }
+    final current = _tasks.where((t) => t.key == key && t.isRunning).firstOrNull;
+    if (current == null) return;
+    // HTTP 请求无法中断，只能等本次下载结束后标记取消。
+    _skipKey = key;
+    current.message = '正在取消…';
+    _notify();
+  }
 
   int get successCount =>
       _tasks.where((t) => t.state == ScrapeTaskState.success).length;
@@ -338,6 +408,14 @@ class BackgroundScrapeService extends ChangeNotifier {
     }
 
     while (_pending.isNotEmpty && !_cancelRequested) {
+      // 暂停期间不取新任务；被取消时由外层 while 条件退出。
+      while (_paused && !_cancelRequested) {
+        _message = '已暂停，剩余 ${_pending.length} 个任务';
+        _notify();
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+      }
+      if (_cancelRequested) break;
+
       final task = _pending.removeFirst();
       final job = task.job;
       task.state = ScrapeTaskState.running;
@@ -401,9 +479,25 @@ class BackgroundScrapeService extends ChangeNotifier {
       }
       task.finishedAt = DateTime.now();
 
+      // 单个任务被取消时，把结果改回「已取消」而不是成功/失败。
+      if (_skipKey == task.key) {
+        task.state = ScrapeTaskState.canceled;
+        task.message = '已取消';
+        task.progress = 0;
+        _skipKey = null;
+      }
+
       _notify();
       // 给接口和 UI 留出喘息间隔，避免突发请求触发配额限制。
-      await Future<void>.delayed(const Duration(milliseconds: 700));
+      if (_pending.isNotEmpty && !_cancelRequested && _intervalMs > 0) {
+        final deadline =
+            DateTime.now().add(Duration(milliseconds: _intervalMs));
+        while (DateTime.now().isBefore(deadline) &&
+            !_cancelRequested &&
+            !_paused) {
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        }
+      }
     }
 
     // 取消后仍在队列里的任务统一标记为已取消。
@@ -418,13 +512,17 @@ class BackgroundScrapeService extends ChangeNotifier {
     }
 
     final canceled = _cancelRequested;
+    final paused = _paused;
     _running = false;
     _cancelRequested = false;
+    _skipKey = null;
     _currentName = '';
     _message = canceled
         ? '后台搜刮已取消'
-        : '后台搜刮完成：成功 $successCount，失败 $failedCount'
-            '${canceledCount > 0 ? '，取消 $canceledCount' : ''}';
+        : paused
+            ? '已暂停，剩余 $queuedCount 个任务'
+            : '后台搜刮完成：成功 $successCount，失败 $failedCount'
+                '${canceledCount > 0 ? '，取消 $canceledCount' : ''}';
     _notify();
   }
 

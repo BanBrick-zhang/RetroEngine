@@ -2,8 +2,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:savedeck_toolkit/models/library.dart';
-import 'package:savedeck_toolkit/services/toml_service.dart';
+import 'package:retroengine/models/library.dart';
+import 'package:retroengine/services/toml_service.dart';
 
 void main() {
   const officialSample = '''

@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:savedeck_toolkit/models/library.dart';
-import 'package:savedeck_toolkit/services/background_scrape_service.dart';
+import 'package:retroengine/models/library.dart';
+import 'package:retroengine/services/background_scrape_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// 后台搜刮队列：失败可追溯、可重试、可取消。

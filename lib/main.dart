@@ -5,6 +5,7 @@ import 'package:flutter/services.dart' show LogicalKeyboardKey;
 
 import 'data/screenscraper_systems.dart';
 import 'screens/library_screen.dart';
+import 'screens/onboarding_screen.dart';
 import 'screens/task_center_screen.dart';
 import 'services/background_scrape_service.dart';
 import 'services/cloud_save_service.dart';
@@ -32,6 +33,12 @@ class _MoveFocusAction extends Action<_MoveFocusIntent> {
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // 大库滚动时图片解码缓存很容易被挤爆并反复重解码，这里的尺寸按
+  // 「一屏几十张小图 + 少量大图」估算；真正的内存大头由 DecodedFileImage
+  // 按显示尺寸解码 + 磁盘缩略图缓存控制。
+  PaintingBinding.instance.imageCache
+    ..maximumSize = 480
+    ..maximumSizeBytes = 160 << 20;
   // 预加载 ScreenScraper 平台 systemeid 表（assets 生成文件）。
   await ScreenscraperSystems.load();
   // 恢复上次被系统杀死而未结算的游玩会话，并预加载统计缓存。
@@ -43,26 +50,31 @@ void main() async {
   AppTheme.backgroundMotion.value = await PreferencesService.backgroundMotion;
   // 「减少动态效果」同样在首帧前生效：开启时启动阶段就不做转场与光斑动画。
   AppTheme.reduceMotion.value = await PreferencesService.reduceMotion;
+  // 主界面自定义背景图：首帧前就绪，避免先闪一下默认背景。
+  AppTheme.backgroundImage.value = await PreferencesService.backgroundImage;
   // 明暗模式 / 主题色同样要在首帧前应用，避免启动时闪一帧浅色。
   await ThemeController.instance.load(
     systemBrightness:
         WidgetsBinding.instance.platformDispatcher.platformBrightness,
   );
-  runApp(const SaveDeckToolkitApp());
+  runApp(const RetroEngineApp());
 }
 
-class SaveDeckToolkitApp extends StatefulWidget {
-  const SaveDeckToolkitApp({super.key});
+class RetroEngineApp extends StatefulWidget {
+  const RetroEngineApp({super.key});
 
   @override
-  State<SaveDeckToolkitApp> createState() => _SaveDeckToolkitAppState();
+  State<RetroEngineApp> createState() => _RetroEngineAppState();
 }
 
-class _SaveDeckToolkitAppState extends State<SaveDeckToolkitApp>
+class _RetroEngineAppState extends State<RetroEngineApp>
     with WidgetsBindingObserver {
   int _revision = 0;
   String? _libraryPath;
   bool _checkingPermission = true;
+
+  /// 首次启动向导是否仍需展示；null 表示尚未读取完成。
+  bool? _needsOnboarding;
   String? _permissionMessage;
 
   /// 后台搜刮完成后，顶部提示条在 1 秒后自动隐藏。
@@ -75,6 +87,7 @@ class _SaveDeckToolkitAppState extends State<SaveDeckToolkitApp>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     BackgroundScrapeService.instance.addListener(_onBackgroundChanged);
+    BackgroundScrapeService.instance.loadInterval();
     _initialize();
   }
 
@@ -118,7 +131,10 @@ class _SaveDeckToolkitAppState extends State<SaveDeckToolkitApp>
     if (state == AppLifecycleState.resumed) {
       // 从系统「所有文件访问权限」设置页返回时，系统权限状态可能有短暂延迟，
       // 稍等再重新检测，避免刚返回时仍读到未授权而提示失败。
-      Future<void>.delayed(const Duration(milliseconds: 300), _recheckPermission);
+      Future<void>.delayed(
+        const Duration(milliseconds: 300),
+        _recheckPermission,
+      );
     }
   }
 
@@ -154,7 +170,13 @@ class _SaveDeckToolkitAppState extends State<SaveDeckToolkitApp>
 
   Future<void> _initialize() async {
     final path = await PreferencesService.libraryPath;
-    if (mounted) setState(() => _libraryPath = path);
+    final onboarded = await PreferencesService.onboardingDone;
+    if (mounted) {
+      setState(() {
+        _libraryPath = path;
+        _needsOnboarding = !onboarded;
+      });
+    }
 
     await LibraryService.ensureStoragePermission();
     await _recheckPermission();
@@ -162,6 +184,18 @@ class _SaveDeckToolkitAppState extends State<SaveDeckToolkitApp>
 
     // 启动后按设置自动进行云存档同步，后台执行不阻塞首屏。
     unawaited(CloudSaveService.instance.autoSyncOnStart());
+  }
+
+  /// 向导完成：回到游戏库并立刻按新目录扫描。
+  Future<void> _finishOnboarding() async {
+    final path = await PreferencesService.libraryPath;
+    if (!mounted) return;
+    setState(() {
+      _needsOnboarding = false;
+      _libraryPath = path;
+      _revision++;
+    });
+    _recheckPermission();
   }
 
   void _onLibraryChanged(String path) {
@@ -196,7 +230,8 @@ class _SaveDeckToolkitAppState extends State<SaveDeckToolkitApp>
           final textScaler = appScale == 1.0
               ? media.textScaler
               : TextScaler.linear(
-                  (media.textScaler.scale(1) * appScale).clamp(0.85, 2.0));
+                  (media.textScaler.scale(1) * appScale).clamp(0.85, 2.0),
+                );
           // 减少动态效果时同步关闭框架自带动画（页面转场、扩散、滚动回弹等）。
           return MediaQuery(
             data: media.copyWith(
@@ -208,71 +243,99 @@ class _SaveDeckToolkitAppState extends State<SaveDeckToolkitApp>
           );
         },
         home: Shortcuts(
-        shortcuts: const <ShortcutActivator, Intent>{
-          SingleActivator(LogicalKeyboardKey.arrowUp):
-              _MoveFocusIntent(TraversalDirection.up),
-          SingleActivator(LogicalKeyboardKey.arrowDown):
-              _MoveFocusIntent(TraversalDirection.down),
-          SingleActivator(LogicalKeyboardKey.arrowLeft):
-              _MoveFocusIntent(TraversalDirection.left),
-          SingleActivator(LogicalKeyboardKey.arrowRight):
-              _MoveFocusIntent(TraversalDirection.right),
-        },
-        child: Actions(
-          actions: <Type, Action<Intent>>{
-            _MoveFocusIntent: _MoveFocusAction(),
+          shortcuts: const <ShortcutActivator, Intent>{
+            SingleActivator(LogicalKeyboardKey.arrowUp): _MoveFocusIntent(
+              TraversalDirection.up,
+            ),
+            SingleActivator(LogicalKeyboardKey.arrowDown): _MoveFocusIntent(
+              TraversalDirection.down,
+            ),
+            SingleActivator(LogicalKeyboardKey.arrowLeft): _MoveFocusIntent(
+              TraversalDirection.left,
+            ),
+            SingleActivator(LogicalKeyboardKey.arrowRight): _MoveFocusIntent(
+              TraversalDirection.right,
+            ),
           },
-          child: FocusTraversalGroup(
-            child: Scaffold(
-              extendBody: true,
-        backgroundColor: AppTheme.background,
-        body: AppTheme.backdrop(
-          child: _checkingPermission
-              ? const Center(child: GlassLoader(message: '正在检查权限…'))
-              : Column(
-                  children: [
-                    if (_permissionMessage != null)
-                      Container(
-                        margin: const EdgeInsets.fromLTRB(16, 44, 16, 0),
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: AppTheme.warning.withValues(alpha: 0.12),
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: AppTheme.warning.withValues(alpha: 0.4)),
-                        ),
-                        child: Row(
+          child: Actions(
+            actions: <Type, Action<Intent>>{
+              _MoveFocusIntent: _MoveFocusAction(),
+            },
+            child: FocusTraversalGroup(
+              child: Scaffold(
+                extendBody: true,
+                backgroundColor: AppTheme.background,
+                body: AppTheme.mainBackdrop(
+                  child: _needsOnboarding == true
+                      ? OnboardingScreen(onCompleted: _finishOnboarding)
+                      : _checkingPermission
+                          ? const Center(
+                              child: GlassLoader(message: '正在检查权限…'),
+                            )
+                          : Column(
                           children: [
-                            Icon(Icons.warning_amber_rounded,
-                                color: AppTheme.warning, size: 20),
-                            const SizedBox(width: 10),
-                            Expanded(child: Text(_permissionMessage!,
-                                style: TextStyle(
-                                    color: AppTheme.textPrimary, fontSize: 12))),
-                            TextButton(
-                              onPressed: () async {
-                                await LibraryService.requestManageStorageSettings();
-                                _recheckPermission();
-                              },
-                              child: const Text('去授权'),
+                            if (_permissionMessage != null)
+                              Container(
+                                margin: const EdgeInsets.fromLTRB(
+                                  16,
+                                  44,
+                                  16,
+                                  0,
+                                ),
+                                padding: const EdgeInsets.all(12),
+                                decoration: BoxDecoration(
+                                  color: AppTheme.warning.withValues(
+                                    alpha: 0.12,
+                                  ),
+                                  borderRadius: BorderRadius.circular(12),
+                                  border: Border.all(
+                                    color: AppTheme.warning.withValues(
+                                      alpha: 0.4,
+                                    ),
+                                  ),
+                                ),
+                                child: Row(
+                                  children: [
+                                    Icon(
+                                      Icons.warning_amber_rounded,
+                                      color: AppTheme.warning,
+                                      size: 20,
+                                    ),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Text(
+                                        _permissionMessage!,
+                                        style: TextStyle(
+                                          color: AppTheme.textPrimary,
+                                          fontSize: 12,
+                                        ),
+                                      ),
+                                    ),
+                                    TextButton(
+                                      onPressed: () async {
+                                        await LibraryService.requestManageStorageSettings();
+                                        _recheckPermission();
+                                      },
+                                      child: const Text('去授权'),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            _buildBackgroundProgress(),
+                            Expanded(
+                              child: LibraryScreen(
+                                key: ValueKey('library-$_revision'),
+                                libraryPath: _libraryPath,
+                                onReload: _bump,
+                                onLibraryChanged: _onLibraryChanged,
+                              ),
                             ),
                           ],
                         ),
-                      ),
-                    _buildBackgroundProgress(),
-                    Expanded(
-                      child: LibraryScreen(
-                        key: ValueKey('library-$_revision'),
-                        libraryPath: _libraryPath,
-                        onReload: _bump,
-                        onLibraryChanged: _onLibraryChanged,
-                      ),
-                    ),
-                  ],
                 ),
-        ),
+              ),
             ),
           ),
-        ),
         ),
       ),
     );
@@ -308,8 +371,7 @@ class _SaveDeckToolkitAppState extends State<SaveDeckToolkitApp>
                     status.running
                         ? '后台搜刮 ${status.completed}/${status.total} · ${status.currentName}'
                         : '上次后台搜刮：成功 ${status.success}，失败 ${status.failed}',
-                    style: TextStyle(
-                        color: AppTheme.textPrimary, fontSize: 12),
+                    style: TextStyle(color: AppTheme.textPrimary, fontSize: 12),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
@@ -319,8 +381,9 @@ class _SaveDeckToolkitAppState extends State<SaveDeckToolkitApp>
                       value: status.progress,
                       minHeight: 3,
                       backgroundColor: AppTheme.border,
-                      valueColor:
-                          AlwaysStoppedAnimation<Color>(AppTheme.accent),
+                      valueColor: AlwaysStoppedAnimation<Color>(
+                        AppTheme.accent,
+                      ),
                     ),
                   ],
                 ],

@@ -1,26 +1,34 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
 import '../models/emulator.dart';
 import '../models/library.dart';
 import '../models/play_stats.dart';
 import '../models/resource_fields.dart';
+import '../models/save_snapshot.dart';
 import '../services/background_scrape_service.dart';
 import '../services/cloud_save_service.dart';
+import '../services/emulator_preflight.dart';
 import '../services/emulator_save_service.dart';
 import '../services/emulator_service.dart';
 import '../services/favorites_service.dart';
+import '../services/game_emulator_service.dart';
+import '../services/library_controller.dart';
 import '../services/playtime_service.dart';
 import '../services/preferences_service.dart';
 import '../theme.dart';
 import '../widgets/app_toast.dart';
+import '../widgets/detail/play_stats_card.dart';
 import '../widgets/decoded_file_image.dart';
 import '../widgets/emulator_picker.dart';
 import '../widgets/game_edit_dialog.dart';
 import '../widgets/video_preview.dart';
+import 'save_binding_screen.dart';
 
 /// 游戏详情页：只负责展示，所有修改都通过右上角「编辑」弹窗完成。
 ///
@@ -49,6 +57,10 @@ class _GameDetailScreenState extends State<GameDetailScreen>
     with WidgetsBindingObserver {
   late GameEntry _game = widget.game;
 
+  /// 平台对象始终来自 [LibraryController] 的最新快照：重新扫描后平台与游戏
+  /// 都会是新对象，本页随之重新指向新对象，不会停留在旧数据上。
+  late PlatformLibrary _platform = widget.platform;
+
   /// 详情页需要展示的字段（来自设置页「游戏详情页设置」）。
   Set<String> _detailFields = <String>{...ResourceFields.defaults};
 
@@ -58,6 +70,10 @@ class _GameDetailScreenState extends State<GameDetailScreen>
 
   /// 当前平台的默认模拟器（未配置时为 null）。
   EmulatorConfig? _emulator;
+
+  /// 本游戏的专属覆盖（模拟器 / 核心 / 启动参数），为空表示沿用平台默认。
+  GameEmulatorOverride? _override;
+
   bool _launching = false;
 
   /// 已发起启动，等待从模拟器返回时给出提示。
@@ -65,6 +81,12 @@ class _GameDetailScreenState extends State<GameDetailScreen>
 
   /// 当前游戏的游玩统计。
   PlayStats _stats = const PlayStats();
+
+  /// 当前游戏是否已收藏（与库页面卡片上的收藏状态保持一致）。
+  bool _favorite = false;
+
+  /// 操作行（启动 / 收藏 / 通关）统一高度，保证三个按钮视觉对齐。
+  static const double _actionHeight = 40;
 
   /// 本次启动是否由本页开启了游玩会话（用于返回时结算）。
   bool _sessionStartedHere = false;
@@ -93,11 +115,14 @@ class _GameDetailScreenState extends State<GameDetailScreen>
     WidgetsBinding.instance.addObserver(this);
     _resolveMedia();
     _loadSettings();
+    _loadOverride();
     _loadEmulator();
     _loadStats();
     _loadSaveInfo();
     PlaytimeService.instance.addListener(_onStatsChanged);
     BackgroundScrapeService.instance.addListener(_onBackgroundScrape);
+    LibraryController.instance.addListener(_onLibraryChanged);
+    _onLibraryChanged();
     if (widget.editOnOpen) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _openEditor());
     }
@@ -108,6 +133,7 @@ class _GameDetailScreenState extends State<GameDetailScreen>
     WidgetsBinding.instance.removeObserver(this);
     PlaytimeService.instance.removeListener(_onStatsChanged);
     BackgroundScrapeService.instance.removeListener(_onBackgroundScrape);
+    LibraryController.instance.removeListener(_onLibraryChanged);
     super.dispose();
   }
 
@@ -115,11 +141,57 @@ class _GameDetailScreenState extends State<GameDetailScreen>
     if (mounted) _loadStats();
   }
 
+  /// 快照更新后按「目录 + UUID/文件名」重新定位本页展示的游戏。
+  void _onLibraryChanged() {
+    final snapshot = LibraryController.instance.snapshot;
+    final platform =
+        snapshot.platformOf(_platform.directory) ??
+        snapshot.platformOf(widget.platform.directory);
+    if (platform == null) return;
+    final game = snapshot.gameOf(
+      platform.directory,
+      id: _game.id,
+      file: _game.file,
+    );
+    if (game == null) return;
+    if (identical(platform, _platform) && identical(game, _game)) return;
+    _platform = platform;
+    if (!mounted) {
+      _game = game;
+      return;
+    }
+    setState(() => _game = game);
+    _resolveMedia();
+  }
+
+  /// 就地修改数据后统一标记：本页退出时回传「有变更」，并让订阅方重绘。
+  void _markChanged() {
+    _changed = true;
+    LibraryController.instance.markChanged();
+  }
+
   Future<void> _loadStats() async {
-    final key = PlaytimeService.gameKeyOf(widget.platform, _game);
+    final key = PlaytimeService.gameKeyOf(_platform, _game);
     final stats = await PlaytimeService.instance.statsFor(key);
     if (!mounted) return;
-    setState(() => _stats = stats);
+    setState(() {
+      _stats = stats;
+      _favorite = FavoritesService.instance.isFavorite(key);
+    });
+  }
+
+  /// 收藏 / 取消收藏，与溢出菜单外的图标按钮对应。
+  Future<void> _toggleFavorite() async {
+    final key = FavoritesService.gameKeyOf(_platform, _game);
+    final added = await FavoritesService.instance.toggle(key);
+    if (!mounted) return;
+    setState(() => _favorite = added);
+    AppToast.show(
+      context,
+      added ? '已收藏' : '已取消收藏',
+      icon: added ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+      color: added ? AppTheme.danger : null,
+    );
   }
 
   Future<void> _loadSaveInfo() async {
@@ -163,9 +235,17 @@ class _GameDetailScreenState extends State<GameDetailScreen>
       _sessionStartedHere = false;
       PlaytimeService.instance.endSession();
     }
+    // 回到应用时再存一个快照，形成「启动前 / 启动后」对照，方便对比和回滚。
+    unawaited(
+      CloudSaveService.instance.snapshotForGame(
+        _game.name,
+        source: SnapshotSource.afterLaunch,
+        gameKey: PlaytimeService.gameKeyOf(_platform, _game),
+        note: '游玩「${_game.name}」后自动备份',
+      ),
+    );
     if (mounted) {
-      AppToast.show(context, '已返回游戏详情',
-          icon: Icons.arrow_back_rounded);
+      AppToast.show(context, '已返回游戏详情', icon: Icons.arrow_back_rounded);
     }
   }
 
@@ -175,7 +255,7 @@ class _GameDetailScreenState extends State<GameDetailScreen>
   /// 找不到对应条目时保留当前数据，避免误判为已删除。
   void _refreshGameFromLibrary() {
     if (!mounted) return;
-    final games = widget.platform.games;
+    final games = _platform.games;
     final id = _game.id;
     var index = -1;
     if (id != null && id.isNotEmpty) {
@@ -184,22 +264,43 @@ class _GameDetailScreenState extends State<GameDetailScreen>
     if (index < 0) index = games.indexWhere((g) => g.file == _game.file);
     if (index < 0) return;
     final latest = games[index];
-    final changed = latest.name != _game.name ||
+    final changed =
+        latest.name != _game.name ||
         latest.file != _game.file ||
         latest.cover != _game.cover;
     setState(() {
       _game = latest;
       _resolveMedia();
-      if (changed) _changed = true;
+      if (changed) _markChanged();
     });
   }
 
   Future<void> _loadEmulator() async {
-    final config = await EmulatorService.instance.configFor(
-      widget.platform.platform,
+    // 展示的必须是「实际会启动的配置」：平台默认叠加本游戏的覆盖。
+    final config = await EmulatorService.instance.resolveConfig(
+      platformName: _platform.platform,
+      override: _override,
     );
     if (!mounted) return;
     setState(() => _emulator = config);
+  }
+
+  Future<void> _loadOverride() async {
+    final override = await GameEmulatorService.instance.load(
+      GameEmulatorService.keyOf(_platform, _game),
+    );
+    if (!mounted) return;
+    setState(() => _override = override);
+  }
+
+  /// 启动前检查：ROM、核心、BIOS、存储权限与模拟器安装状态。
+  Future<LaunchDiagnostics> _runPreflight(EmulatorConfig? config) {
+    final romPath = p.join(_platform.directory, _game.file);
+    return EmulatorPreflight.run(
+      platformName: _platform.platform,
+      config: config,
+      romPath: romPath,
+    );
   }
 
   Future<void> _loadSettings() async {
@@ -210,7 +311,7 @@ class _GameDetailScreenState extends State<GameDetailScreen>
 
   /// 后台搜刮会直接改写 platform.games，这里同步最新的条目内容。
   void _syncFromLibrary() {
-    final games = widget.platform.games;
+    final games = _platform.games;
     var index = -1;
     final id = _game.id;
     // 改名会同时改变 ROM 文件名，因此优先用稳定的 UUID 定位。
@@ -233,7 +334,7 @@ class _GameDetailScreenState extends State<GameDetailScreen>
   /// 路径拼装与存在性校验都涉及磁盘 IO，只在初始化 / 编辑保存 / 后台搜刮
   /// 同步等数据变化时执行一次，避免构建期反复 `File.existsSync()`。
   void _resolveMedia() {
-    final dir = widget.platform.directory;
+    final dir = _platform.directory;
     String? existing(String? relative) {
       if (relative == null || relative.isEmpty) return null;
       final path = p.join(dir, relative);
@@ -248,8 +349,9 @@ class _GameDetailScreenState extends State<GameDetailScreen>
     // 全家福固定第一个展示，视频固定第二个。
     final mixrbv = existing(_game.mixrbv);
     if (mixrbv != null) {
-      items.add(_MediaItem(
-          label: ResourceFields.labelOf('mixrbv'), path: mixrbv));
+      items.add(
+        _MediaItem(label: ResourceFields.labelOf('mixrbv'), path: mixrbv),
+      );
     }
     final video = _videoPath;
     if (video != null) {
@@ -278,60 +380,87 @@ class _GameDetailScreenState extends State<GameDetailScreen>
       if (_game.name != previous.name ||
           _game.file != previous.file ||
           _game.cover != previous.cover) {
-        _changed = true;
+        _markChanged();
       }
     });
   }
 
   /// 启动游戏：未配置模拟器时先弹出选择框，配置完成后再启动。
+  ///
+  /// 启动前会跑一遍依赖检查（ROM / 核心 / BIOS / 存储权限 / 模拟器安装），
+  /// 启动后按原生层回执给出成功或失败原因，而不是静默打开主界面。
   Future<void> _launchGame() async {
     if (_launching || _deleted) return;
+    // 启动前先给本游戏的存档做个快照：模拟器崩溃/覆盖存档时可以回滚。
+    // 不 await，避免拖慢启动。
+    unawaited(
+      CloudSaveService.instance.snapshotForGame(
+        _game.name,
+        source: SnapshotSource.beforeLaunch,
+        gameKey: PlaytimeService.gameKeyOf(_platform, _game),
+        note: '启动「${_game.name}」前自动备份',
+      ),
+    );
     setState(() => _launching = true);
     try {
       while (true) {
-        try {
-          final outcome = await EmulatorService.instance.launchGame(
-            platform: widget.platform,
-            game: _game,
-          );
-          if (!mounted) return;
-          final config = outcome.config;
-          setState(() => _emulator = config);
-          _awaitingReturn = true;
-          // 成功拉起模拟器后开始计时；仅打开主界面（未加载 ROM）也计入，
-          // 因为用户确实进入了该游戏对应的模拟器。
-          await PlaytimeService.instance
-              .startSession(widget.platform, _game);
-          _sessionStartedHere = true;
-          if (!mounted) return;
-          final appOnly = config.mode == LaunchMode.app;
-          AppToast.show(
-            context,
-            appOnly
-                ? '已打开 ${config.label}'
-                : outcome.direct
-                    ? '正在通过 ${config.label} 启动…'
-                    : '${config.label} 无法直接加载 ROM，已打开主界面',
-            icon: outcome.direct && !appOnly
-                ? Icons.play_arrow_rounded
-                : Icons.info_outline_rounded,
-          );
-          return;
-        } on EmulatorNotConfiguredException {
+        final config = await EmulatorService.instance.resolveConfig(
+          platformName: _platform.platform,
+          override: _override,
+        );
+        if (config == null) {
           final result = await showEmulatorPicker(
             context,
-            platformName: widget.platform.platform,
+            platformName: _platform.platform,
             initial: _emulator,
           );
           if (result == null || result.config == null) return;
           await EmulatorService.instance.saveConfig(
-            widget.platform.platform,
+            _platform.platform,
             result.config,
           );
           if (!mounted) return;
           setState(() => _emulator = result.config);
           // 让用户看到已保存的配置，再重试启动。
+          continue;
         }
+
+        final diagnostics = await _runPreflight(config);
+        if (!mounted) return;
+        if (diagnostics.blocked) {
+          final proceed = await _showPreflightDialog(diagnostics);
+          if (proceed != true) return;
+        }
+
+        final outcome = await EmulatorService.instance.launchGame(
+          platform: _platform,
+          game: _game,
+          override: _override,
+        );
+        if (!mounted) return;
+        setState(() => _emulator = outcome.config);
+        if (!outcome.success) {
+          await _showLaunchResult(outcome, diagnostics);
+          return;
+        }
+        _awaitingReturn = true;
+        // 成功拉起模拟器后开始计时；仅打开主界面（未加载 ROM）也计入，
+        // 因为用户确实进入了该游戏对应的模拟器。
+        await PlaytimeService.instance.startSession(_platform, _game);
+        _sessionStartedHere = true;
+        if (!mounted) return;
+        AppToast.show(
+          context,
+          outcome.direct
+              ? '正在通过 ${outcome.config.label} 启动…'
+              : outcome.message.isEmpty
+              ? '${outcome.config.label} 未直接加载游戏，已打开主界面'
+              : outcome.message,
+          icon: outcome.direct
+              ? Icons.play_arrow_rounded
+              : Icons.info_outline_rounded,
+        );
+        return;
       }
     } on EmulatorException catch (e) {
       if (mounted) {
@@ -342,9 +471,189 @@ class _GameDetailScreenState extends State<GameDetailScreen>
     }
   }
 
+  /// 启动前检查未通过时的确认框；返回 true 表示仍然启动。
+  Future<bool?> _showPreflightDialog(LaunchDiagnostics diagnostics) {
+    return showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: AppTheme.surface,
+        title: const Text('启动前检查未通过'),
+        content: SizedBox(
+          width: 420,
+          child: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (final check in diagnostics.checks) _checkRow(check),
+                const SizedBox(height: 8),
+                Text(
+                  '可以修复后重试；也可以仍然启动（通常会停在模拟器主界面）。',
+                  style: TextStyle(
+                    color: AppTheme.textSecondary,
+                    fontSize: 11,
+                    height: 1.5,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton.icon(
+            onPressed: () => _copyText(diagnostics.toText(), '诊断信息已复制'),
+            icon: const Icon(Icons.copy_all_outlined, size: 15),
+            label: const Text('复制诊断'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('取消'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('仍然启动'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 启动失败 / 只打开主界面时的结果说明。
+  Future<void> _showLaunchResult(
+    EmulatorLaunchOutcome outcome,
+    LaunchDiagnostics diagnostics,
+  ) {
+    return showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: AppTheme.surface,
+        title: Row(
+          children: [
+            Icon(
+              outcome.success ? Icons.info_outline : Icons.error_outline,
+              size: 20,
+              color: outcome.success ? AppTheme.warning : AppTheme.danger,
+            ),
+            const SizedBox(width: 8),
+            Expanded(child: Text(outcome.reasonLabel)),
+          ],
+        ),
+        content: SizedBox(
+          width: 420,
+          child: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (outcome.message.isNotEmpty)
+                  Text(
+                    outcome.message,
+                    style: TextStyle(
+                      color: AppTheme.textPrimary,
+                      fontSize: 12.5,
+                      height: 1.5,
+                    ),
+                  ),
+                const SizedBox(height: 10),
+                for (final check in diagnostics.checks) _checkRow(check),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton.icon(
+            onPressed: () => _copyText(
+              '${outcome.toDiagnosticText()}\n\n${diagnostics.toText()}',
+              '诊断信息已复制',
+            ),
+            icon: const Icon(Icons.copy_all_outlined, size: 15),
+            label: const Text('复制诊断'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('关闭'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _checkRow(LaunchCheck check) {
+    late final IconData icon;
+    late final Color color;
+    switch (check.status) {
+      case LaunchCheckStatus.ok:
+        icon = Icons.check_circle_outline;
+        color = AppTheme.success;
+      case LaunchCheckStatus.warn:
+        icon = Icons.warning_amber_rounded;
+        color = AppTheme.warning;
+      case LaunchCheckStatus.fail:
+        icon = Icons.cancel_outlined;
+        color = AppTheme.danger;
+      case LaunchCheckStatus.unknown:
+        icon = Icons.help_outline;
+        color = AppTheme.textSecondary;
+    }
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, size: 15, color: color),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  check.label,
+                  style: TextStyle(
+                    color: AppTheme.textPrimary,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                Text(
+                  check.detail,
+                  style: TextStyle(
+                    color: AppTheme.textSecondary,
+                    fontSize: 11,
+                    height: 1.45,
+                  ),
+                ),
+                if (check.hint != null)
+                  Text(
+                    check.hint!,
+                    style: TextStyle(color: color, fontSize: 10.5),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _copyText(String text, String message) async {
+    await Clipboard.setData(ClipboardData(text: text));
+    if (!mounted) return;
+    AppToast.show(context, message, icon: Icons.copy_all_outlined);
+  }
+
+  /// 一键复制本游戏的启动诊断信息（不启动游戏）。
+  Future<void> _copyLaunchDiagnostics() async {
+    final config = await EmulatorService.instance.resolveConfig(
+      platformName: _platform.platform,
+      override: _override,
+    );
+    final diagnostics = await _runPreflight(config);
+    await _copyText('游戏：${_game.name}\n${diagnostics.toText()}', '诊断信息已复制');
+  }
+
   /// 切换通关标记；通关记录会随账号备份同步到云端。
   Future<void> _toggleCompleted() async {
-    final key = PlaytimeService.gameKeyOf(widget.platform, _game);
+    final key = PlaytimeService.gameKeyOf(_platform, _game);
     final completed = await PlaytimeService.instance.setCompleted(
       key,
       !_stats.completed,
@@ -361,6 +670,16 @@ class _GameDetailScreenState extends State<GameDetailScreen>
     );
   }
 
+  /// 打开「游戏 → 存档文件」映射：自动匹配失败时由用户手动指定。
+  Future<void> _openSaveBinding() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => SaveBindingScreen(platform: _platform, game: _game),
+      ),
+    );
+    await _loadSaveInfo();
+  }
+
   /// 详情页的云图标：只同步属于当前游戏的存档文件。
   ///
   /// 之前直接调用 syncAll()，在「保留本地 / 保留云端」这类策略下会按时间
@@ -369,7 +688,10 @@ class _GameDetailScreenState extends State<GameDetailScreen>
   Future<void> _syncSaves() async {
     setState(() => _syncing = true);
     try {
-      final r = await CloudSaveService.instance.syncGame(gameName: _game.name);
+      final r = await CloudSaveService.instance.syncGame(
+        gameName: _game.name,
+        gameKey: PlaytimeService.gameKeyOf(_platform, _game),
+      );
       if (!mounted) return;
       AppToast.show(context, r.message);
       await _loadSaveInfo();
@@ -427,64 +749,14 @@ class _GameDetailScreenState extends State<GameDetailScreen>
     }
   }
 
-  /// AppBar 主操作：启动游戏。文字 + 图标，视觉权重明显高于其它入口。
-  Widget _launchAction() {
-    return Padding(
-      padding: const EdgeInsets.only(left: 4, right: 2),
-      child: FilledButton.icon(
-        onPressed: _launching || _deleted ? null : _launchGame,
-        icon: _launching
-            ? const SizedBox(
-                width: 14,
-                height: 14,
-                child: CircularProgressIndicator(
-                    strokeWidth: 2, color: Colors.white),
-              )
-            : const Icon(Icons.play_arrow_rounded, size: 18),
-        label: const Text('启动'),
-        style: FilledButton.styleFrom(
-          backgroundColor: AppTheme.accent,
-          foregroundColor: AppTheme.onAccent,
-          disabledBackgroundColor: AppTheme.subtleFill,
-          disabledForegroundColor: AppTheme.textSecondary,
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          minimumSize: const Size(0, 36),
-          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-          textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(18),
-          ),
-        ),
-      ),
-    );
-  }
-
-  /// 溢出菜单：原 AppBar 上其余四个图标全部收进这里。
+  /// 溢出菜单：存档同步、映射、诊断与编辑等低频操作收进这里。
   Widget _moreActionMenu() {
-    final key = FavoritesService.gameKeyOf(widget.platform, _game);
     return PopupMenuButton<_DetailAction>(
       tooltip: '更多操作',
       icon: const Icon(Icons.more_vert_rounded),
       onSelected: _handleDetailAction,
       itemBuilder: (context) {
-        final favorite = FavoritesService.instance.isFavorite(key);
         return <PopupMenuEntry<_DetailAction>>[
-          PopupMenuItem<_DetailAction>(
-            value: _DetailAction.favorite,
-            child: _menuRow(
-              favorite ? Icons.favorite_rounded : Icons.favorite_border_rounded,
-              favorite ? '取消收藏' : '收藏',
-              favorite ? AppTheme.danger : null,
-            ),
-          ),
-          PopupMenuItem<_DetailAction>(
-            value: _DetailAction.completed,
-            child: _menuRow(
-              _stats.completed ? Icons.emoji_events : Icons.emoji_events_outlined,
-              _stats.completed ? '取消通关标记' : '标记为已通关',
-              _stats.completed ? AppTheme.success : null,
-            ),
-          ),
           PopupMenuItem<_DetailAction>(
             value: _DetailAction.sync,
             enabled: !_syncing,
@@ -493,7 +765,15 @@ class _GameDetailScreenState extends State<GameDetailScreen>
               _syncing ? '正在同步存档…' : '同步本游戏存档',
             ),
           ),
+          PopupMenuItem<_DetailAction>(
+            value: _DetailAction.binding,
+            child: _menuRow(Icons.rule_folder_outlined, '存档映射…'),
+          ),
           const PopupMenuDivider(),
+          PopupMenuItem<_DetailAction>(
+            value: _DetailAction.diagnostics,
+            child: _menuRow(Icons.copy_all_outlined, '复制启动诊断'),
+          ),
           PopupMenuItem<_DetailAction>(
             value: _DetailAction.edit,
             child: _menuRow(Icons.edit_outlined, '编辑游戏'),
@@ -515,197 +795,125 @@ class _GameDetailScreenState extends State<GameDetailScreen>
 
   Future<void> _handleDetailAction(_DetailAction action) async {
     switch (action) {
-      case _DetailAction.favorite:
-        final key = FavoritesService.gameKeyOf(widget.platform, _game);
-        final added = await FavoritesService.instance.toggle(key);
-        if (!mounted) return;
-        AppToast.show(
-          context,
-          added ? '已收藏' : '已取消收藏',
-          icon: added ? Icons.favorite_rounded : Icons.favorite_border_rounded,
-          color: added ? AppTheme.danger : null,
-        );
-        break;
-      case _DetailAction.completed:
-        await _toggleCompleted();
-        break;
       case _DetailAction.sync:
         await _syncSaves();
+        break;
+      case _DetailAction.binding:
+        await _openSaveBinding();
         break;
       case _DetailAction.edit:
         await _openEditor();
         break;
+      case _DetailAction.diagnostics:
+        await _copyLaunchDiagnostics();
+        break;
     }
   }
 
-  /// 信息栏中的启动按钮，下方附带当前默认模拟器名称。
-  Widget _launchButton() {
-    final emulator = _emulator;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+  /// 信息栏底部的一行操作：启动（主按钮）+ 收藏 + 通关标记。
+  ///
+  /// 默认模拟器、本游戏启动设置与 ROM 路径都属于「会写入配置」的信息，
+  /// 已统一收敛到「编辑游戏」弹窗，详情页只保留这几项高频操作。
+  Widget _actionRow() {
+    return Row(
       children: [
-        FilledButton.icon(
-          onPressed: _launching ? null : _launchGame,
-          style: FilledButton.styleFrom(
-            backgroundColor: AppTheme.accent,
-            foregroundColor: AppTheme.onAccent,
-            padding: const EdgeInsets.symmetric(vertical: 11),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(10),
+        Expanded(child: _launchButton()),
+        const SizedBox(width: 8),
+        _toggleButton(
+          icon: _favorite
+              ? Icons.favorite_rounded
+              : Icons.favorite_border_rounded,
+          tooltip: _favorite ? '取消收藏' : '收藏',
+          active: _favorite,
+          activeColor: AppTheme.danger,
+          onTap: _toggleFavorite,
+        ),
+        const SizedBox(width: 6),
+        _toggleButton(
+          icon: _stats.completed
+              ? Icons.emoji_events
+              : Icons.emoji_events_outlined,
+          tooltip: _stats.completed ? '取消通关标记' : '标记为已通关',
+          active: _stats.completed,
+          activeColor: AppTheme.success,
+          onTap: _toggleCompleted,
+        ),
+      ],
+    );
+  }
+
+  Widget _launchButton() {
+    // 只保留图标：文字在窄屏会挤压其它按钮，含义也由播放图标自解释。
+    return FilledButton(
+      onPressed: _launching || _deleted ? null : _launchGame,
+      style: FilledButton.styleFrom(
+        backgroundColor: AppTheme.accent,
+        foregroundColor: AppTheme.onAccent,
+        disabledBackgroundColor: AppTheme.subtleFill,
+        disabledForegroundColor: AppTheme.textSecondary,
+        minimumSize: const Size(0, _actionHeight),
+        padding: EdgeInsets.zero,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      ),
+      child: _launching
+          ? const SizedBox(
+              width: 16,
+              height: 16,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: Colors.white,
+              ),
+            )
+          : const Icon(Icons.play_arrow_rounded, size: 22),
+    );
+  }
+
+  /// 与启动按钮等高的图标开关（收藏 / 通关）。
+  Widget _toggleButton({
+    required IconData icon,
+    required String tooltip,
+    required bool active,
+    required Color activeColor,
+    required VoidCallback onTap,
+  }) {
+    final color = active ? activeColor : AppTheme.textSecondary;
+    return Tooltip(
+      message: tooltip,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(10),
+        child: Container(
+          width: _actionHeight,
+          height: _actionHeight,
+          decoration: BoxDecoration(
+            color: active
+                ? activeColor.withValues(alpha: 0.16)
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: active
+                  ? activeColor.withValues(alpha: 0.55)
+                  : AppTheme.border,
             ),
           ),
-          icon: _launching
-              ? const SizedBox(
-                  width: 14,
-                  height: 14,
-                  child: CircularProgressIndicator(
-                      strokeWidth: 2, color: Colors.white),
-                )
-              : const Icon(Icons.play_arrow_rounded, size: 19),
-          label: Text(_launching ? '正在启动…' : '启动游戏',
-              style: const TextStyle(fontSize: 13.5)),
+          child: Icon(icon, size: 19, color: color),
         ),
-        const SizedBox(height: 5),
-        Text(
-          emulator == null
-              ? '尚未设置默认模拟器，启动时会提示选择'
-              : '默认模拟器：${emulator.label}${emulator.core == null ? '' : ' · ${emulator.core}'}',
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(color: AppTheme.textSecondary, fontSize: 11),
-        ),
-      ],
-    );
-  }
-
-  /// 游玩统计卡片：累计时长、启动次数、最近游玩。
-  Widget _playStatsCard() {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: BoxDecoration(
-        color: AppTheme.subtleFill,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: AppTheme.border),
       ),
-      child: _statsColumn(),
     );
   }
 
-  Widget _statsColumn() {
-    final hasRecord = _stats.playCount > 0;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        _statsTopRow(),
-        const SizedBox(height: 8),
-        _statCell(
-          Icons.history_rounded,
-          hasRecord
-              ? PlayTimeFormat.lastPlayedLabel(_stats.lastPlayedAt)
-              : '尚未游玩',
-          '最近游玩',
-        ),
-        const SizedBox(height: 8),
-        _saveInfoRows(),
-      ],
-    );
-  }
-
-  Widget _statCell(IconData icon, String value, String label) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(icon, size: 15, color: AppTheme.accent),
-        const SizedBox(width: 6),
-        Flexible(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                value,
-                maxLines: 2,
-                softWrap: true,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: AppTheme.textPrimary,
-                  fontSize: 12.5,
-                  height: 1.15,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              Text(label,
-                  style: TextStyle(
-                      color: AppTheme.textSecondary, fontSize: 11)),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-
-
-  Widget _statsTopRow() => Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Expanded(
-            flex: 3,
-            child: _statCell(Icons.schedule_rounded,
-                PlayTimeFormat.format(_stats.playSeconds), '累计时长'),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            flex: 1,
-            child: _statCell(Icons.play_circle_outline_rounded,
-                '${_stats.playCount} 次', '启动次数'),
-          ),
-        ],
-      );
-
-  Widget _saveRowsContent(String cloudLabel, String localLabel) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Divider(height: 14, color: AppTheme.border),
-        _saveRow(Icons.cloud_outlined, '云存档', cloudLabel),
-        const SizedBox(height: 6),
-        _saveRow(Icons.save_outlined, '本地存档', localLabel),
-      ],
-    );
-  }
-
-  Widget _saveInfoRows() {
-    final cloudLabel = _cloudSyncMs == null
-        ? '尚未同步'
-        : _formatDateTime(
-            DateTime.fromMillisecondsSinceEpoch(_cloudSyncMs!));
-    final localLabel = _localSaveTime == null
-        ? '暂无本地存档'
-        : _formatDateTime(_localSaveTime!);
-    return _saveRowsContent(cloudLabel, localLabel);
-  }
-
-  String _formatDateTime(DateTime t) {
-    String two(int n) => n.toString().padLeft(2, '0');
-    return '${t.year}-${two(t.month)}-${two(t.day)} ${two(t.hour)}:${two(t.minute)}';
-  }
-
-  Widget _saveRow(IconData i, String l, String v) => Row(children: [
-        Icon(i, size: 14, color: AppTheme.accent),
-        const SizedBox(width: 6),
-        Text(l, style: TextStyle(color: AppTheme.textSecondary, fontSize: 11)),
-        const Spacer(),
-        Flexible(child: Text(v, maxLines: 1, overflow: TextOverflow.ellipsis,
-            style: TextStyle(color: AppTheme.textPrimary, fontSize: 11, fontWeight: FontWeight.w600))),
-      ]);
+  /// 游玩统计卡片：累计时长、启动次数、最近游玩与存档时间。
+  Widget _playStatsCard() => PlayStatsCard(
+    stats: _stats,
+    cloudSyncMs: _cloudSyncMs,
+    localSaveTime: _localSaveTime,
+  );
 
   Future<void> _openEditor() async {
     if (_deleted) return;
     final outcome = await GameEditDialog.show(
       context,
-      platform: widget.platform,
+      platform: _platform,
       game: _game,
     );
     if (!mounted) return;
@@ -715,8 +923,14 @@ class _GameDetailScreenState extends State<GameDetailScreen>
     }
     setState(() {
       _syncFromLibrary();
-      if (outcome == GameEditOutcome.saved) _changed = true;
+      if (outcome == GameEditOutcome.saved) _markChanged();
     });
+    if (outcome == GameEditOutcome.saved) {
+      // 编辑弹窗里可以单独指定本游戏的启动模拟器，回来后重新解析实际配置，
+      // 否则点「启动」仍会按旧的平台默认值拉起。
+      await _loadOverride();
+      await _loadEmulator();
+    }
   }
 
   /// 整页虚化铺底：有同人图时放大、重度高斯模糊并压暗，保证前景可读；
@@ -743,12 +957,6 @@ class _GameDetailScreenState extends State<GameDetailScreen>
                 errorBuilder: (_, __, ___) =>
                     ColoredBox(color: AppTheme.background),
               ),
-            ),
-          ),
-          // 压暗 + 浅色蒙版，统一前景卡片的可读性。
-          DecoratedBox(
-            decoration: BoxDecoration(
-              color: AppTheme.background.withValues(alpha: 0.78),
             ),
           ),
         ],
@@ -789,7 +997,9 @@ class _GameDetailScreenState extends State<GameDetailScreen>
       },
       child: Scaffold(
         appBar: AppBar(
-          toolbarHeight: compactToolbar ? 48 : kToolbarHeight,
+          // 标题字号收小、工具栏同步压矮：长游戏名更不容易被截断，
+          // 顶部这一行也不会显得过高占地方。
+          toolbarHeight: compactToolbar ? 44 : 52,
           leading: IconButton(
             tooltip: '返回',
             icon: const Icon(Icons.arrow_back),
@@ -799,14 +1009,15 @@ class _GameDetailScreenState extends State<GameDetailScreen>
             _game.name.isEmpty ? _game.file : _game.name,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: AppTheme.textPrimary,
+              fontSize: 16,
+              fontWeight: FontWeight.w600,
+            ),
           ),
-          // 360dp 竖屏放不下 5 个图标：只保留「启动」主按钮，
-          // 收藏 / 通关 / 同步 / 编辑收进右侧溢出菜单。
-          actions: [
-            _launchAction(),
-            _moreActionMenu(),
-            const SizedBox(width: 4),
-          ],
+          // 启动入口只保留信息栏里的主按钮；收藏 / 通关 / 同步 / 编辑
+          // 收进右侧溢出菜单，避免窄屏顶栏被图标挤满。
+          actions: [_moreActionMenu(), const SizedBox(width: 4)],
         ),
         body: Stack(
           children: [
@@ -838,12 +1049,15 @@ class _GameDetailScreenState extends State<GameDetailScreen>
   }
 
   Widget _placeholderBox() => Container(
-        color: AppTheme.subtleFill,
-        child: Center(
-          child: Icon(Icons.image_outlined,
-              size: 24, color: AppTheme.textSecondary),
-        ),
-      );
+    color: AppTheme.subtleFill,
+    child: Center(
+      child: Icon(
+        Icons.image_outlined,
+        size: 24,
+        color: AppTheme.textSecondary,
+      ),
+    ),
+  );
 
   // ---------------------------------------------------------------------------
   // 轮播视图
@@ -856,16 +1070,26 @@ class _GameDetailScreenState extends State<GameDetailScreen>
   ///   改成 Tab 后两块内容各自占满，互不挤压。
   /// * `600 ~ 900`：平板竖屏 / 手机横屏 —— 左右分栏，信息栏独立滚动。
   /// * `>= 900`：平板横屏、电视等大屏 —— 分栏加宽。
+  ///
+  /// 横屏时高度紧张、宽度富余，因此信息栏进一步收窄、留白压到最小，
+  /// 把横向空间让给右侧媒体轮播；默认模拟器与 ROM 路径已移入
+  /// 「编辑游戏」，信息栏只保留封面 / 名称 / 启动 / 统计 / 简介。
   Widget _carouselBody() {
     final items = _mediaItems;
     final size = MediaQuery.sizeOf(context);
     if (size.width < 600) return _compactBody(items, size);
 
-    final infoWidth =
-        (size.width * (size.width >= 900 ? 0.3 : 0.36)).clamp(260.0, 380.0);
-    final coverHeight = ((size.height - 110) * 0.42).clamp(96.0, 220.0);
+    final landscape = size.width > size.height;
+    final infoWidth = landscape
+        ? (size.width * 0.24).clamp(196.0, 280.0)
+        : (size.width * (size.width >= 900 ? 0.3 : 0.36)).clamp(260.0, 380.0);
+    final coverHeight = landscape
+        ? ((size.height - 150) * 0.46).clamp(72.0, 190.0)
+        : ((size.height - 110) * 0.42).clamp(96.0, 220.0);
     return Padding(
-      padding: const EdgeInsets.fromLTRB(18, 8, 18, 16),
+      padding: landscape
+          ? const EdgeInsets.fromLTRB(10, 4, 12, 10)
+          : const EdgeInsets.fromLTRB(18, 8, 18, 16),
       child: Column(
         children: [
           _progressBar(),
@@ -923,7 +1147,9 @@ class _GameDetailScreenState extends State<GameDetailScreen>
                       indicatorSize: TabBarIndicatorSize.label,
                       dividerColor: AppTheme.border,
                       labelStyle: const TextStyle(
-                          fontSize: 13, fontWeight: FontWeight.w600),
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
                       unselectedLabelStyle: const TextStyle(fontSize: 13),
                       tabs: [
                         const Tab(text: '信息'),
@@ -953,22 +1179,32 @@ class _GameDetailScreenState extends State<GameDetailScreen>
 
   Widget _carouselInfoPanel({required double coverHeight}) {
     final description = (_game.description ?? '').trim();
-    return GlassCard(
-      padding: const EdgeInsets.all(14),
-      child: SingleChildScrollView(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            ..._coverSection(coverHeight: coverHeight),
-            ..._detailSection(description),
-          ],
-        ),
-      ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // 横屏分栏时信息栏只有 190~280dp：同步收窄内边距与标题字号，
+        // 把行宽留给文字，避免短句被折成多行、撑高整栏。
+        final dense = constraints.maxWidth < 240;
+        return GlassCard(
+          padding: EdgeInsets.all(dense ? 11 : 14),
+          child: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                ..._coverSection(coverHeight: coverHeight, dense: dense),
+                ..._detailSection(description, dense: dense),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 
   /// 封面 / 名称 / 元信息 / 启动按钮：分栏与窄屏共用。
-  List<Widget> _coverSection({required double coverHeight}) {
+  List<Widget> _coverSection({
+    required double coverHeight,
+    bool dense = false,
+  }) {
     final cover = _coverPath;
     return [
       if (_detailFields.contains(ResourceFields.cover)) ...[
@@ -990,7 +1226,7 @@ class _GameDetailScreenState extends State<GameDetailScreen>
                 : _placeholderBox(),
           ),
         ),
-        const SizedBox(height: 12),
+        SizedBox(height: dense ? 9 : 12),
       ],
       SizedBox(
         width: double.infinity,
@@ -1000,10 +1236,11 @@ class _GameDetailScreenState extends State<GameDetailScreen>
           maxLines: 2,
           overflow: TextOverflow.ellipsis,
           style: TextStyle(
-              color: AppTheme.textPrimary,
-              fontSize: 18,
-              fontWeight: FontWeight.w700,
-              height: 1.25),
+            color: AppTheme.textPrimary,
+            fontSize: dense ? 14 : 15.5,
+            fontWeight: FontWeight.w700,
+            height: 1.25,
+          ),
         ),
       ),
       if (_metaLine().isNotEmpty) ...[
@@ -1016,40 +1253,44 @@ class _GameDetailScreenState extends State<GameDetailScreen>
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
-                color: AppTheme.textSecondary, fontSize: 12, height: 1.2),
+              color: AppTheme.textSecondary,
+              fontSize: 12,
+              height: 1.2,
+            ),
           ),
         ),
       ],
-      const SizedBox(height: 10),
-      _launchButton(),
+      SizedBox(height: dense ? 8 : 10),
+      _actionRow(),
     ];
   }
 
   /// 游玩统计 / 简介 / 文件信息。
-  List<Widget> _detailSection(String description) {
+  List<Widget> _detailSection(String description, {bool dense = false}) {
     return [
-      const SizedBox(height: 10),
+      SizedBox(height: dense ? 8 : 10),
       _playStatsCard(),
       if (_detailFields.contains(ResourceFields.description) &&
           description.isNotEmpty) ...[
-        const SizedBox(height: 16),
-        Text('游戏简介',
-            style: TextStyle(
-                color: AppTheme.textPrimary,
-                fontSize: 13,
-                fontWeight: FontWeight.w600)),
+        SizedBox(height: dense ? 12 : 16),
+        Text(
+          '游戏简介',
+          style: TextStyle(
+            color: AppTheme.textPrimary,
+            fontSize: dense ? 12.5 : 13,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
         const SizedBox(height: 6),
         SelectableText(
           description,
           style: TextStyle(
-              color: AppTheme.textSecondary, fontSize: 13, height: 1.7),
+            color: AppTheme.textSecondary,
+            fontSize: dense ? 12.5 : 13,
+            height: 1.65,
+          ),
         ),
       ],
-      const SizedBox(height: 12),
-      Text(
-        '${widget.platform.platform} · ${_game.file}',
-        style: TextStyle(color: AppTheme.textSecondary, fontSize: 12),
-      ),
     ];
   }
 
@@ -1075,7 +1316,7 @@ class _GameDetailScreenState extends State<GameDetailScreen>
   Widget _progressBar() {
     final service = BackgroundScrapeService.instance;
     if (!service.isRunning) return const SizedBox.shrink();
-    final key = '${widget.platform.directory}/${_game.file}';
+    final key = '${_platform.directory}/${_game.file}';
     final snapshot = service.status;
     final state = snapshot.statuses[key];
     if (state == null) return const SizedBox.shrink();
@@ -1096,9 +1337,11 @@ class _GameDetailScreenState extends State<GameDetailScreen>
           children: [
             Row(
               children: [
-                Icon(failed ? Icons.error_outline : Icons.download,
-                    size: 15,
-                    color: failed ? AppTheme.danger : AppTheme.accent),
+                Icon(
+                  failed ? Icons.error_outline : Icons.download,
+                  size: 15,
+                  color: failed ? AppTheme.danger : AppTheme.accent,
+                ),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
@@ -1106,8 +1349,9 @@ class _GameDetailScreenState extends State<GameDetailScreen>
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                        color: failed ? AppTheme.danger : AppTheme.textPrimary,
-                        fontSize: 12),
+                      color: failed ? AppTheme.danger : AppTheme.textPrimary,
+                      fontSize: 12,
+                    ),
                   ),
                 ),
               ],
@@ -1118,8 +1362,7 @@ class _GameDetailScreenState extends State<GameDetailScreen>
                 value: progress > 0 ? progress : null,
                 minHeight: 3,
                 backgroundColor: AppTheme.border,
-                valueColor:
-                    AlwaysStoppedAnimation<Color>(AppTheme.accent),
+                valueColor: AlwaysStoppedAnimation<Color>(AppTheme.accent),
               ),
             ],
           ],
@@ -1169,10 +1412,12 @@ class _MediaCarouselState extends State<_MediaCarousel> {
 
     // 条目被删除后重新解析列表：优先停留在原来那一项（按路径匹配），
     // 否则把页码夹回合法范围，避免停在已被删除的项上。
-    final oldPath =
-        _index < oldWidget.items.length ? oldWidget.items[_index].path : null;
-    var next =
-        oldPath == null ? -1 : widget.items.indexWhere((it) => it.path == oldPath);
+    final oldPath = _index < oldWidget.items.length
+        ? oldWidget.items[_index].path
+        : null;
+    var next = oldPath == null
+        ? -1
+        : widget.items.indexWhere((it) => it.path == oldPath);
     if (next < 0) next = _index;
     final maxIndex = widget.items.isEmpty ? 0 : widget.items.length - 1;
     if (next > maxIndex) next = maxIndex;
@@ -1206,18 +1451,25 @@ class _MediaCarouselState extends State<_MediaCarousel> {
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Icon(Icons.photo_library_outlined,
-                  size: 42, color: AppTheme.textSecondary),
+              Icon(
+                Icons.photo_library_outlined,
+                size: 42,
+                color: AppTheme.textSecondary,
+              ),
               const SizedBox(height: 12),
-              Text('暂无媒体资源',
-                  style:
-                      TextStyle(color: AppTheme.textPrimary, fontSize: 14)),
+              Text(
+                '暂无媒体资源',
+                style: TextStyle(color: AppTheme.textPrimary, fontSize: 14),
+              ),
               const SizedBox(height: 6),
               Text(
                 '点击右上角编辑按钮可搜刮 Logo、卡带盒、卡带、全家福等资源。',
                 textAlign: TextAlign.center,
                 style: TextStyle(
-                    color: AppTheme.textSecondary, fontSize: 12, height: 1.45),
+                  color: AppTheme.textSecondary,
+                  fontSize: 12,
+                  height: 1.45,
+                ),
               ),
             ],
           ),
@@ -1225,85 +1477,53 @@ class _MediaCarouselState extends State<_MediaCarousel> {
       );
     }
 
-    return Column(
+    // 不再额外占用底部空间放页码标志点：资源区直接铺满，与右侧简介区等高。
+    return Stack(
       children: [
-        Expanded(
-          child: Stack(
-            children: [
-              PageView.builder(
-                controller: _controller,
-                itemCount: widget.items.length,
-                onPageChanged: (i) => setState(() => _index = i),
-                itemBuilder: (context, i) => Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 4),
-                  child: _MediaPage(
-                    item: widget.items[i],
-                    index: i,
-                    total: widget.items.length,
-                  ),
-                ),
-              ),
-              if (widget.items.length > 1) ...[
-                Positioned(
-                  left: 8,
-                  top: 0,
-                  bottom: 0,
-                  child: Center(child: _arrow(Icons.chevron_left, -1)),
-                ),
-                Positioned(
-                  right: 8,
-                  top: 0,
-                  bottom: 0,
-                  child: Center(child: _arrow(Icons.chevron_right, 1)),
-                ),
-              ],
-            ],
+        PageView.builder(
+          controller: _controller,
+          itemCount: widget.items.length,
+          onPageChanged: (i) => _index = i,
+          itemBuilder: (context, i) => Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            child: _MediaPage(
+              item: widget.items[i],
+              index: i,
+              total: widget.items.length,
+            ),
           ),
         ),
         if (widget.items.length > 1) ...[
-          const SizedBox(height: 10),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              for (var i = 0; i < widget.items.length; i++)
-                GestureDetector(
-                  onTap: () => _controller.animateToPage(
-                    i,
-                    duration: const Duration(milliseconds: 240),
-                    curve: Curves.easeOut,
-                  ),
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 180),
-                    margin: const EdgeInsets.symmetric(horizontal: 3),
-                    width: i == _index ? 18 : 6,
-                    height: 6,
-                    decoration: BoxDecoration(
-                      color: i == _index ? AppTheme.accent : AppTheme.border,
-                      borderRadius: BorderRadius.circular(3),
-                    ),
-                  ),
-                ),
-            ],
+          Positioned(
+            left: 0,
+            top: 0,
+            bottom: 0,
+            child: Center(child: _arrow(Icons.chevron_left, -1)),
+          ),
+          Positioned(
+            right: 0,
+            top: 0,
+            bottom: 0,
+            child: Center(child: _arrow(Icons.chevron_right, 1)),
           ),
         ],
       ],
     );
   }
 
+  /// 左右翻页箭头：无底色的小箭头，低透明度，需要时才被注意到。
   Widget _arrow(IconData icon, int delta) {
-    return Container(
-      decoration: BoxDecoration(
-        color: AppTheme.surface.withValues(alpha: 0.86),
-        shape: BoxShape.circle,
-        border: Border.all(color: AppTheme.border),
-      ),
-      child: IconButton(
-        tooltip: delta > 0 ? '下一张' : '上一张',
-        iconSize: 20,
-        color: AppTheme.textPrimary,
-        icon: Icon(icon),
-        onPressed: () => _jump(delta),
-      ),
+    return IconButton(
+      tooltip: delta > 0 ? '下一张' : '上一张',
+      iconSize: 18,
+      padding: EdgeInsets.zero,
+      visualDensity: VisualDensity.compact,
+      constraints: const BoxConstraints.tightFor(width: 26, height: 44),
+      color: AppTheme.textSecondary.withValues(alpha: 0.38),
+      highlightColor: AppTheme.accent.withValues(alpha: 0.08),
+      splashColor: Colors.transparent,
+      icon: Icon(icon),
+      onPressed: () => _jump(delta),
     );
   }
 }
@@ -1349,8 +1569,11 @@ class _MediaPage extends StatelessWidget {
                         displayHeight: constraints.maxHeight,
                         fit: BoxFit.contain,
                         errorBuilder: (_, __, ___) => Center(
-                          child: Icon(Icons.broken_image_outlined,
-                              size: 32, color: AppTheme.textSecondary),
+                          child: Icon(
+                            Icons.broken_image_outlined,
+                            size: 32,
+                            color: AppTheme.textSecondary,
+                          ),
                         ),
                       ),
               ),
@@ -1360,13 +1583,15 @@ class _MediaPage extends StatelessWidget {
           Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Text(item.label,
-                  style: TextStyle(
-                      color: AppTheme.textPrimary, fontSize: 12)),
+              Text(
+                item.label,
+                style: TextStyle(color: AppTheme.textPrimary, fontSize: 12),
+              ),
               const SizedBox(width: 8),
-              Text('${index + 1} / $total',
-                  style: TextStyle(
-                      color: AppTheme.textSecondary, fontSize: 11)),
+              Text(
+                '${index + 1} / $total',
+                style: TextStyle(color: AppTheme.textSecondary, fontSize: 11),
+              ),
             ],
           ),
         ],
@@ -1374,5 +1599,9 @@ class _MediaPage extends StatelessWidget {
     );
   }
 }
+
 /// 详情页溢出菜单中的操作。
-enum _DetailAction { favorite, completed, sync, edit }
+///
+/// `diagnostics` 原本是信息栏里的「复制诊断」按钮，信息栏精简后移到菜单，
+/// 仍可在不启动游戏的情况下复制启动检查结果。
+enum _DetailAction { sync, binding, edit, diagnostics }

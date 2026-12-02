@@ -7,7 +7,7 @@ import '../theme.dart';
 /// 应用 Logo 资源（与 Android 启动图标同源）。
 const String kAppIconAsset = 'img/RetroEngine.png';
 
-/// 次级菜单中的一项。
+/// 「选项」菜单中的一项。
 class SideMenuAction {
   final String id;
   final String label;
@@ -29,7 +29,7 @@ class SideMenuAction {
   });
 }
 
-/// 从左侧滑出的次级菜单，点击返回所选项的 [SideMenuAction.id]。
+/// 从左侧滑出的「选项」菜单，点击返回所选项的 [SideMenuAction.id]。
 ///
 /// 横屏覆盖约 1/4 屏宽，竖屏按约 1/4 屏面积取宽度，保证菜单项可点击。
 Future<String?> showSideMenu(
@@ -41,7 +41,7 @@ Future<String?> showSideMenu(
   return showGeneralDialog<String>(
     context: context,
     barrierDismissible: true,
-    barrierLabel: '次级菜单',
+    barrierLabel: '选项',
     barrierColor: Colors.black.withValues(alpha: 0.2),
     transitionDuration: const Duration(milliseconds: 240),
     pageBuilder: (context, animation, secondary) => _SideMenu(

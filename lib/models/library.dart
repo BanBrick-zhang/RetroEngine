@@ -1,9 +1,11 @@
 /// 游戏库数据模型与平台目录。
 library;
+
+import '../data/pinyin_initials.dart';
 import '../data/platform_extensions.dart';
 import '../data/screenscraper_systems.dart';
 
-/// 单个游戏条目，对应 savedeck.toml 中一个 [[games]] 区块。
+/// 单个游戏条目，对应 retroengine.toml 中一个 [[games]] 区块。
 class GameEntry {
   String name;
   String file;
@@ -19,6 +21,15 @@ class GameEntry {
 
   /// 发售日期（ScreenScraper `dates`，优先 jp、us）。
   String? releaseDate;
+
+  /// 游戏类型/分类（多个用 `/`、`,` 或 `|` 分隔，如 `Action/Platform`）。
+  String? genre;
+
+  /// ROM 文件大小（字节）。由扫描索引在运行时填充，不写入 TOML。
+  int? sizeBytes;
+
+  /// 搜索索引缓存：名称 / 文件名 / 开发商 / 类型 / 日期 + 拼音首字母。
+  String? _searchIndex;
 
   /// 以下为 ScreenScraper 附加媒体资源，路径形如 `media/<游戏>/<标签>.png`。
   String? wheel;
@@ -71,6 +82,8 @@ class GameEntry {
     this.launch,
     this.developer,
     this.releaseDate,
+    this.genre,
+    this.sizeBytes,
     this.wheel,
     this.boxTexture,
     this.box3D,
@@ -101,6 +114,8 @@ class GameEntry {
       launch: opt('launch'),
       developer: opt('developpeur'),
       releaseDate: opt('dates'),
+      // 兼容 `genres`（ScreenScraper 原始字段名）与 `genre`（本项目写法）。
+      genre: opt('genre') ?? opt('genres'),
       wheel: opt('wheel'),
       boxTexture: opt('box-texture'),
       box3D: opt('box-3D'),
@@ -122,6 +137,8 @@ class GameEntry {
     'launch',
     'developpeur',
     'dates',
+    'genre',
+    'genres',
     'wheel',
     'box-texture',
     'box-3D',
@@ -146,6 +163,7 @@ class GameEntry {
     if (releaseDate != null && releaseDate!.isNotEmpty) {
       map['dates'] = releaseDate;
     }
+    if (genre != null && genre!.isNotEmpty) map['genre'] = genre;
     if (wheel != null && wheel!.isNotEmpty) map['wheel'] = wheel;
     if (boxTexture != null && boxTexture!.isNotEmpty) {
       map['box-texture'] = boxTexture;
@@ -171,6 +189,8 @@ class GameEntry {
     String? launch,
     String? developer,
     String? releaseDate,
+    String? genre,
+    int? sizeBytes,
     String? wheel,
     String? boxTexture,
     String? box3D,
@@ -184,6 +204,7 @@ class GameEntry {
     bool clearLaunch = false,
     bool clearDeveloper = false,
     bool clearReleaseDate = false,
+    bool clearGenre = false,
     bool clearWheel = false,
     bool clearBoxTexture = false,
     bool clearBox3D = false,
@@ -202,6 +223,8 @@ class GameEntry {
       launch: clearLaunch ? null : (launch ?? this.launch),
       developer: clearDeveloper ? null : (developer ?? this.developer),
       releaseDate: clearReleaseDate ? null : (releaseDate ?? this.releaseDate),
+      genre: clearGenre ? null : (genre ?? this.genre),
+      sizeBytes: sizeBytes ?? this.sizeBytes,
       wheel: clearWheel ? null : (wheel ?? this.wheel),
       boxTexture: clearBoxTexture ? null : (boxTexture ?? this.boxTexture),
       box3D: clearBox3D ? null : (box3D ?? this.box3D),
@@ -210,6 +233,43 @@ class GameEntry {
       mixrbv: clearMixrbv ? null : (mixrbv ?? this.mixrbv),
       extras: Map<String, dynamic>.from(extras),
     );
+  }
+
+  /// 搜索用索引串（全部转小写，含拼音首字母），首次访问时构建后缓存。
+  String get searchIndex => _searchIndex ??= <String>[
+    name,
+    file,
+    developer ?? '',
+    genre ?? '',
+    releaseDate ?? '',
+    id ?? '',
+    PinyinInitials.initialsOf(name),
+    PinyinInitials.initialsOf(file),
+    PinyinInitials.initialsOf(developer ?? ''),
+    PinyinInitials.initialsOf(genre ?? ''),
+  ].join(' ').toLowerCase();
+
+  /// 文件大小的展示文本（未知时返回 `--`）。
+  String get sizeLabel => formatBytes(sizeBytes);
+
+  /// 发售年份：从 `dates` 中提取 19xx/20xx，无法解析时返回 null。
+  int? get year {
+    final raw = releaseDate?.trim();
+    if (raw == null || raw.isEmpty) return null;
+    final match = RegExp(r'(?:19|20)\d{2}').firstMatch(raw);
+    return match == null ? null : int.tryParse(match.group(0)!);
+  }
+
+  /// 类型列表：把 `Action/Platform`、`动作, 平台` 等写法拆成去重后的标签。
+  List<String> get genreList {
+    final raw = genre?.trim();
+    if (raw == null || raw.isEmpty) return const <String>[];
+    return raw
+        .split(RegExp(r'[/,;|、]'))
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toSet()
+        .toList(growable: false);
   }
 }
 
@@ -222,7 +282,7 @@ class ScrapeMedia {
   const ScrapeMedia({required this.url, this.format = '', this.type = ''});
 }
 
-/// 一个平台目录及其 savedeck.toml 配置。
+/// 一个平台目录及其 retroengine.toml 配置。
 class PlatformLibrary {
   /// 平台目录绝对路径。
   final String directory;
@@ -238,7 +298,7 @@ class PlatformLibrary {
   /// 保存时记录的文件修改时间，用于检测外部改动。
   DateTime? tomlModified;
 
-  /// 目录是否存在 savedeck.toml。为 false 时条目由 ROM 文件自动识别生成。
+  /// 目录是否存在 retroengine.toml。为 false 时条目由 ROM 文件自动识别生成。
   bool hasToml;
 
   /// 加载配置时的错误信息，用于诊断（正常为 null）。
@@ -260,6 +320,21 @@ class PlatformLibrary {
        extras = extras ?? <String, dynamic>{};
 
   String get name => platform;
+}
+
+/// 把字节数格式化成便于阅读的文本（KB / MB / GB），未知时返回 `--`。
+String formatBytes(int? bytes) {
+  if (bytes == null || bytes < 0) return '--';
+  if (bytes < 1024) return '$bytes B';
+  const units = <String>['KB', 'MB', 'GB', 'TB'];
+  var value = bytes / 1024;
+  var unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit++;
+  }
+  final digits = value >= 100 ? 0 : (value >= 10 ? 1 : 2);
+  return '${value.toStringAsFixed(digits)} ${units[unit]}';
 }
 
 /// 目录访问权限的真实检测结果。
@@ -363,29 +438,79 @@ class PlatformInfo {
 /// 常见平台目录及对应的 ScreenScraper systemeid。
 class PlatformCatalog {
   static const List<PlatformInfo> all = <PlatformInfo>[
-    PlatformInfo('FC', ['fc', 'nes', 'famicom', '红白机', '任天堂'], 3, ['nes', 'fc', 'fds']),
-    PlatformInfo('SFC', ['sfc', 'snes', 'super nintendo', '超任'], 4, ['sfc', 'snes', 'smc']),
+    PlatformInfo(
+      'FC',
+      ['fc', 'nes', 'famicom', '红白机', '任天堂'],
+      3,
+      ['nes', 'fc', 'fds'],
+    ),
+    PlatformInfo(
+      'SFC',
+      ['sfc', 'snes', 'super nintendo', '超任'],
+      4,
+      ['sfc', 'snes', 'smc'],
+    ),
     PlatformInfo('GB', ['gb', 'gameboy', 'game boy'], 9, ['gb']),
     PlatformInfo('GBC', ['gbc', 'gameboycolor', 'game boy color'], 10, ['gbc']),
-    PlatformInfo('GBA', ['gba', 'gameboyadvance', 'game boy advance'], 12, ['gba']),
+    PlatformInfo(
+      'GBA',
+      ['gba', 'gameboyadvance', 'game boy advance'],
+      12,
+      ['gba'],
+    ),
     PlatformInfo('N64', ['n64', 'nintendo64'], 14, ['n64', 'z64', 'v64']),
     PlatformInfo('NDS', ['nds', 'ds', 'nintendods'], 15, ['nds']),
     PlatformInfo('Wii', ['wii'], 16, ['iso', 'wbfs', 'rvz']),
     PlatformInfo('3DS', ['3ds'], 17, ['3ds', 'cci', 'cxi']),
     PlatformInfo('WiiU', ['wiiu', 'wii u'], 18, ['iso', 'wud', 'wux']),
-    PlatformInfo('MD', ['md', 'megadrive', 'genesis', 'genesis/megadrive'], 1, ['md', 'gen', 'bin']),
+    PlatformInfo(
+      'MD',
+      ['md', 'megadrive', 'genesis', 'genesis/megadrive'],
+      1,
+      ['md', 'gen', 'bin'],
+    ),
     PlatformInfo('SMS', ['sms', 'mastersystem', 'master system'], 2, ['sms']),
     PlatformInfo('GG', ['gg', 'gamegear', 'game gear'], 21, ['gg']),
-    PlatformInfo('PSX', ['psx', 'ps1', 'playstation', 'playstation1'], 57, ['bin', 'cue', 'chd', 'pbp', 'iso']),
-    PlatformInfo('PS2', ['ps2', 'playstation2'], 58, ['iso', 'chd', 'bin', 'cue']),
+    PlatformInfo(
+      'PSX',
+      ['psx', 'ps1', 'playstation', 'playstation1'],
+      57,
+      ['bin', 'cue', 'chd', 'pbp', 'iso'],
+    ),
+    PlatformInfo(
+      'PS2',
+      ['ps2', 'playstation2'],
+      58,
+      ['iso', 'chd', 'bin', 'cue'],
+    ),
     PlatformInfo('PSP', ['psp'], 61, ['iso', 'cso', 'chd', 'pbp']),
     PlatformInfo('Vita', ['vita', 'psvita', 'psv'], 62, ['iso', 'vpk']),
     PlatformInfo('NGC', ['ngc', 'gamecube', 'gc'], 13, ['iso', 'gcm', 'rvz']),
     PlatformInfo('Saturn', ['saturn', 'ss'], 22, ['bin', 'cue', 'chd', 'iso']),
-    PlatformInfo('DC', ['dc', 'dreamcast'], 23, ['bin', 'cue', 'chd', 'gdi', 'iso']),
-    PlatformInfo('PCE', ['pce', 'pcengine', 'turbografx', 'turbo grafx'], 31, ['pce', 'bin', 'cue']),
-    PlatformInfo('NeoGeo', ['neogeo', 'neogeo', 'ng'], 142, ['zip', 'bin', 'iso']),
-    PlatformInfo('A2600', ['a2600', 'atari2600', 'atari 2600'], 26, ['a26', 'bin']),
+    PlatformInfo(
+      'DC',
+      ['dc', 'dreamcast'],
+      23,
+      ['bin', 'cue', 'chd', 'gdi', 'iso'],
+    ),
+    PlatformInfo(
+      'PCE',
+      ['pce', 'pcengine', 'turbografx', 'turbo grafx'],
+      31,
+      ['pce', 'bin', 'cue'],
+    ),
+    PlatformInfo(
+      'NeoGeo',
+      ['neogeo', 'neogeo', 'ng'],
+      142,
+      ['zip', 'bin', 'iso'],
+    ),
+    PlatformInfo(
+      'A2600',
+      ['a2600', 'atari2600', 'atari 2600'],
+      26,
+      ['a26', 'bin'],
+    ),
     PlatformInfo('MAME', ['mame', 'arcade', '街机'], 142, ['zip']),
   ];
 
@@ -458,16 +583,47 @@ class PlatformCatalog {
 
     // 扩展名可能对应多个平台，交由目录名优先判断；这里只给出没有歧义的项。
     const unique = <String, String>{
-      'nes': 'FC', 'fds': 'FC', 'unf': 'FC', 'unif': 'FC',
-      'sfc': 'SFC', 'snes': 'SFC', 'smc': 'SFC', 'swc': 'SFC', 'fig': 'SFC',
-      'gb': 'GB', 'gbc': 'GBC', 'gba': 'GBA', 'agb': 'GBA',
-      'n64': 'N64', 'z64': 'N64', 'v64': 'N64', 'ndd': 'N64',
-      'nds': 'NDS', '3ds': '3DS', 'cci': '3DS', 'cxi': '3DS',
-      'sms': 'SMS', 'gg': 'GG', 'pce': 'PCE',
-      'md': 'MD', 'gen': 'MD', 'smd': 'MD',
-      'gdi': 'DC', 'vpk': 'Vita', 'a26': 'A2600',
-      'wbfs': 'Wii', 'wud': 'WiiU', 'wux': 'WiiU', 'xci': 'Switch', 'nsp': 'Switch',
-      'chd': 'PSX', 'pbp': 'PSP', 'cso': 'PSP', 'bin': 'PSX', 'cue': 'PSX', 'iso': 'PSX',
+      'nes': 'FC',
+      'fds': 'FC',
+      'unf': 'FC',
+      'unif': 'FC',
+      'sfc': 'SFC',
+      'snes': 'SFC',
+      'smc': 'SFC',
+      'swc': 'SFC',
+      'fig': 'SFC',
+      'gb': 'GB',
+      'gbc': 'GBC',
+      'gba': 'GBA',
+      'agb': 'GBA',
+      'n64': 'N64',
+      'z64': 'N64',
+      'v64': 'N64',
+      'ndd': 'N64',
+      'nds': 'NDS',
+      '3ds': '3DS',
+      'cci': '3DS',
+      'cxi': '3DS',
+      'sms': 'SMS',
+      'gg': 'GG',
+      'pce': 'PCE',
+      'md': 'MD',
+      'gen': 'MD',
+      'smd': 'MD',
+      'gdi': 'DC',
+      'vpk': 'Vita',
+      'a26': 'A2600',
+      'wbfs': 'Wii',
+      'wud': 'WiiU',
+      'wux': 'WiiU',
+      'xci': 'Switch',
+      'nsp': 'Switch',
+      'chd': 'PSX',
+      'pbp': 'PSP',
+      'cso': 'PSP',
+      'bin': 'PSX',
+      'cue': 'PSX',
+      'iso': 'PSX',
     };
     final name = unique[ext];
     if (name != null) return byName(name);
@@ -479,7 +635,10 @@ class PlatformCatalog {
   }
 
   /// 根据目录名与 ROM 扩展名推断平台；目录名优先，扩展名按出现次数投票。
-  static PlatformInfo? detectPlatform(String directoryName, Iterable<String> romPaths) {
+  static PlatformInfo? detectPlatform(
+    String directoryName,
+    Iterable<String> romPaths,
+  ) {
     final byNameInfo = byFolderName(directoryName);
     if (byNameInfo != null) return byNameInfo;
 
@@ -498,5 +657,6 @@ class PlatformCatalog {
   /// 优先使用 `assets/screenscraper_systems.json`（由 systemesListe.php 生成，
   /// 覆盖更全）；未加载或未匹配时回退到内置平台表。
   static int? ssIdFor(String folderName) =>
-      ScreenscraperSystems.resolveId(folderName) ?? byFolderName(folderName)?.ssId;
+      ScreenscraperSystems.resolveId(folderName) ??
+      byFolderName(folderName)?.ssId;
 }
