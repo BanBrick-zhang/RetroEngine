@@ -64,6 +64,22 @@ void main() {
     expect(auth['sspassword'], 'testpass');
   });
 
+  group('搜索结果封面兜底', () {
+    test('没有 medias 时用 image.php 生成 box-2D 地址', () {
+      final url =
+          ScreenscraperService.boxArtUrl(gameId: '12345', systemId: '75');
+      expect(url, isNotNull);
+      expect(url!, contains('gameid=12345'));
+      expect(url, contains('media=box-2D'));
+      expect(url, contains('plateforme=75'));
+      expect(url, isNot(contains('box-2D-side')));
+    });
+
+    test('缺少 gameid 时不给地址', () {
+      expect(ScreenscraperService.boxArtUrl(gameId: ''), isNull);
+    });
+  });
+
   group('封面媒体选择只取正面大图', () {
     test('即使侧边图区域优先级更高，也只选 box-2D 正面', () {
       final picked = ScreenscraperService.pickMedia(

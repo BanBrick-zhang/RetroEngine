@@ -123,7 +123,6 @@ class _TranslationResultDialogState extends State<_TranslationResultDialog> {
             const SizedBox(height: 6),
             TextField(
               controller: _controller,
-              autofocus: true,
               minLines: 1,
               maxLines: widget.maxLines,
               style: TextStyle(color: AppTheme.textPrimary, fontSize: 14),

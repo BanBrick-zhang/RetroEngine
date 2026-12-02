@@ -1173,7 +1173,6 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
         content: TextField(
           controller: controller,
           obscureText: true,
-          autofocus: true,
           style: TextStyle(color: AppTheme.textPrimary, fontSize: 14),
           decoration: const InputDecoration(
             labelText: '口令',

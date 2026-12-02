@@ -19,7 +19,6 @@ class PreferencesService {
   static const _downloadVideo = 'download_video';
   static const _overwriteDescription = 'overwrite_description';
   static const _scrapeFields = 'scrape_fields';
-  static const _detailFields = 'detail_fields';
   static const _autoId = 'auto_id';
   static const _renameRomOnSave = 'rename_rom_on_save';
   static const _renameMediaOnSave = 'rename_media_on_save';
@@ -59,6 +58,9 @@ class PreferencesService {
   static const _showRecentCategory = 'show_recent_category';
   static const _showFavoriteCategory = 'show_favorite_category';
 
+  /// 主页面「选项」菜单是否常驻左侧（仅显示图标，点击直接进入对应界面）。
+  static const _pinnedSideMenu = 'pinned_side_menu';
+
   /// 是否播放背景光斑动画（关闭即「简洁模式」，省电并降低发热）。
   static const _backgroundMotion = 'background_motion';
 
@@ -96,11 +98,11 @@ class PreferencesService {
     _gamepadBindings,
     _showRecentCategory,
     _showFavoriteCategory,
+    _pinnedSideMenu,
     _downloadCover,
     _downloadVideo,
     _overwriteDescription,
     _scrapeFields,
-    _detailFields,
     _autoId,
     _renameRomOnSave,
     _renameMediaOnSave,
@@ -162,7 +164,11 @@ class PreferencesService {
     return value is int ? value : null;
   }
 
-  static double _doubleOf(SharedPreferences prefs, String key, double fallback) {
+  static double _doubleOf(
+    SharedPreferences prefs,
+    String key,
+    double fallback,
+  ) {
     final value = prefs.get(key);
     if (value is double) return value;
     if (value is int) return value.toDouble();
@@ -170,13 +176,16 @@ class PreferencesService {
     return fallback;
   }
 
-  static Future<SharedPreferences> get _prefs => SharedPreferences.getInstance();
+  static Future<SharedPreferences> get _prefs =>
+      SharedPreferences.getInstance();
 
-  static Future<String?> get libraryPath async => (await _prefs).getString(_libraryPath);
+  static Future<String?> get libraryPath async =>
+      (await _prefs).getString(_libraryPath);
   static Future<void> setLibraryPath(String path) async =>
       (await _prefs).setString(_libraryPath, path);
 
-  static Future<String?> get ssUsername async => (await _prefs).getString(_ssUsername);
+  static Future<String?> get ssUsername async =>
+      (await _prefs).getString(_ssUsername);
   static Future<void> setSsUsername(String value) async =>
       (await _prefs).setString(_ssUsername, value);
 
@@ -228,9 +237,7 @@ class PreferencesService {
     if (stored != null) {
       return stored.where(ResourceFields.all.contains).toSet();
     }
-    final fields = <String>{
-      ...ResourceFields.defaults,
-    };
+    final fields = <String>{...ResourceFields.defaults};
     if (!(_boolOf(prefs, _downloadCover, true))) {
       fields.remove(ResourceFields.cover);
     }
@@ -245,18 +252,6 @@ class PreferencesService {
 
   static Future<void> setScrapeFields(Set<String> fields) async =>
       (await _prefs).setStringList(_scrapeFields, fields.toList());
-
-  /// 游戏详情页展示的资源字段集合。
-  ///
-  /// 未保存过时默认展示开发商、发行日期、box2D、简介、视频。
-  static Future<Set<String>> get detailFields async {
-    final stored = (await _prefs).getStringList(_detailFields);
-    if (stored == null) return <String>{...ResourceFields.defaults};
-    return stored.where(ResourceFields.all.contains).toSet();
-  }
-
-  static Future<void> setDetailFields(Set<String> fields) async =>
-      (await _prefs).setStringList(_detailFields, fields.toList());
 
   static Future<bool> get autoId async => _boolOf(await _prefs, _autoId, true);
   static Future<void> setAutoId(bool value) async =>
@@ -319,7 +314,11 @@ class PreferencesService {
   static Future<String> get webdavPassword async =>
       SecureStore.read(_webdavPassword, legacyPrefsKey: _webdavPassword);
   static Future<void> setWebdavPassword(String value) async =>
-      SecureStore.write(_webdavPassword, value, legacyPrefsKey: _webdavPassword);
+      SecureStore.write(
+        _webdavPassword,
+        value,
+        legacyPrefsKey: _webdavPassword,
+      );
 
   static Future<String> get webdavRoot async =>
       (await _prefs).getString(_webdavRoot) ?? 'RetroEngine';
@@ -332,9 +331,12 @@ class PreferencesService {
   /// 目录，历史数据里可能同时存在，重复会让自动同步对同一目录跑两遍。
   static Future<List<CloudSaveFolder>> get cloudSaveFolders async =>
       EmulatorSaveService.dedupeFolders(
-          decodeFolders((await _prefs).getString(_cloudSaveFolders)));
+        decodeFolders((await _prefs).getString(_cloudSaveFolders)),
+      );
 
-  static Future<void> setCloudSaveFolders(List<CloudSaveFolder> folders) async =>
+  static Future<void> setCloudSaveFolders(
+    List<CloudSaveFolder> folders,
+  ) async =>
       (await _prefs).setString(_cloudSaveFolders, encodeFolders(folders));
 
   /// 启动应用时自动执行一次双向同步。
@@ -437,6 +439,12 @@ class PreferencesService {
       _boolOf(await _prefs, _showFavoriteCategory, true);
   static Future<void> setShowFavoriteCategory(bool value) async =>
       (await _prefs).setBool(_showFavoriteCategory, value);
+
+  /// 主页面「选项」菜单是否常驻左侧（默认关闭，使用弹窗）。
+  static Future<bool> get pinnedSideMenu async =>
+      _boolOf(await _prefs, _pinnedSideMenu, false);
+  static Future<void> setPinnedSideMenu(bool value) async =>
+      (await _prefs).setBool(_pinnedSideMenu, value);
 
   // ---------------------------------------------------------------------------
   // 外观 / 可读性
@@ -550,7 +558,11 @@ class PreferencesService {
   static Future<String> get accountPassword async =>
       SecureStore.read(_accountPassword, legacyPrefsKey: _accountPassword);
   static Future<void> setAccountPassword(String value) async =>
-      SecureStore.write(_accountPassword, value, legacyPrefsKey: _accountPassword);
+      SecureStore.write(
+        _accountPassword,
+        value,
+        legacyPrefsKey: _accountPassword,
+      );
 
   // ---------------------------------------------------------------------------
   // 多设备与设置同步
@@ -627,8 +639,7 @@ class PreferencesService {
       (await _prefs).setBool(_onboardingDone, value);
 
   /// 最近一次成功扫描完成的时间（毫秒时间戳）。
-  static Future<int?> get lastScanMs async =>
-      _intOf(await _prefs, _lastScanMs);
+  static Future<int?> get lastScanMs async => _intOf(await _prefs, _lastScanMs);
   static Future<void> setLastScanMs(int? value) async {
     final prefs = await _prefs;
     if (value == null) {

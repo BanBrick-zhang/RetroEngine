@@ -197,7 +197,6 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
             style: TextStyle(color: AppTheme.textPrimary, fontSize: 17)),
         content: TextField(
           controller: _pathController,
-          autofocus: true,
           style: TextStyle(color: AppTheme.textPrimary),
           decoration: const InputDecoration(hintText: '/storage/emulated/0/...'),
         ),

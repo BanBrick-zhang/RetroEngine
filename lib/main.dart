@@ -15,7 +15,6 @@ import 'services/playtime_service.dart';
 import 'services/preferences_service.dart';
 import 'theme.dart';
 import 'theme_controller.dart';
-import 'widgets/a11y.dart';
 import 'widgets/app_toast.dart';
 
 class _MoveFocusIntent extends Intent {
@@ -321,7 +320,7 @@ class _RetroEngineAppState extends State<RetroEngineApp>
                                   ],
                                 ),
                               ),
-                            _buildBackgroundProgress(),
+                            Builder(builder: _buildBackgroundProgress),
                             Expanded(
                               child: LibraryScreen(
                                 key: ValueKey('library-$_revision'),
@@ -341,83 +340,132 @@ class _RetroEngineAppState extends State<RetroEngineApp>
     );
   }
 
-  Widget _buildBackgroundProgress() {
+  /// 后台搜刮进度条：压成一行 30px 的细条，避免在主界面顶部占掉整块空间。
+  ///
+  /// 必须使用调用处（MaterialApp 内部）的 [context] 打开任务中心，
+  /// 用 State 自身的 context 会取不到 Navigator，点击后没有反应。
+  Widget _buildBackgroundProgress(BuildContext context) {
     final service = BackgroundScrapeService.instance;
     final status = service.status;
     if (status.total == 0) return const SizedBox.shrink();
     if (!status.running && _hideCompletedBanner) return const SizedBox.shrink();
-    return Container(
-      margin: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-      child: GlassCard(
-        padding: const EdgeInsets.fromLTRB(12, 4, 2, 4),
-        radius: 12,
-        onTap: () => TaskCenterScreen.open(context),
-        child: Row(
-          children: [
-            Icon(
-              status.running ? Icons.download : Icons.check_circle_outline,
-              size: 16,
-              color: status.running
-                  ? AppTheme.accent
-                  : (status.failed > 0 ? AppTheme.warning : AppTheme.success),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    status.running
-                        ? '后台搜刮 ${status.completed}/${status.total} · ${status.currentName}'
-                        : '上次后台搜刮：成功 ${status.success}，失败 ${status.failed}',
-                    style: TextStyle(color: AppTheme.textPrimary, fontSize: 12),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  if (status.running) ...[
-                    const SizedBox(height: 6),
-                    LinearProgressIndicator(
-                      value: status.progress,
-                      minHeight: 3,
-                      backgroundColor: AppTheme.border,
-                      valueColor: AlwaysStoppedAnimation<Color>(
-                        AppTheme.accent,
+
+    final running = status.running;
+    final hasFailure = status.failed > 0;
+    final tint = running
+        ? AppTheme.accent
+        : (hasFailure ? AppTheme.warning : AppTheme.success);
+    final percent = (status.progress * 100).round();
+    final label = running
+        ? '后台搜刮 $percent% · ${status.currentName}'
+        : '后台搜刮完成：成功 ${status.success} · 失败 ${status.failed}';
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 6, 16, 0),
+      child: Material(
+        color: AppTheme.palette.glassFill,
+        clipBehavior: Clip.antiAlias,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(8),
+          side: BorderSide(color: AppTheme.border.withValues(alpha: 0.6)),
+        ),
+        child: InkWell(
+          onTap: () => TaskCenterScreen.open(context),
+          child: SizedBox(
+            height: 30,
+            child: Stack(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(left: 10, right: 2),
+                  child: Row(
+                    children: [
+                      Icon(
+                        running
+                            ? Icons.downloading
+                            : Icons.check_circle_outline,
+                        size: 13,
+                        color: tint,
                       ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: AppTheme.textSecondary,
+                            fontSize: 11.5,
+                          ),
+                        ),
+                      ),
+                      // 运行中直接给出「取消」，失败时给出「重试」，
+                      // 不必先点进任务中心。
+                      if (running)
+                        _bannerAction(
+                          icon: Icons.stop_circle_outlined,
+                          tooltip: '取消后台搜刮',
+                          color: AppTheme.danger,
+                          onTap: () {
+                            service.cancelAll();
+                            AppToast.show(context, '已取消排队中的任务');
+                          },
+                        )
+                      else if (hasFailure)
+                        _bannerAction(
+                          icon: Icons.refresh_rounded,
+                          tooltip: '重试失败任务',
+                          color: AppTheme.textPrimary,
+                          onTap: () {
+                            service.retryFailed();
+                            AppToast.show(context, '已重新排队失败任务');
+                          },
+                        ),
+                      _bannerAction(
+                        icon: Icons.chevron_right,
+                        tooltip: '打开任务中心',
+                        color: AppTheme.textSecondary,
+                        onTap: () => TaskCenterScreen.open(context),
+                      ),
+                    ],
+                  ),
+                ),
+                if (running)
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    child: LinearProgressIndicator(
+                      value: status.progress > 0 ? status.progress : null,
+                      minHeight: 2,
+                      backgroundColor: Colors.transparent,
+                      valueColor: AlwaysStoppedAnimation<Color>(tint),
                     ),
-                  ],
-                ],
-              ),
+                  ),
+              ],
             ),
-            // 运行中直接给出「取消」，失败时给出「重试」，不必先点进详情。
-            if (status.running)
-              AppIconButton(
-                icon: Icons.stop_circle_outlined,
-                label: '取消后台搜刮',
-                color: AppTheme.danger,
-                iconSize: 18,
-                onPressed: () {
-                  service.cancelAll();
-                  AppToast.show(context, '已取消排队中的任务');
-                },
-              )
-            else if (status.failed > 0)
-              AppIconButton(
-                icon: Icons.refresh_rounded,
-                label: '重试失败任务',
-                iconSize: 18,
-                onPressed: () {
-                  service.retryFailed();
-                  AppToast.show(context, '已重新排队失败任务');
-                },
-              ),
-            AppIconButton(
-              icon: Icons.chevron_right,
-              label: '打开任务中心',
-              iconSize: 18,
-              onPressed: () => TaskCenterScreen.open(context),
-            ),
-          ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 细条内的小图标入口：不占 48px 触摸区，避免把进度条撑高。
+  Widget _bannerAction({
+    required IconData icon,
+    required String tooltip,
+    required Color color,
+    required VoidCallback onTap,
+  }) {
+    return Tooltip(
+      message: tooltip,
+      child: InkResponse(
+        onTap: onTap,
+        radius: 14,
+        containedInkWell: false,
+        child: SizedBox(
+          width: 24,
+          height: 24,
+          child: Icon(icon, size: 15, color: color),
         ),
       ),
     );

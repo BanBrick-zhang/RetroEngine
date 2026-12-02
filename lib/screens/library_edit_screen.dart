@@ -455,7 +455,6 @@ class _LibraryEditScreenState extends State<LibraryEditScreen> {
           children: [
             TextField(
               controller: nameController,
-              autofocus: true,
               style: TextStyle(color: AppTheme.textPrimary),
               decoration: const InputDecoration(
                 labelText: '平台名称',
@@ -519,7 +518,6 @@ class _LibraryEditScreenState extends State<LibraryEditScreen> {
             style: TextStyle(color: AppTheme.textPrimary, fontSize: 17)),
         content: TextField(
           controller: controller,
-          autofocus: true,
           style: TextStyle(color: AppTheme.textPrimary),
           decoration: const InputDecoration(
             labelText: '平台目录名称',

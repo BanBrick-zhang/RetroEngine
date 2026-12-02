@@ -120,13 +120,15 @@ class AppPalette {
         glassFill: Colors.white.withValues(alpha: 0.78),
         glassBorder: Colors.white.withValues(alpha: 0.92),
         glassShadow: Colors.black.withValues(alpha: 0.055),
-        blobPrimary: Colors.white.withValues(alpha: 0.85),
-        blobSecondary: const Color(0xFFE6ECF5).withValues(alpha: 0.55),
-        blobTertiary: Colors.black.withValues(alpha: 0.025),
+        // 光斑改为极淡的主题色晕染：原先左上方那颗纯白高光会顶在标题栏
+        // 后面，浅色主题下把文字和图标都冲淡了，现在改成贴边的低对比色。
+        blobPrimary: accent.withValues(alpha: 0.07),
+        blobSecondary: const Color(0xFFDCE6F3).withValues(alpha: 0.38),
+        blobTertiary: Colors.black.withValues(alpha: 0.018),
         backdropColors: const <Color>[
           Color(0xFFFAFBFC),
-          Color(0xFFEDEFF3),
-          Color(0xFFF7F8FA),
+          Color(0xFFEFF1F5),
+          Color(0xFFF8F9FB),
         ],
       );
 
@@ -505,13 +507,20 @@ class _GlassBackdropState extends State<GlassBackdrop>
 
   /// 渐变 + 三颗光斑组成的动画层。
   ///
+  /// 光斑只贴四角与底边，且横向漂移幅度控制在 10dp 以内：上一版左上角
+  /// 那颗 320dp 的纯白圆正压在标题栏与平台标签后面，浅色主题下把内容
+  /// 冲得发白。现在默认背景只做「衬底」，不再抢内容的可读性。
+  ///
   /// 整层套一层 [RepaintBoundary]，让每帧只重绘这一层，不牵动页面内容。
   Widget _paintBackdrop(double t) {
     final angle = t * math.pi * 2;
-    final dx = math.sin(angle) * 22;
-    final dy = math.cos(angle * 0.8) * 18;
-    final dx2 = math.cos(angle * 0.6) * 26;
-    final dy2 = math.sin(angle * 0.7) * 20;
+    // 幅度更小的缓慢漂移：视觉上是「呼吸」，而不是明显移动。
+    final dx = math.sin(angle) * 9;
+    final dy = math.cos(angle * 0.8) * 7;
+    final dx2 = math.cos(angle * 0.6) * 11;
+    final dy2 = math.sin(angle * 0.7) * 8;
+    // 缓慢伸缩 2%，让静止画面也不显得是贴图。
+    final breathe = 1 + math.sin(angle) * 0.02;
 
     return RepaintBoundary(
       child: Stack(
@@ -520,27 +529,33 @@ class _GlassBackdropState extends State<GlassBackdrop>
             child: DecoratedBox(
               decoration: BoxDecoration(
                 gradient: LinearGradient(
-                  begin: Alignment(-1 + dx / 320, -1 + dy / 320),
-                  end: Alignment(1 + dx2 / 320, 1 + dy2 / 320),
+                  begin: Alignment(-1 + dx / 640, -1 + dy / 640),
+                  end: Alignment(1 + dx2 / 640, 1 + dy2 / 640),
                   colors: AppTheme.palette.backdropColors,
                 ),
               ),
             ),
           ),
+          // 左下角：主题色晕染，藏在内容区下方，只从底部边缘透出一点。
           Positioned(
-            top: -130 + dy,
-            left: -90 + dx,
-            child: AppTheme._blob(320, AppTheme.palette.blobPrimary),
+            left: -160 + dx,
+            bottom: -190 + dy,
+            child: AppTheme._blob(380 * breathe, AppTheme.palette.blobPrimary),
           ),
+          // 右上角：冷色光斑，避开标题栏左侧的文字起点。
           Positioned(
-            top: 100 + dy2,
+            top: -150 + dy2,
+            right: -140 + dx2,
+            child: AppTheme._blob(
+              300 * breathe,
+              AppTheme.palette.blobSecondary,
+            ),
+          ),
+          // 右下角：极淡的暗角，给画面一点纵深，几乎不参与内容遮挡。
+          Positioned(
             right: -120 + dx2,
-            child: AppTheme._blob(280, AppTheme.palette.blobSecondary),
-          ),
-          Positioned(
-            bottom: -170 + dy2,
-            right: -70 + dx2,
-            child: AppTheme._blob(360, AppTheme.palette.blobTertiary),
+            bottom: -200 + dy,
+            child: AppTheme._blob(420 * breathe, AppTheme.palette.blobTertiary),
           ),
         ],
       ),
@@ -611,7 +626,10 @@ class _ImageBackdrop extends StatelessWidget {
 }
 
 /// 可点击的毛玻璃卡片。
-class GlassCard extends StatelessWidget {
+///
+/// 焦点态（手柄 / 键盘导航）会放大一点、描边换成强调色并外发光，
+/// 让「当前选中的是哪一张」一眼可辨；按下时再轻微回缩给出触感反馈。
+class GlassCard extends StatefulWidget {
   final Widget child;
   final EdgeInsetsGeometry padding;
   final double radius;
@@ -638,13 +656,40 @@ class GlassCard extends StatelessWidget {
   });
 
   @override
+  State<GlassCard> createState() => _GlassCardState();
+}
+
+class _GlassCardState extends State<GlassCard> {
+  bool _focused = false;
+  bool _pressed = false;
+
+  void _setPressed(bool value) {
+    if (_pressed == value) return;
+    setState(() => _pressed = value);
+  }
+
+  void _setFocused(bool value) {
+    if (_focused == value) return;
+    setState(() => _focused = value);
+    widget.onFocusChange?.call(value);
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final content = Container(
+    final radius = widget.radius;
+    // 只有可点击的卡片才响应焦点：纯展示卡没有焦点语义。
+    final focused = _focused && widget.onTap != null;
+    final content = AnimatedContainer(
+      duration: const Duration(milliseconds: 170),
+      curve: Curves.easeOutCubic,
       decoration: BoxDecoration(
         color: AppTheme.palette.glassFill,
         borderRadius: BorderRadius.circular(radius),
+        // 描边宽度保持 1，只换颜色：改宽度会让卡片内容整体位移 1dp。
         border: Border.all(
-          color: borderColor ?? AppTheme.palette.glassBorder,
+          color:
+              widget.borderColor ??
+              (focused ? AppTheme.accent : AppTheme.palette.glassBorder),
           width: 1,
         ),
         boxShadow: <BoxShadow>[
@@ -653,67 +698,51 @@ class GlassCard extends StatelessWidget {
             blurRadius: 16,
             offset: const Offset(0, 5),
           ),
+          if (focused)
+            BoxShadow(
+              color: AppTheme.accent.withValues(alpha: 0.38),
+              blurRadius: 20,
+              spreadRadius: 1,
+            ),
         ],
       ),
-      padding: padding,
-      child: child,
+      padding: widget.padding,
+      child: widget.child,
     );
     // blur 为 0 时跳过 BackdropFilter：滚动容器内使用模糊层容易出现闪烁。
     final card = ClipRRect(
       borderRadius: BorderRadius.circular(radius),
-      child: blur > 0
+      child: widget.blur > 0
           ? BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: blur, sigmaY: blur),
+              filter: ImageFilter.blur(
+                sigmaX: widget.blur,
+                sigmaY: widget.blur,
+              ),
               child: content,
             )
           : content,
     );
-    if (onTap == null) return card;
-    return _PressScale(
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          onTap: onTap,
-          onLongPress: onLongPress,
-          onFocusChange: onFocusChange,
-          borderRadius: BorderRadius.circular(radius),
-          focusColor: AppTheme.accent.withValues(alpha: 0.08),
-          child: card,
-        ),
-      ),
-    );
-  }
-}
-
-/// 按下时轻微缩小，让可点击卡片有明确的触感反馈。
-class _PressScale extends StatefulWidget {
-  final Widget child;
-
-  const _PressScale({required this.child});
-
-  @override
-  State<_PressScale> createState() => _PressScaleState();
-}
-
-class _PressScaleState extends State<_PressScale> {
-  bool _pressed = false;
-
-  void _setPressed(bool value) {
-    if (_pressed == value) return;
-    setState(() => _pressed = value);
-  }
-
-  @override
-  Widget build(BuildContext context) {
+    if (widget.onTap == null) return card;
     return Listener(
       onPointerDown: (_) => _setPressed(true),
       onPointerUp: (_) => _setPressed(false),
       onPointerCancel: (_) => _setPressed(false),
       child: AnimatedScale(
-        scale: _pressed ? 0.985 : 1,
-        duration: const Duration(milliseconds: 120),
-        curve: Curves.easeOut,
-        child: widget.child,
+        scale: _pressed ? 0.985 : (focused ? 1.03 : 1),
+        duration: const Duration(milliseconds: 160),
+        curve: Curves.easeOutCubic,
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onTap: widget.onTap,
+            onLongPress: widget.onLongPress,
+            onFocusChange: _setFocused,
+            borderRadius: BorderRadius.circular(radius),
+            // 焦点底色由上面的描边 + 发光负责，这里不再叠一层色块。
+            focusColor: Colors.transparent,
+            child: card,
+          ),
+        ),
       ),
     );
   }

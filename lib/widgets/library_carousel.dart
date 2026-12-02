@@ -7,11 +7,41 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
 import '../data/pinyin_initials.dart';
+import '../models/gamepad_binding.dart';
 import '../models/library.dart';
 import '../models/play_stats.dart';
 import '../services/playtime_service.dart';
 import '../theme.dart';
 import 'decoded_file_image.dart';
+
+/// 轮播里的一页：某个平台下的一款游戏。
+///
+/// 轮播既要能展示单个平台，也要能展示「最近游玩 / 收藏」这种跨平台集合，
+/// 因此每一页都自带所属平台，不再依赖单一 `platform` 字段。
+class CarouselEntry {
+  const CarouselEntry({required this.platform, required this.game});
+
+  final PlatformLibrary platform;
+  final GameEntry game;
+
+  /// 用于判断列表是否真的换了内容（父级每次 build 都会新建列表）。
+  String get signature =>
+      '${platform.directory}\u0000${game.file}\u0000${game.name}';
+}
+
+/// 外部控制轮播翻页（手柄左右键、键盘方向键）。
+class LibraryCarouselController {
+  _LibraryCarouselState? _state;
+
+  /// 当前居中页下标。
+  int get index => _state?._index ?? 0;
+
+  /// 向前 / 向后翻一页。
+  void jump(int delta) => _state?._jump(delta);
+
+  /// 是否存在可用的轮播实例。
+  bool get isAttached => _state != null;
+}
 
 /// 游戏库轮播视图：正方形封面卡片，信息直接叠加在封面上。
 ///
@@ -19,7 +49,8 @@ import 'decoded_file_image.dart';
 /// 切换时卡片一升一降，形成上浮/下沉的过渡。只有两侧卡片带投影与模糊，
 /// 中间卡片保持干净，既强化层次，也避免模糊层反复重建造成闪烁。
 class LibraryCarousel extends StatefulWidget {
-  final PlatformLibrary platform;
+  /// 轮播内容。单平台视图传入该平台的游戏，分类视图传入跨平台集合。
+  final List<CarouselEntry> entries;
 
   /// 父级（游戏库页）已经加载好的游玩统计（gameKey -> PlayStats）。
   ///
@@ -27,17 +58,25 @@ class LibraryCarousel extends StatefulWidget {
   /// 现在统一由库页批量加载并下发，切平台 / 次数变化都随父级重建刷新。
   final Map<String, PlayStats> stats;
 
-  final ValueChanged<GameEntry> onOpen;
+  final ValueChanged<CarouselEntry> onOpen;
 
   /// 当前居中页变化回调，供外部（如手柄 A 键）知道打开哪一款。
   final ValueChanged<int>? onIndexChanged;
 
+  /// 手柄映射：左右键的动作由设置页决定，这里按映射解析。
+  final GamepadBindings? bindings;
+
+  /// 外部翻页控制器（手柄在网格的标题栏按钮上时也能翻页）。
+  final LibraryCarouselController? controller;
+
   const LibraryCarousel({
     super.key,
-    required this.platform,
+    required this.entries,
     required this.onOpen,
     this.stats = const <String, PlayStats>{},
     this.onIndexChanged,
+    this.bindings,
+    this.controller,
   });
 
   @override
@@ -72,13 +111,33 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
   /// 同一份解码缓存；未布局前为 0，此时跳过预解码。
   double _cardSide = 0;
 
+  /// 上一次的内容签名：父级重建会新建列表，只在内容真的变化时重置页码。
+  String _signature = '';
+
   @override
   void initState() {
     super.initState();
+    _signature = _signatureOf(widget.entries);
+    _attachController();
     // 首帧后预解码相邻封面，减少左右切换时图片从占位符跳出的闪烁。
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _precacheAround(0);
     });
+  }
+
+  void _attachController() {
+    widget.controller?._state = this;
+  }
+
+  static String _signatureOf(List<CarouselEntry> entries) {
+    if (entries.isEmpty) return '';
+    final buffer = StringBuffer()..write(entries.length);
+    for (final entry in entries) {
+      buffer
+        ..write('|')
+        ..write(entry.signature);
+    }
+    return buffer.toString();
   }
 
   /// 按轮播可用区域换算视口比例。
@@ -111,17 +170,31 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
   @override
   void didUpdateWidget(covariant LibraryCarousel oldWidget) {
     super.didUpdateWidget(oldWidget);
-    // 切换平台后游戏列表完全不同，重置页码与字母条滚动位置，避免残留上一
-    // 个平台的偏移；首字母居中逻辑会在 build 时按新列表重新计算。
-    if (oldWidget.platform != widget.platform) {
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller?._state = null;
+      _attachController();
+    }
+    // 内容真正变化（换平台 / 分类增删）时才重置页码与字母条滚动位置，
+    // 父级普通的重建（统计刷新）不应该把用户翻到的页打回第一页。
+    final signature = _signatureOf(widget.entries);
+    if (signature != _signature) {
+      _signature = signature;
       _index = 0;
       _centeredMarker = -1;
       if (_letterScroll.hasClients) _letterScroll.jumpTo(0);
+      // 换成另一个平台的列表时，PageView 会沿用旧的滚动偏移，必须显式回到
+      // 第一页，否则「切到新平台却停在该平台第 N 款」的错位会一直存在。
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_controller.hasClients) return;
+        _controller.jumpToPage(0);
+        _precacheAround(0);
+      });
     }
   }
 
   @override
   void dispose() {
+    if (widget.controller?._state == this) widget.controller?._state = null;
     _controller.dispose();
     _letterScroll.dispose();
     _focusNode.dispose();
@@ -132,14 +205,14 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
   void _precacheAround(int index) {
     final side = _cardSide;
     if (side <= 0) return;
-    final games = widget.platform.games;
+    final entries = widget.entries;
     final ratio = MediaQuery.devicePixelRatioOf(context);
     for (final offset in const <int>[1, -1]) {
       final target = index + offset;
-      if (target < 0 || target >= games.length) continue;
-      final relative = games[target].cover;
+      if (target < 0 || target >= entries.length) continue;
+      final relative = entries[target].game.cover;
       if (relative == null || relative.isEmpty) continue;
-      final file = File(p.join(widget.platform.directory, relative));
+      final file = File(p.join(entries[target].platform.directory, relative));
       if (!file.existsSync()) continue;
       precacheImage(
         DecodedFileImage.providerFor(
@@ -154,9 +227,10 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
   }
 
   void _jump(int delta) {
-    final count = widget.platform.games.length;
+    final count = widget.entries.length;
     if (count <= 1) return;
     final target = (_index + delta).clamp(0, count - 1);
+    if (target == _index) return;
     _controller.animateToPage(
       target,
       duration: const Duration(milliseconds: 300),
@@ -166,11 +240,11 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
 
   @override
   Widget build(BuildContext context) {
-    final games = widget.platform.games;
-    if (games.isEmpty) return const SizedBox.shrink();
+    final entries = widget.entries;
+    if (entries.isEmpty) return const SizedBox.shrink();
 
     // 条目被外部删除后页码可能越界，取当前有效页。
-    final index = _index.clamp(0, games.length - 1);
+    final index = _index.clamp(0, entries.length - 1);
 
     return Padding(
       padding: EdgeInsets.fromLTRB(
@@ -190,42 +264,41 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
                   onKeyEvent: _handleKeyEvent,
                   child: PageView.builder(
                     controller: _controller,
-                    itemCount: games.length,
+                    itemCount: entries.length,
                     allowImplicitScrolling: true,
                     onPageChanged: (i) {
                       setState(() => _index = i);
                       widget.onIndexChanged?.call(i);
                       _precacheAround(i);
                     },
-                    itemBuilder: (context, i) => _pageItem(games[i], i),
+                    itemBuilder: (context, i) => _pageItem(entries[i], i),
                   ),
                 );
               },
             ),
           ),
-          if (games.length > 1) ...[
+          if (entries.length > 1) ...[
             // 字母条整体下移并缩小，把中间区域尽量留给封面卡片。
             const SizedBox(height: 12),
-            _letterStrip(games, index),
+            _letterStrip(entries, index),
           ],
         ],
       ),
     );
   }
 
-  /// 手柄 / 键盘左右方向键：切换上一款、下一款游戏。
+  /// 手柄 / 键盘左右键：切换上一款、下一款游戏。
+  ///
+  /// L/R 在库页表示「切换平台」，这里不再拦截，交给上层处理。
   KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
     final key = event.logicalKey;
-    if (key == LogicalKeyboardKey.arrowLeft ||
-        key == LogicalKeyboardKey.gameButtonLeft1 ||
-        key == LogicalKeyboardKey.gameButtonLeft2) {
+    final action = widget.bindings?.actionOf(key);
+    if (action == GamepadAction.prevGame) {
       _jump(-1);
       return KeyEventResult.handled;
     }
-    if (key == LogicalKeyboardKey.arrowRight ||
-        key == LogicalKeyboardKey.gameButtonRight1 ||
-        key == LogicalKeyboardKey.gameButtonRight2) {
+    if (action == GamepadAction.nextGame) {
       _jump(1);
       return KeyEventResult.handled;
     }
@@ -236,7 +309,7 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
   ///
   /// 卡片本身只构建一次，滚动时仅由 [_BookshelfPage] 调整位移与缩放。
   /// 页内留白只保留很小的一圈，避免相邻卡片之间出现过大的空隙。
-  Widget _pageItem(GameEntry game, int index) {
+  Widget _pageItem(CarouselEntry entry, int index) {
     final size = MediaQuery.of(context).size;
     final landscape = size.width > size.height;
     return RepaintBoundary(
@@ -264,7 +337,7 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
                 ),
                 child: SizedBox.square(
                   dimension: cardSide,
-                  child: _gameCard(game, index, coverSide),
+                  child: _gameCard(entry, index, coverSide),
                 ),
               ),
             );
@@ -274,11 +347,12 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
     );
   }
 
-  Widget _gameCard(GameEntry game, int index, double coverSide) {
-    final total = widget.platform.games.length;
+  Widget _gameCard(CarouselEntry entry, int index, double coverSide) {
+    final game = entry.game;
+    final total = widget.entries.length;
     // 横屏卡片边长更小，标题与角标同步收紧，避免文字把封面盖掉大半。
     final compact = coverSide > 0 && coverSide < 260;
-    final name = game.name.isEmpty ? p.basename(game.file) : game.name;
+    final name = _nameOf(game);
     final developer = game.developer;
     final releaseDate = game.releaseDate;
     final meta = [
@@ -288,7 +362,7 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
     final hasCover = game.cover != null && game.cover!.isNotEmpty;
     final hasVideo = game.video != null && game.video!.isNotEmpty;
     final romExists =
-        File(p.join(widget.platform.directory, game.file)).existsSync();
+        File(p.join(entry.platform.directory, game.file)).existsSync();
 
     return GlassCard(
       padding: const EdgeInsets.all(8),
@@ -303,7 +377,7 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
             curve: Curves.easeOutCubic,
           );
         } else {
-          widget.onOpen(game);
+          widget.onOpen(entry);
         }
       },
       child: ClipRRect(
@@ -311,7 +385,7 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
         child: Stack(
           fit: StackFit.expand,
           children: [
-            _cover(game, coverSide),
+            _cover(entry, coverSide),
             // 顶部轻渐变保证页码与状态图标在亮色封面上可读。
             Positioned(
               left: 0,
@@ -395,12 +469,12 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
               top: 12,
               child: Row(
                 children: [
-                  if (_playSeconds(game) > 0)
+                  if (_playSeconds(entry) > 0)
                     Padding(
                       padding: const EdgeInsets.only(right: 6),
                       child: _Pill(
                         icon: Icons.schedule_rounded,
-                        text: PlayTimeFormat.compact(_playSeconds(game)),
+                        text: PlayTimeFormat.compact(_playSeconds(entry)),
                       ),
                     ),
                   if (hasVideo)
@@ -446,12 +520,13 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
   /// 不渲染左右箭头，整体居中且只露出约 3 个字母的窗口，其余字母可手动横向
   /// 拖动查看；点按或拖动字母即可跳到该首字母的第一个游戏，当前字母会自动
   /// 滚动到窗口中央。手柄左右切换游戏时同样会跟随居中。
-  Widget _letterStrip(List<GameEntry> games, int index) {
-    final markers = _buildMarkers(games);
+  Widget _letterStrip(List<CarouselEntry> entries, int index) {
+    final markers = _buildMarkers(entries);
     if (markers.isEmpty) return const SizedBox(height: 24);
-    final current = PinyinInitials.of(_nameOf(games[index]));
-    final currentMarker =
-        markers.indexWhere((m) => m.letter == current).clamp(0, markers.length - 1);
+    final current = PinyinInitials.of(_nameOf(entries[index].game));
+    final currentMarker = markers
+        .indexWhere((m) => m.letter == current)
+        .clamp(0, markers.length - 1);
 
     // 当前字母变化时把它滚动到窗口中央（首尾受滚动边界约束自然靠边）。
     if (currentMarker != _centeredMarker) {
@@ -525,11 +600,11 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
     );
   }
 
-  List<_InitialMarker> _buildMarkers(List<GameEntry> games) {
+  List<_InitialMarker> _buildMarkers(List<CarouselEntry> entries) {
     final markers = <_InitialMarker>[];
     final seen = <String>{};
-    for (var i = 0; i < games.length; i++) {
-      final letter = PinyinInitials.of(_nameOf(games[i]));
+    for (var i = 0; i < entries.length; i++) {
+      final letter = PinyinInitials.of(_nameOf(entries[i].game));
       if (!seen.add(letter)) continue;
       markers.add(_InitialMarker(letter: letter, index: i));
     }
@@ -560,15 +635,15 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
     );
   }
 
-  int _playSeconds(GameEntry game) {
-    final key = PlaytimeService.gameKeyOf(widget.platform, game);
+  int _playSeconds(CarouselEntry entry) {
+    final key = PlaytimeService.gameKeyOf(entry.platform, entry.game);
     return widget.stats[key]?.playSeconds ?? 0;
   }
 
-  Widget _cover(GameEntry game, double side) {
-    final relative = game.cover;
+  Widget _cover(CarouselEntry entry, double side) {
+    final relative = entry.game.cover;
     if (relative == null || relative.isEmpty) return _coverPlaceholder();
-    final file = File(p.join(widget.platform.directory, relative));
+    final file = File(p.join(entry.platform.directory, relative));
     if (!file.existsSync()) return _coverPlaceholder();
 
     return DecodedFileImage(

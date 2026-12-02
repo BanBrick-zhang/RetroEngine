@@ -41,12 +41,14 @@ class _SettingsScreenState extends State<SettingsScreen>
   String? _libraryPath;
   String? _language;
   Set<String> _scrapeFields = <String>{...ResourceFields.defaults};
-  Set<String> _detailFields = <String>{...ResourceFields.defaults};
   bool _autoId = true;
   bool _renameRom = true;
   bool _renameMedia = true;
   bool _showRecentCategory = true;
   bool _showFavoriteCategory = true;
+
+  /// 主页面「选项」菜单是否常驻左侧（仅图标）。
+  bool _pinnedSideMenu = false;
   MotionLevel _motion = MotionLevel.full;
   GamepadBindings _bindings = GamepadBindings.defaults;
   String _gamepadHint = 'auto';
@@ -113,12 +115,12 @@ class _SettingsScreenState extends State<SettingsScreen>
     final password = await PreferencesService.ssPassword;
     final language = await PreferencesService.language;
     final scrapeFields = await PreferencesService.scrapeFields;
-    final detailFields = await PreferencesService.detailFields;
     final autoId = await PreferencesService.autoId;
     final renameRom = await PreferencesService.renameRomOnSave;
     final renameMedia = await PreferencesService.renameMediaOnSave;
     final showRecent = await PreferencesService.showRecentCategory;
     final showFavorite = await PreferencesService.showFavoriteCategory;
+    final pinnedSideMenu = await PreferencesService.pinnedSideMenu;
     final motion = MotionLevel.fromId(await PreferencesService.motionLevel);
     final bindings = await GamepadBindingService.instance.load();
     final gamepadHint = await PreferencesService.gamepadHint;
@@ -140,12 +142,12 @@ class _SettingsScreenState extends State<SettingsScreen>
       _translateKeyController.text = translateKey;
       _language = language;
       _scrapeFields = scrapeFields;
-      _detailFields = detailFields;
       _autoId = autoId;
       _renameRom = renameRom;
       _renameMedia = renameMedia;
       _showRecentCategory = showRecent;
       _showFavoriteCategory = showFavorite;
+      _pinnedSideMenu = pinnedSideMenu;
       _motion = motion;
       _bindings = bindings;
       _gamepadHint = gamepadHint;
@@ -158,9 +160,13 @@ class _SettingsScreenState extends State<SettingsScreen>
 
   @override
   Widget build(BuildContext context) {
+    final screen = MediaQuery.sizeOf(context);
+    // 横屏 / 分屏下高度紧张：压矮工具栏与各处留白，避免一屏只露出半张卡片。
+    final dense = screen.height < 520;
     return Scaffold(
       backgroundColor: AppTheme.background,
       appBar: AppBar(
+        toolbarHeight: dense ? 48 : kToolbarHeight,
         title: const Text('设置'),
         actions: [
           IconButton(
@@ -177,19 +183,42 @@ class _SettingsScreenState extends State<SettingsScreen>
               // 宽屏（平板 / 横屏）用左侧分组栏，窄屏用横向分组条，
               // 360dp 竖屏下不牺牲正文宽度。
               final wide = constraints.maxWidth >= 700;
-              final content = _contentList(showStrip: !wide);
-              if (!wide) return content;
+              // 左右两栏共用同一组上下留白，首行才能对齐在同一水平线上；
+              // 侧栏再往下补 4dp，让选项文字与卡片标题的文字基线对齐。
+              final topInset = dense ? 8.0 : 14.0;
+              final bottomInset = dense ? 16.0 : 32.0;
+              if (!wide) {
+                return _contentList(
+                  showStrip: true,
+                  topInset: topInset,
+                  bottomInset: bottomInset,
+                );
+              }
               return Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
+                // 两栏等高：侧栏的选中底色一直铺到页面底部，与内容列等长。
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   SizedBox(
-                    width: 188,
+                    width: dense ? 168 : 196,
                     child: SettingsGroupRail(
                       value: _group,
                       onChanged: _selectGroup,
+                      dense: dense,
+                      padding: EdgeInsets.fromLTRB(
+                        12,
+                        topInset + 4,
+                        8,
+                        bottomInset,
+                      ),
                     ),
                   ),
-                  Expanded(child: content),
+                  Expanded(
+                    child: _contentList(
+                      showStrip: false,
+                      topInset: topInset,
+                      bottomInset: bottomInset,
+                    ),
+                  ),
                 ],
               );
             },
@@ -199,7 +228,11 @@ class _SettingsScreenState extends State<SettingsScreen>
     );
   }
 
-  Widget _contentList({required bool showStrip}) {
+  Widget _contentList({
+    required bool showStrip,
+    required double topInset,
+    required double bottomInset,
+  }) {
     return LayoutBuilder(
       builder: (context, constraints) {
         // 设置卡片大多只有一两行，单列排布会把纵向空间全部浪费在留白上。
@@ -207,7 +240,7 @@ class _SettingsScreenState extends State<SettingsScreen>
         final twoColumn = constraints.maxWidth >= 640;
         return ListView(
           controller: _scrollController,
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 110),
+          padding: EdgeInsets.fromLTRB(16, topInset, 16, bottomInset),
           children: [
             if (showStrip)
               SettingsGroupStrip(value: _group, onChanged: _selectGroup),
@@ -248,8 +281,6 @@ class _SettingsScreenState extends State<SettingsScreen>
           _SettingCard(_translateCard(), weight: 5),
           _SettingCard(_optionsCard(), fullWidth: true, weight: 9),
         ];
-      case SettingsGroup.detail:
-        return [_SettingCard(_detailCard(), fullWidth: true, weight: 6)];
       case SettingsGroup.advanced:
         return [_SettingCard(_backupCard(), weight: 5)];
     }
@@ -368,11 +399,6 @@ class _SettingsScreenState extends State<SettingsScreen>
             ),
           ],
         ),
-        const SizedBox(height: 6),
-        Text(
-          '选择目录后立即生效；「重新扫描」用于手动发现新增或删除的 ROM。',
-          style: TextStyle(color: AppTheme.textSecondary, fontSize: 11),
-        ),
         const SizedBox(height: 12),
         Material(
           color: AppTheme.subtleFill,
@@ -435,16 +461,6 @@ class _SettingsScreenState extends State<SettingsScreen>
       icon: Icons.pie_chart_outline_rounded,
       initiallyExpanded: true,
       children: [
-        Text(
-          '按平台 / 游戏统计 ROM、媒体与存档的磁盘占用，并可清理应用缓存。'
-          '需要先绑定游戏库。',
-          style: TextStyle(
-            color: AppTheme.textSecondary,
-            fontSize: 12,
-            height: 1.5,
-          ),
-        ),
-        const SizedBox(height: 12),
         Row(
           children: [
             FilledButton.tonalIcon(
@@ -495,15 +511,6 @@ class _SettingsScreenState extends State<SettingsScreen>
       title: '外观与可读性',
       icon: Icons.palette_outlined,
       children: [
-        Text(
-          '明暗主题、主题色与字号。开启「跟随系统」后随设备深色模式自动切换。',
-          style: TextStyle(
-            color: AppTheme.textSecondary,
-            fontSize: 12,
-            height: 1.5,
-          ),
-        ),
-        const SizedBox(height: 14),
         _appearanceLabel('明暗主题'),
         const SizedBox(height: 8),
         Wrap(
@@ -555,15 +562,6 @@ class _SettingsScreenState extends State<SettingsScreen>
           ],
         ),
         const SizedBox(height: 6),
-        Text(
-          '会与系统字号设置叠加，上限 2 倍，避免超大字号把列表挤坏。',
-          style: TextStyle(
-            color: AppTheme.textSecondary,
-            fontSize: 12,
-            height: 1.5,
-          ),
-        ),
-        const SizedBox(height: 16),
         _appearanceLabel('手柄按键提示'),
         const SizedBox(height: 8),
         Wrap(
@@ -586,27 +584,30 @@ class _SettingsScreenState extends State<SettingsScreen>
           ],
         ),
         const SizedBox(height: 6),
-        Text(
-          '「自动」只在检测到手柄按键后显示底栏提示，手机 / 平板上不占用空间。',
-          style: TextStyle(
-            color: AppTheme.textSecondary,
-            fontSize: 12,
-            height: 1.5,
-          ),
+        _appearanceLabel('主页面分类'),
+        _switchTile(
+          '顶部显示「最近游玩」分类',
+          _showRecentCategory,
+          (v) => setState(() => _showRecentCategory = v),
+          (v) => PreferencesService.setShowRecentCategory(v),
+        ),
+        _switchTile(
+          '顶部显示「收藏」分类',
+          _showFavoriteCategory,
+          (v) => setState(() => _showFavoriteCategory = v),
+          (v) => PreferencesService.setShowFavoriteCategory(v),
+        ),
+        const SizedBox(height: 16),
+        _appearanceLabel('主页面选项菜单'),
+        _switchTile(
+          '常驻左侧图标栏',
+          _pinnedSideMenu,
+          (v) => setState(() => _pinnedSideMenu = v),
+          (v) => PreferencesService.setPinnedSideMenu(v),
         ),
         const SizedBox(height: 16),
         _appearanceLabel('主界面背景图'),
         const SizedBox(height: 8),
-        Text(
-          _backgroundImage == null
-              ? '当前使用默认渐变背景。可选一张自己的图片铺满主界面。'
-              : '已使用自定义图片：自动铺满全屏，并做虚化压暗，不遮挡卡片与文字。',
-          style: TextStyle(
-            color: AppTheme.textSecondary,
-            fontSize: 12,
-            height: 1.5,
-          ),
-        ),
         // 设置页看不到主界面，这里给一张缩略图确认当前选中的是哪张。
         if (_backgroundImage != null) ...[
           const SizedBox(height: 8),
@@ -725,16 +726,6 @@ class _SettingsScreenState extends State<SettingsScreen>
       title: '动效强度',
       icon: Icons.animation,
       children: [
-        Text(
-          '统一控制页面转场、背景光斑与加载动画。修改立即生效，'
-          '「关闭」后所有动画一步到位，适合晕动症或低性能设备。',
-          style: TextStyle(
-            color: AppTheme.textSecondary,
-            fontSize: 12,
-            height: 1.5,
-          ),
-        ),
-        const SizedBox(height: 12),
         Wrap(
           spacing: 8,
           runSpacing: 8,
@@ -771,16 +762,6 @@ class _SettingsScreenState extends State<SettingsScreen>
       title: '手柄按键映射',
       icon: Icons.sports_esports_outlined,
       children: [
-        Text(
-          '点击「重新绑定」后按下手柄或键盘上的目标按键即可。'
-          '映射保存后立即生效，无需重启；键盘的 Enter / Esc 等默认操作仍然保留。',
-          style: TextStyle(
-            color: AppTheme.textSecondary,
-            fontSize: 12,
-            height: 1.5,
-          ),
-        ),
-        const SizedBox(height: 6),
         for (final action in GamepadAction.values) _bindingRow(action),
         const SizedBox(height: 6),
         Row(
@@ -877,16 +858,6 @@ class _SettingsScreenState extends State<SettingsScreen>
       title: '配置备份',
       icon: Icons.save_outlined,
       children: [
-        Text(
-          '只备份外观与行为设置（主题、字号、动效、手柄映射、搜刮选项等）。'
-          '账号密码、WebDAV 密码与库目录属于设备数据，不会随配置导出。',
-          style: TextStyle(
-            color: AppTheme.textSecondary,
-            fontSize: 12,
-            height: 1.5,
-          ),
-        ),
-        const SizedBox(height: 12),
         Wrap(
           spacing: 8,
           runSpacing: 8,
@@ -1038,7 +1009,7 @@ class _SettingsScreenState extends State<SettingsScreen>
           style: TextStyle(color: AppTheme.textPrimary, fontSize: 17),
         ),
         content: Text(
-          '将重置主题、字号、动效、手柄映射、搜刮选项与详情页字段等外观与行为设置。'
+          '将重置主题、字号、动效、手柄映射与搜刮选项等外观与行为设置。'
           '游戏库目录、账号凭据、收藏与游玩统计不受影响。',
           style: TextStyle(
             color: AppTheme.textSecondary,
@@ -1143,14 +1114,10 @@ class _SettingsScreenState extends State<SettingsScreen>
       icon: Icons.account_circle_outlined,
       children: [
         Text(
-          'ScreenScraper 的 API 要求调用方携带自己的开发者凭据。'
-          '请在 screenscraper.fr 注册开发者账号（免费）后，把获得的 '
-          '开发者 ID / 密码填在下面。应用内不内置、也不随安装包分发任何'
-          '开发者凭据，每个用户使用自己的配额。',
+          '需自行在 screenscraper.fr 注册开发者账号（免费）。',
           style: TextStyle(
             color: AppTheme.textSecondary,
-            fontSize: 11,
-            height: 1.5,
+            fontSize: 12,
           ),
         ),
         const SizedBox(height: 12),
@@ -1182,7 +1149,7 @@ class _SettingsScreenState extends State<SettingsScreen>
               tooltip: _obscureDev ? '显示开发者密码' : '隐藏开发者密码',
               icon: Icon(
                 _obscureDev
-                  ? Icons.visibility_outlined
+                    ? Icons.visibility_outlined
                     : Icons.visibility_off_outlined,
               ),
               onPressed: () => setState(() => _obscureDev = !_obscureDev),
@@ -1190,15 +1157,6 @@ class _SettingsScreenState extends State<SettingsScreen>
           ),
         ),
         const SizedBox(height: 16),
-        Text(
-          '以下为可选的个人账号，填写后可提升每日请求配额；留空则以匿名访客身份调用。',
-          style: TextStyle(
-            color: AppTheme.textSecondary,
-            fontSize: 11,
-            height: 1.5,
-          ),
-        ),
-        const SizedBox(height: 12),
         TextField(
           controller: _userController,
           style: TextStyle(color: AppTheme.textPrimary, fontSize: 14),
@@ -1277,12 +1235,10 @@ class _SettingsScreenState extends State<SettingsScreen>
       icon: Icons.translate,
       children: [
         Text(
-          '用于翻译游戏名与简介。请填写接口盒子（apihz.cn）用户中心的通讯密钥；'
-          '开发者 ID 10021309 已内置。免费账号约 10 次/分钟，请勿频繁请求。',
+          '在 apihz.cn 用户中心获取通讯密钥后填入。',
           style: TextStyle(
             color: AppTheme.textSecondary,
-            fontSize: 11,
-            height: 1.5,
+            fontSize: 12,
           ),
         ),
         const SizedBox(height: 12),
@@ -1395,57 +1351,15 @@ class _SettingsScreenState extends State<SettingsScreen>
         _switchTile(
           '保存时按游戏名重命名 ROM 文件（保留扩展名）',
           _renameRom,
-            (v) => setState(() => _renameRom = v),
+          (v) => setState(() => _renameRom = v),
           (v) => PreferencesService.setRenameRomOnSave(v),
         ),
         _switchTile(
           '保存时同步重命名 media 媒体文件夹',
           _renameMedia,
-            (v) => setState(() => _renameMedia = v),
+          (v) => setState(() => _renameMedia = v),
           (v) => PreferencesService.setRenameMediaOnSave(v),
         ),
-        const SizedBox(height: 12),
-        _sectionLabel('首页分类'),
-        _switchTile(
-          '顶部显示「最近游玩」分类',
-          _showRecentCategory,
-            (v) => setState(() => _showRecentCategory = v),
-          (v) => PreferencesService.setShowRecentCategory(v),
-        ),
-        _switchTile(
-          '顶部显示「收藏」分类',
-          _showFavoriteCategory,
-            (v) => setState(() => _showFavoriteCategory = v),
-          (v) => PreferencesService.setShowFavoriteCategory(v),
-        ),
-        const SizedBox(height: 12),
-        Text(
-          '动态背景与转场动画统一在「外观与动效 → 动效强度」中调整。',
-          style: TextStyle(color: AppTheme.textSecondary, fontSize: 11),
-        ),
-      ],
-    );
-  }
-
-  Widget _detailCard() {
-    return GlassExpansionCard(
-      key: const ValueKey('settings-detail'),
-      title: '游戏详情页设置',
-      icon: Icons.dashboard_customize_outlined,
-      children: [
-        Text(
-          '勾选需要在游戏详情页轮播视图左侧信息栏中展示的内容；'
-          '轮播视图右侧会展示全部已下载的媒体资源，未勾选的内容仍可随时在右上角「编辑」弹窗中修改。'
-          '媒体文件保存为 media/游戏名/<类型>-<游戏UUID>.<扩展名>，例如 '
-          'cover-fae1c5a6-dbac-419a-868d-53de1945c484.webp。',
-          style: TextStyle(
-            color: AppTheme.textSecondary,
-            fontSize: 11,
-            height: 1.5,
-          ),
-        ),
-        const SizedBox(height: 8),
-        ..._detailTiles(),
       ],
     );
   }
@@ -1467,37 +1381,18 @@ class _SettingsScreenState extends State<SettingsScreen>
   List<Widget> _scrapeTiles() => ResourceFields.all
       .map(
         (field) => _checkTile(
-            field,
-            checked: _scrapeFields.contains(field),
-            onChanged: (value) {
-              final next = <String>{..._scrapeFields};
-              if (value) {
-                next.add(field);
-              } else {
-                next.remove(field);
-              }
-              setState(() => _scrapeFields = next);
-              PreferencesService.setScrapeFields(next);
-            },
-        ),
-      )
-      .toList();
-
-  List<Widget> _detailTiles() => ResourceFields.all
-      .map(
-        (field) => _checkTile(
-            field,
-            checked: _detailFields.contains(field),
-            onChanged: (value) {
-              final next = <String>{..._detailFields};
-              if (value) {
-                next.add(field);
-              } else {
-                next.remove(field);
-              }
-              setState(() => _detailFields = next);
-              PreferencesService.setDetailFields(next);
-            },
+          field,
+          checked: _scrapeFields.contains(field),
+          onChanged: (value) {
+            final next = <String>{..._scrapeFields};
+            if (value) {
+              next.add(field);
+            } else {
+              next.remove(field);
+            }
+            setState(() => _scrapeFields = next);
+            PreferencesService.setScrapeFields(next);
+          },
         ),
       )
       .toList();
@@ -1707,7 +1602,7 @@ class _SettingsScreenState extends State<SettingsScreen>
           content: SingleChildScrollView(
             child: SelectableText(
               detail,
-                style: TextStyle(
+              style: TextStyle(
                 color: AppTheme.textSecondary,
                 fontSize: 13,
                 height: 1.6,

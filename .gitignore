@@ -35,6 +35,9 @@ migrate_working_dir/
 # Release artifacts
 *.apk
 
+# Golden test failure output
+test/failures/
+
 # Web related
 lib/generated_plugin_registrant.dart
 

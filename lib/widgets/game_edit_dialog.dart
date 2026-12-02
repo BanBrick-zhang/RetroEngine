@@ -519,47 +519,51 @@ class _GameEditDialogState extends State<GameEditDialog> {
             Expanded(
               child: LayoutBuilder(
                 builder: (context, constraints) {
-                  const padding = EdgeInsets.fromLTRB(16, 12, 16, 12);
-                  // 双列布局：宽度足够时把基本信息与媒体资源并排，减少纵向滚动。
+                  const padding = EdgeInsets.fromLTRB(16, 12, 16, 0);
+                  // 双列：左列信息/启动/封面，右列详情/资源，两列顶端对齐，
+                  // 与设置页的卡片式分组保持一致。
                   final twoColumn = constraints.maxWidth >= 620;
-                  if (!twoColumn) {
-                    return SingleChildScrollView(
-                      padding: padding,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          _buildScrapeProgress(),
-                          ..._basicFields(),
-                          const SizedBox(height: 8),
-                          ..._mediaFields(),
-                        ],
-                      ),
-                    );
-                  }
                   return SingleChildScrollView(
                     padding: padding,
                     child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         _buildScrapeProgress(),
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: _basicFields(),
+                        if (twoColumn)
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    _basicCard(),
+                                    _launchCard(),
+                                    _coverCard(),
+                                  ],
+                                ),
                               ),
-                            ),
-                            const SizedBox(width: 22),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: _mediaFields(),
+                              const SizedBox(width: 14),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    _detailCard(),
+                                    _resourceCard(),
+                                  ],
+                                ),
                               ),
-                            ),
-                          ],
-                        ),
+                            ],
+                          )
+                        else ...[
+                          _basicCard(),
+                          _launchCard(),
+                          _detailCard(),
+                          _coverCard(),
+                          _resourceCard(),
+                        ],
                       ],
                     ),
                   );
@@ -667,9 +671,40 @@ class _GameEditDialogState extends State<GameEditDialog> {
     );
   }
 
-  /// 左列：基本信息与简介。
-  List<Widget> _basicFields() => [
-        _sectionTitle('基本信息'),
+  /// 弹窗内的一张分组卡片：统一标题、内边距与卡片间距，
+  /// 双列时左右两列的卡片自然对齐。
+  Widget _card(
+    String title, {
+    IconData? icon,
+    Widget? trailing,
+    required List<Widget> children,
+  }) {
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 14),
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 6),
+      decoration: BoxDecoration(
+        color: AppTheme.palette.glassFill,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppTheme.border.withValues(alpha: 0.5)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SectionTitle(title, icon: icon, trailing: trailing),
+          const SizedBox(height: 12),
+          ...children,
+        ],
+      ),
+    );
+  }
+
+  /// 基本信息：名称、ROM、排序与唯一 ID。
+  Widget _basicCard() {
+    return _card(
+      '基本信息',
+      icon: Icons.description_outlined,
+      children: [
         _field('游戏名称', _name,
             icon: Icons.title_outlined,
             trailing: _translateButton(
@@ -681,51 +716,88 @@ class _GameEditDialogState extends State<GameEditDialog> {
             )),
         _field('ROM 文件（相对路径）', _file, icon: Icons.folder_outlined),
         _field('排序', _sort, icon: Icons.sort_outlined),
-        _field('开发商（developpeur）', _developer,
-            icon: Icons.business_outlined),
-        _field('发售日期（dates）', _releaseDate, icon: Icons.event_outlined),
-        _field('启动指令', _launch, icon: Icons.terminal_outlined),
-        _sectionTitle('启动设置'),
+        _field('ID（UUID）', _id, icon: Icons.fingerprint_outlined),
+      ],
+    );
+  }
+
+  /// 启动设置：平台/ROM 位置与模拟器选择，改动立即生效。
+  Widget _launchCard() {
+    return _card(
+      '启动设置',
+      icon: Icons.play_circle_outline,
+      children: [
         _romInfo(),
         _emulatorTile(),
         _gameEmulatorTile(),
-        const SizedBox(height: 4),
-        _field('ID（UUID）', _id, icon: Icons.fingerprint_outlined),
-        const SizedBox(height: 6),
-        _sectionTitle('游戏简介',
-            trailing: _translateButton(
+        _field('启动指令', _launch, icon: Icons.terminal_outlined),
+      ],
+    );
+  }
+
+  /// 封面与视频：两者都是单一路径，单独成卡，避免和资源列表混在一起。
+  Widget _coverCard() {
+    return _card(
+      '封面与视频',
+      icon: Icons.image_outlined,
+      children: [
+        _field('封面路径（cover / box2D）', _cover, icon: Icons.image_outlined),
+        _field('视频路径（video）', _video, icon: Icons.movie_outlined),
+      ],
+    );
+  }
+
+  /// 详情信息：开发商、发售日期与简介。
+  Widget _detailCard() {
+    return _card(
+      '详情信息',
+      icon: Icons.info_outline,
+      children: [
+        _field('开发商（developpeur）', _developer,
+            icon: Icons.business_outlined),
+        _field('发售日期（dates）', _releaseDate, icon: Icons.event_outlined),
+        Row(
+          children: [
+            Text('游戏简介',
+                style:
+                    TextStyle(color: AppTheme.textSecondary, fontSize: 12)),
+            const Spacer(),
+            _translateButton(
               tooltip: '翻译为中文',
               onPressed: _busy
                   ? null
                   : () => _translateField(_description,
                       forceChinese: true, title: '翻译简介', maxLines: 10),
-            )),
-        TextField(
-          controller: _description,
-          maxLines: 6,
-          style: TextStyle(color: AppTheme.textPrimary, fontSize: 14),
-          decoration: const InputDecoration(hintText: '搜刮或手动填写游戏简介…'),
+            ),
+          ],
         ),
-      ];
+        const SizedBox(height: 2),
+        Padding(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: TextField(
+            controller: _description,
+            maxLines: 8,
+            style: TextStyle(color: AppTheme.textPrimary, fontSize: 14),
+            decoration: const InputDecoration(hintText: '搜刮或手动填写游戏简介…'),
+          ),
+        ),
+      ],
+    );
+  }
 
-  /// 右列：封面、视频与其他资源路径。
-  List<Widget> _mediaFields() => [
-        _sectionTitle('媒体资源'),
-        Text(
-          '路径相对游戏库的平台目录，例如 media/游戏名/cover-<UUID>.webp；留空表示不使用该资源。'
-          '可点击顶部「手动搜刮」自动填写。',
-          style:
-              TextStyle(color: AppTheme.textSecondary, fontSize: 11, height: 1.6),
-        ),
-        const SizedBox(height: 12),
-        _field('封面路径（cover / box2D）', _cover,
-            icon: Icons.image_outlined),
-        _field('视频路径（video）', _video, icon: Icons.movie_outlined),
+  /// 其它媒体资源路径（wheel / 卡带盒 / 3D 封面等）。
+  Widget _resourceCard() {
+    return _card(
+      '其它媒体资源',
+      icon: Icons.perm_media_outlined,
+      children: [
         for (final tag in GameResourceTags.tags)
           _field('${ResourceFields.labelOf(tag)} 路径',
               _resourceControllers[tag]!,
               icon: _resourceIcons[tag]),
-      ];
+      ],
+    );
+  }
 
   /// 平台与 ROM 位置：原先显示在详情页信息栏底部，现在统一放在编辑弹窗，
   /// 便于复制 / 核对实际启动的文件。
@@ -832,13 +904,6 @@ class _GameEditDialogState extends State<GameEditDialog> {
           overflow: TextOverflow.ellipsis,
         ),
       ),
-    );
-  }
-
-  Widget _sectionTitle(String title, {Widget? trailing}) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
-      child: SectionTitle(title, trailing: trailing),
     );
   }
 
@@ -1124,7 +1189,14 @@ class _GameEditDialogState extends State<GameEditDialog> {
     _showMessage('已提交到后台下载，进度显示在弹窗顶部');
   }
 
-  /// 搜刮候选的封面缩略图（加载中/失败都退回占位图标，不阻塞列表）。
+  /// 缩略图请求头：ScreenScraper 的媒体服务会拒绝默认的 Dart User-Agent。
+  static const Map<String, String> _imageHeaders = <String, String>{
+    'User-Agent': 'RetroEngine/1.0 (android)',
+    'Accept': 'image/*,*/*',
+    'Referer': 'https://screenscraper.fr/',
+  };
+
+  /// 搜刮候选的封面缩略图（加载中显示进度，失败才退回占位图标）。
   Widget _candidateCover(String? url, {double width = 46, double height = 60}) {
     Widget fallback() => Container(
           width: width,
@@ -1136,17 +1208,39 @@ class _GameEditDialogState extends State<GameEditDialog> {
           child: Icon(Icons.image_not_supported_outlined,
               size: 18, color: AppTheme.textSecondary),
         );
-    if (url == null || url.isEmpty) return fallback();
+    Widget loading() => Container(
+          width: width,
+          height: height,
+          decoration: BoxDecoration(
+            color: AppTheme.subtleFill,
+            borderRadius: BorderRadius.circular(6),
+          ),
+          alignment: Alignment.center,
+          child: SizedBox(
+            width: 14,
+            height: 14,
+            child: CircularProgressIndicator(
+              strokeWidth: 2,
+              color: AppTheme.textSecondary,
+            ),
+          ),
+        );
+    // 统一走 https 绝对地址：明文 http 在 Android 9+ 会被系统拦截。
+    final src = ScreenscraperService.normalizeMediaUrl(url);
+    if (src == null) return fallback();
     return ClipRRect(
       borderRadius: BorderRadius.circular(6),
       child: Image.network(
-        url,
+        src,
         width: width,
         height: height,
         fit: BoxFit.cover,
+        headers: _imageHeaders,
+        // 缩略图只需要几十像素，按 3 倍密度解码，避免整张大图占用内存。
+        cacheWidth: (width * 3).round(),
         errorBuilder: (_, __, ___) => fallback(),
         loadingBuilder: (context, child, progress) =>
-            progress == null ? child : fallback(),
+            progress == null ? child : loading(),
       ),
     );
   }
@@ -1446,7 +1540,6 @@ class _GameEditDialogState extends State<GameEditDialog> {
               children: [
                 TextField(
                   controller: controller,
-                  autofocus: true,
                   style: TextStyle(color: AppTheme.textPrimary),
                   decoration: const InputDecoration(hintText: '输入游戏名称'),
                 ),

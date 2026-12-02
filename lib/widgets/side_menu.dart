@@ -1,4 +1,4 @@
-import 'dart:ui' show ImageFilter;
+
 
 import 'package:flutter/material.dart';
 
@@ -127,42 +127,38 @@ class _SideMenuState extends State<_SideMenu>
           width: width,
           child: ClipRRect(
             borderRadius: BorderRadius.circular(20),
-            child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-              child: Container(
-                decoration: BoxDecoration(
+            // 面板必须完全不透明：半透明 + 背景模糊会让库页顶部的标签
+            // 透出来，在标题下方形成两条色带（看起来像多余的下划线）。
+            child: Container(
+              decoration: BoxDecoration(
+                color: AppTheme.surface,
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(
                   color: AppTheme.isDark
-                      ? AppTheme.surface.withValues(alpha: 0.94)
-                      : Colors.white.withValues(alpha: 0.9),
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(
-                    color: AppTheme.isDark
-                        ? AppTheme.border
-                        : Colors.white.withValues(alpha: 0.95),
+                      ? AppTheme.border
+                      : AppTheme.border.withValues(alpha: 0.7),
+                ),
+                boxShadow: <BoxShadow>[
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.18),
+                    blurRadius: 28,
+                    offset: const Offset(4, 8),
                   ),
-                  boxShadow: <BoxShadow>[
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.12),
-                      blurRadius: 26,
-                      offset: const Offset(4, 8),
+                ],
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _header(),
+                  Expanded(
+                    child: ListView.builder(
+                      padding: const EdgeInsets.fromLTRB(10, 12, 10, 12),
+                      itemCount: widget.actions.length,
+                      itemBuilder: (context, index) => _item(index),
                     ),
-                  ],
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    _header(),
-                    const Divider(height: 1),
-                    Expanded(
-                      child: ListView.builder(
-                        padding: const EdgeInsets.fromLTRB(10, 12, 10, 12),
-                        itemCount: widget.actions.length,
-                        itemBuilder: (context, index) => _item(index),
-                      ),
-                    ),
-                    if (widget.footerActions.isNotEmpty) _footer(),
-                  ],
-                ),
+                  ),
+                  if (widget.footerActions.isNotEmpty) _footer(),
+                ],
               ),
             ),
           ),
@@ -374,7 +370,7 @@ class _SideMenuState extends State<_SideMenu>
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
-                                    color: AppTheme.textSecondary,
+                                  color: AppTheme.textSecondary,
                                   fontSize: 11,
                                 ),
                               ),

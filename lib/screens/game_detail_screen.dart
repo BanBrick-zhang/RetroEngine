@@ -23,7 +23,7 @@ import '../services/playtime_service.dart';
 import '../services/preferences_service.dart';
 import '../theme.dart';
 import '../widgets/app_toast.dart';
-import '../widgets/detail/play_stats_card.dart';
+import '../widgets/detail/save_times_card.dart';
 import '../widgets/decoded_file_image.dart';
 import '../widgets/emulator_picker.dart';
 import '../widgets/game_edit_dialog.dart';
@@ -60,9 +60,6 @@ class _GameDetailScreenState extends State<GameDetailScreen>
   /// 平台对象始终来自 [LibraryController] 的最新快照：重新扫描后平台与游戏
   /// 都会是新对象，本页随之重新指向新对象，不会停留在旧数据上。
   late PlatformLibrary _platform = widget.platform;
-
-  /// 详情页需要展示的字段（来自设置页「游戏详情页设置」）。
-  Set<String> _detailFields = <String>{...ResourceFields.defaults};
 
   /// 库中数据是否发生变化，退出时回传给游戏库以触发刷新。
   bool _changed = false;
@@ -114,7 +111,6 @@ class _GameDetailScreenState extends State<GameDetailScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _resolveMedia();
-    _loadSettings();
     _loadOverride();
     _loadEmulator();
     _loadStats();
@@ -301,12 +297,6 @@ class _GameDetailScreenState extends State<GameDetailScreen>
       config: config,
       romPath: romPath,
     );
-  }
-
-  Future<void> _loadSettings() async {
-    final fields = await PreferencesService.detailFields;
-    if (!mounted) return;
-    setState(() => _detailFields = fields);
   }
 
   /// 后台搜刮会直接改写 platform.games，这里同步最新的条目内容。
@@ -902,12 +892,52 @@ class _GameDetailScreenState extends State<GameDetailScreen>
     );
   }
 
-  /// 游玩统计卡片：累计时长、启动次数、最近游玩与存档时间。
-  Widget _playStatsCard() => PlayStatsCard(
-    stats: _stats,
-    cloudSyncMs: _cloudSyncMs,
-    localSaveTime: _localSaveTime,
-  );
+  /// 存档时间卡片：云同步时间与本地存档修改时间。
+  ///
+  /// 游玩统计（累计时长 / 启动次数 / 最近游玩）已上移到顶部标题行右侧。
+  Widget _saveTimesCard() =>
+      SaveTimesCard(cloudSyncMs: _cloudSyncMs, localSaveTime: _localSaveTime);
+
+  /// 顶部标题行右侧的游玩统计：累计时长 / 启动次数 / 最近游玩。
+  ///
+  /// 按标题行可用宽度自动降级：宽屏三项并列，中等宽度只留「时长 + 次数」，
+  /// 再窄就隐藏，保证游戏名不会被统计挤成省略号。数值用紧凑格式，
+  /// 完整文案放在 Tooltip 里。
+  Widget? _headerStats(double maxWidth) {
+    if (maxWidth < 240) return null;
+    final stats = _stats;
+    final played = stats.playCount > 0;
+    final recentLabel = PlayTimeFormat.lastPlayedLabel(
+      played ? stats.lastPlayedAt : null,
+    ).replaceAll('游玩', '');
+    final items = <Widget>[
+      _HeaderStat(
+        icon: Icons.schedule_rounded,
+        value: PlayTimeFormat.compact(stats.playSeconds),
+        tooltip: '累计时长：${PlayTimeFormat.format(stats.playSeconds)}',
+      ),
+      _HeaderStat(
+        icon: Icons.play_circle_outline_rounded,
+        value: '${stats.playCount} 次',
+        tooltip: '启动次数：${stats.playCount} 次',
+      ),
+      if (maxWidth >= 420)
+        _HeaderStat(
+          icon: Icons.history_rounded,
+          value: recentLabel,
+          tooltip: '最近游玩：$recentLabel',
+        ),
+    ];
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (var i = 0; i < items.length; i++) ...[
+          if (i > 0) const SizedBox(width: 8),
+          items[i],
+        ],
+      ],
+    );
+  }
 
   Future<void> _openEditor() async {
     if (_deleted) return;
@@ -1005,14 +1035,27 @@ class _GameDetailScreenState extends State<GameDetailScreen>
             icon: const Icon(Icons.arrow_back),
             onPressed: () => Navigator.of(context).pop(_changed),
           ),
-          title: Text(
-            _game.name.isEmpty ? _game.file : _game.name,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: AppTheme.textPrimary,
-              fontSize: 16,
-              fontWeight: FontWeight.w600,
+          title: LayoutBuilder(
+            builder: (context, constraints) => Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    _game.name.isEmpty ? _game.file : _game.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: AppTheme.textPrimary,
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                // 游玩统计靠右贴着标题行（在溢出菜单左侧），按可用宽度简化。
+                if (_headerStats(constraints.maxWidth) case final stats?) ...[
+                  const SizedBox(width: 10),
+                  stats,
+                ],
+              ],
             ),
           ),
           // 启动入口只保留信息栏里的主按钮；收藏 / 通关 / 同步 / 编辑
@@ -1030,21 +1073,13 @@ class _GameDetailScreenState extends State<GameDetailScreen>
     );
   }
 
-  /// 名称下方小字：开发商 · 发售日期（按详情页设置过滤）。
+  /// 名称下方小字：开发商 · 发售日期。
   String _metaLine() {
     final parts = <String>[];
     final dev = _game.developer;
     final date = _game.releaseDate;
-    if (_detailFields.contains(ResourceFields.developer) &&
-        dev != null &&
-        dev.isNotEmpty) {
-      parts.add(dev);
-    }
-    if (_detailFields.contains(ResourceFields.releaseDate) &&
-        date != null &&
-        date.isNotEmpty) {
-      parts.add(date);
-    }
+    if (dev != null && dev.isNotEmpty) parts.add(dev);
+    if (date != null && date.isNotEmpty) parts.add(date);
     return parts.join(' · ');
   }
 
@@ -1207,27 +1242,25 @@ class _GameDetailScreenState extends State<GameDetailScreen>
   }) {
     final cover = _coverPath;
     return [
-      if (_detailFields.contains(ResourceFields.cover)) ...[
-        ClipRRect(
-          borderRadius: BorderRadius.circular(12),
-          child: SizedBox(
-            height: coverHeight,
-            width: double.infinity,
-            child: cover != null
-                ? LayoutBuilder(
-                    builder: (context, constraints) => DecodedFileImage(
-                      cover,
-                      displayWidth: constraints.maxWidth,
-                      displayHeight: coverHeight,
-                      fit: BoxFit.contain,
-                      errorBuilder: (_, __, ___) => _placeholderBox(),
-                    ),
-                  )
-                : _placeholderBox(),
-          ),
+      ClipRRect(
+        borderRadius: BorderRadius.circular(12),
+        child: SizedBox(
+          height: coverHeight,
+          width: double.infinity,
+          child: cover != null
+              ? LayoutBuilder(
+                  builder: (context, constraints) => DecodedFileImage(
+                    cover,
+                    displayWidth: constraints.maxWidth,
+                    displayHeight: coverHeight,
+                    fit: BoxFit.contain,
+                    errorBuilder: (_, __, ___) => _placeholderBox(),
+                  ),
+                )
+              : _placeholderBox(),
         ),
-        SizedBox(height: dense ? 9 : 12),
-      ],
+      ),
+      SizedBox(height: dense ? 9 : 12),
       SizedBox(
         width: double.infinity,
         child: Text(
@@ -1265,13 +1298,12 @@ class _GameDetailScreenState extends State<GameDetailScreen>
     ];
   }
 
-  /// 游玩统计 / 简介 / 文件信息。
+  /// 存档时间 / 简介 / 文件信息。
   List<Widget> _detailSection(String description, {bool dense = false}) {
     return [
       SizedBox(height: dense ? 8 : 10),
-      _playStatsCard(),
-      if (_detailFields.contains(ResourceFields.description) &&
-          description.isNotEmpty) ...[
+      _saveTimesCard(),
+      if (description.isNotEmpty) ...[
         SizedBox(height: dense ? 12 : 16),
         Text(
           '游戏简介',
@@ -1605,3 +1637,41 @@ class _MediaPage extends StatelessWidget {
 /// `diagnostics` 原本是信息栏里的「复制诊断」按钮，信息栏精简后移到菜单，
 /// 仍可在不启动游戏的情况下复制启动检查结果。
 enum _DetailAction { sync, binding, edit, diagnostics }
+
+/// 标题行右侧的一项统计：图标 + 紧凑数值，完整说明放在 Tooltip 里。
+class _HeaderStat extends StatelessWidget {
+  const _HeaderStat({
+    required this.icon,
+    required this.value,
+    required this.tooltip,
+  });
+
+  final IconData icon;
+  final String value;
+  final String tooltip;
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: tooltip,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 13, color: AppTheme.accent),
+          const SizedBox(width: 4),
+          Text(
+            value,
+            maxLines: 1,
+            softWrap: false,
+            overflow: TextOverflow.clip,
+            style: TextStyle(
+              color: AppTheme.textSecondary,
+              fontSize: 11.5,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

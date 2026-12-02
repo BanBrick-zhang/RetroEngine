@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:retroengine/models/library.dart';
@@ -111,6 +112,20 @@ void main() {
     expect(find.text('高级'), findsOneWidget);
   });
 
+  testWidgets('设置页在横屏（800×400）下紧凑排布且不溢出', (tester) async {
+    tester.view.physicalSize = const Size(800, 400);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(wrap(SettingsScreen(onLibraryChanged: (_) {})));
+    await warmUp(tester);
+
+    expect(tester.takeException(), isNull);
+    // 高度不足时仍用左侧分组栏，把纵向空间全部留给正文。
+    expect(find.text('高级'), findsOneWidget);
+    expect(find.text('外观与动效'), findsOneWidget);
+  });
+
   testWidgets('库页在 360×640 下能渲染平台标签不溢出', (tester) async {
     await useNarrowScreen(tester);
 
@@ -130,6 +145,36 @@ void main() {
 
     expect(tester.takeException(), isNull);
     expect(find.textContaining('GBA'), findsWidgets);
+  });
+
+  testWidgets('手柄按键后底栏提示分列左右两侧且不溢出', (tester) async {
+    await useNarrowScreen(tester);
+    await tester.runAsync(() async {
+      await LibraryController.instance.load(path: root.path);
+    });
+
+    await tester.pumpWidget(
+      wrap(LibraryScreen(libraryPath: root.path, onReload: () {})),
+    );
+    await warmUp(tester);
+    expect(tester.takeException(), isNull);
+
+    // B 键即「返回」，在库页只清空临时状态，正好用来点亮底栏提示。
+    await tester.sendKeyEvent(LogicalKeyboardKey.gameButtonB);
+    await warmUp(tester);
+
+    expect(tester.takeException(), isNull);
+    // 左侧三项、右侧三项都应完整显示（换行可以，溢出不行）。
+    for (final label in const <String>[
+      '确认',
+      '返回',
+      '搜索',
+      '切换游戏',
+      '切换平台',
+      '选项',
+    ]) {
+      expect(find.text(label), findsOneWidget, reason: '缺少手柄提示：$label');
+    }
   });
 
   testWidgets('游戏卡片在 360 宽 + 1.6 倍字号下不溢出', (tester) async {

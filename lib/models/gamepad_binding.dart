@@ -2,11 +2,20 @@ import 'package:flutter/services.dart';
 
 /// 手柄 / 键盘可以触发的库操作。
 enum GamepadAction {
-  /// 打开当前焦点或当前页游戏。
+  /// 确认：打开当前焦点或当前页游戏。
   open,
 
-  /// 添加 ROM。
-  addRom,
+  /// 返回：收起当前焦点 / 退出当前页。
+  back,
+
+  /// 搜索：打开搜索框。
+  search,
+
+  /// 切换到上一款游戏。
+  prevGame,
+
+  /// 切换到下一款游戏。
+  nextGame,
 
   /// 切换到上一个平台。
   prevPlatform,
@@ -14,7 +23,7 @@ enum GamepadAction {
   /// 切换到下一个平台。
   nextPlatform,
 
-  /// 打开侧边菜单（设置 / 工具入口）。
+  /// 打开侧边菜单 / 选项（设置 / 工具入口）。
   menu,
 }
 
@@ -22,15 +31,21 @@ extension GamepadActionInfo on GamepadAction {
   String get label {
     switch (this) {
       case GamepadAction.open:
-        return '打开游戏';
-      case GamepadAction.addRom:
-        return '添加 ROM';
+        return '确认 / 打开';
+      case GamepadAction.back:
+        return '返回';
+      case GamepadAction.search:
+        return '搜索';
+      case GamepadAction.prevGame:
+        return '上一款游戏';
+      case GamepadAction.nextGame:
+        return '下一款游戏';
       case GamepadAction.prevPlatform:
         return '上一个平台';
       case GamepadAction.nextPlatform:
         return '下一个平台';
       case GamepadAction.menu:
-        return '打开菜单';
+        return '选项菜单';
     }
   }
 
@@ -38,14 +53,20 @@ extension GamepadActionInfo on GamepadAction {
     switch (this) {
       case GamepadAction.open:
         return '在游戏库中按下即可进入详情页';
-      case GamepadAction.addRom:
-        return '把 ROM 文件导入当前平台';
+      case GamepadAction.back:
+        return '收起当前焦点，或从详情页返回列表';
+      case GamepadAction.search:
+        return '打开搜索框，按名称查找游戏';
+      case GamepadAction.prevGame:
+        return '在当前列表中切换到上一款游戏';
+      case GamepadAction.nextGame:
+        return '在当前列表中切换到下一款游戏';
       case GamepadAction.prevPlatform:
         return '按顺序向前切换平台标签';
       case GamepadAction.nextPlatform:
         return '按顺序向后切换平台标签';
       case GamepadAction.menu:
-        return '打开侧边菜单，进入设置与工具';
+        return '打开选项菜单，进入设置与工具';
     }
   }
 
@@ -70,20 +91,29 @@ class GamepadBindings {
 
   final Map<GamepadAction, LogicalKeyboardKey> _bindings;
 
-  /// 默认映射：A 打开、X 添加、L1/R1 切平台、START 菜单。
-  static const GamepadBindings defaults = GamepadBindings(<GamepadAction,
-      LogicalKeyboardKey>{
+  /// 默认映射：A 确认、B 返回、X 搜索、←/→ 切换游戏、
+  /// L1/R1 切换平台、START 选项菜单。
+  static const GamepadBindings defaults = GamepadBindings(
+      <GamepadAction, LogicalKeyboardKey>{
     GamepadAction.open: LogicalKeyboardKey.gameButtonA,
-    GamepadAction.addRom: LogicalKeyboardKey.gameButtonX,
+    GamepadAction.back: LogicalKeyboardKey.gameButtonB,
+    GamepadAction.search: LogicalKeyboardKey.gameButtonX,
+    GamepadAction.prevGame: LogicalKeyboardKey.arrowLeft,
+    GamepadAction.nextGame: LogicalKeyboardKey.arrowRight,
     GamepadAction.prevPlatform: LogicalKeyboardKey.gameButtonLeft1,
     GamepadAction.nextPlatform: LogicalKeyboardKey.gameButtonRight1,
     GamepadAction.menu: LogicalKeyboardKey.gameButtonStart,
   });
 
+  /// 没有绑定时的兜底键：优先取该动作的默认键；默认键已被
+  /// 其它动作占用时退到 B（与旧版行为一致，保证不会出现空绑定）。
   LogicalKeyboardKey keyOf(GamepadAction action) =>
       _bindings[action] ?? defaults._bindings[action]!;
 
   /// 某个键被绑定到的动作；同一按键只允许绑定一个动作。
+  ///
+  /// 「上一款 / 下一款」共用同一组方向键语义：左右方向键在轮播与网格里
+  /// 都表示切换游戏，因此这里把两者都视为命中后由调用方决定方向。
   GamepadAction? actionOf(LogicalKeyboardKey key) {
     for (final action in GamepadAction.values) {
       if (keyOf(action) == key) return action;

@@ -22,6 +22,12 @@ android {
         targetSdk = 36
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+
+        // 第三方 AAR（如 androidx.datastore）会自带多架构 so，
+        // 这里限定只打 arm64-v8a，保证产物是纯 arm64 包。
+        ndk {
+            abiFilters += listOf("arm64-v8a")
+        }
     }
 
     buildTypes {

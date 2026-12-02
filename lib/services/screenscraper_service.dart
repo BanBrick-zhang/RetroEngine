@@ -743,6 +743,38 @@ class ScreenscraperService {
     }
   }
 
+  /// 把媒体地址规范成可直接加载的 https 绝对地址。
+  ///
+  /// ScreenScraper 返回的 `medias[].url` 有时是 `http://`：Android 9+ 默认
+  /// 禁止明文请求，缩略图会一律加载失败；补全协议头既修正了这个问题，
+  /// 也避免相对地址在 `Image.network` 里直接抛异常。
+  static String? normalizeMediaUrl(Object? raw) {
+    final url = raw?.toString().trim() ?? '';
+    if (url.isEmpty) return null;
+    if (url.startsWith('//')) return 'https:$url';
+    if (url.startsWith('http://')) {
+      return 'https://${url.substring(7)}';
+    }
+    if (url.startsWith('https://')) return url;
+    if (url.startsWith('/')) return 'https://screenscraper.fr$url';
+    return 'https://screenscraper.fr/$url';
+  }
+
+  /// 公开的 box-2D 封面地址，与 API 返回的媒体地址同一套 `image.php` 接口。
+  ///
+  /// 搜索结果（`jeuRecherche`）偶尔不带 `medias`，此时用它兜底，
+  /// 保证每个候选项都能显示正面封面而不是空白占位图。
+  static String? boxArtUrl({required String gameId, String? systemId}) {
+    if (gameId.isEmpty) return null;
+    final query = <String, String>{
+      'gameid': gameId,
+      'media': 'box-2D',
+      'romtype': 'box-2D',
+      if (systemId != null && systemId.isNotEmpty) 'plateforme': systemId,
+    };
+    return Uri.https('screenscraper.fr', '/image.php', query).toString();
+  }
+
   static String _mediaExtension(String? format, String fallback) {
     if (format == null || format.isEmpty) return fallback;
     final f = format.toLowerCase();
@@ -762,13 +794,18 @@ class ScreenscraperService {
     final medias = (jeu['medias'] as List?) ?? const <dynamic>[];
     final cover = pickMedia(medias, const <String>['box-2D', 'box-3D']);
     final video = pickMedia(medias, preferredVideoTypes);
+    final gameId = jeu['id']?.toString() ?? '';
+    final systemId = _mapValue(jeu['systeme'], 'id');
+    // 搜索接口偶尔不给 medias，用 image.php 兜底一张 box-2D 图。
+    final coverUrl = normalizeMediaUrl(cover?['url']) ??
+        boxArtUrl(gameId: gameId, systemId: systemId);
 
     final resources = <String, ScrapeMedia>{};
     for (final entry in resourceMediaTypes.entries) {
       final media = pickMedia(medias, entry.value);
       if (media == null) continue;
-      final url = media['url']?.toString() ?? '';
-      if (url.isEmpty) continue;
+      final url = normalizeMediaUrl(media['url']);
+      if (url == null) continue;
       resources[entry.key] = ScrapeMedia(
         url: url,
         format: media['format']?.toString() ?? '',
@@ -777,12 +814,12 @@ class ScreenscraperService {
     }
 
     return ScrapeCandidate(
-      gameId: jeu['id']?.toString() ?? '',
+      gameId: gameId,
       name: name,
       description: _preferredText(jeu['synopsis'], preferredLanguage),
-      coverUrl: cover?['url']?.toString(),
+      coverUrl: coverUrl,
       coverFormat: cover?['format']?.toString(),
-      videoUrl: video?['url']?.toString(),
+      videoUrl: normalizeMediaUrl(video?['url']),
       videoFormat: video?['format']?.toString(),
       videoType: video?['type']?.toString(),
       region: _firstRegion(jeu['noms']),

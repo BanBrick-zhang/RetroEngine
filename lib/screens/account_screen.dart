@@ -493,7 +493,6 @@ class _AccountScreenState extends State<AccountScreen> {
         title: const Text('设备名称'),
         content: TextField(
           controller: controller,
-          autofocus: true,
           decoration: const InputDecoration(hintText: '例如：客厅平板'),
         ),
         actions: [

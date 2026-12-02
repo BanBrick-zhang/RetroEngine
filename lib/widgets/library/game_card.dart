@@ -19,6 +19,7 @@ class GameGridCard extends StatelessWidget {
     required this.playSeconds,
     required this.onTap,
     required this.onFocusChange,
+    this.coverFit = BoxFit.contain,
   });
 
   final PlatformLibrary platform;
@@ -29,6 +30,13 @@ class GameGridCard extends StatelessWidget {
   final int playSeconds;
   final VoidCallback onTap;
   final ValueChanged<bool> onFocusChange;
+
+  /// 封面填充方式。
+  ///
+  /// 单平台列表里卡片尺寸已按该平台封面的常见比例算好，用 `contain`
+  /// 既贴合又不会裁掉个别异常比例的封面；跨平台分类（最近游玩 / 收藏）
+  /// 混排多种比例，改用 `cover` 统一裁切，保证每张卡的封面大小一致。
+  final BoxFit coverFit;
 
   @override
   Widget build(BuildContext context) {
@@ -55,15 +63,15 @@ class GameGridCard extends StatelessWidget {
                     children: [
                       if (coverPath != null)
                         // 各平台封面比例差异很大（GBA 接近方形、PSP 偏竖长），
-                        // 卡片尺寸已按本屏封面比例自适应，这里仍用 contain
-                        // 兜住个别比例异常的封面；底色与卡片一致，不留白边。
+                        // 单平台列表用 contain 兜住个别异常比例的封面；
+                        // 跨平台分类改用 cover，把不同比例裁成同一尺寸。
                         ColoredBox(
                           color: AppTheme.surface,
                           child: DecodedFileImage(
                             coverPath!,
                             displayWidth: constraints.maxWidth,
                             displayHeight: constraints.maxHeight,
-                            fit: BoxFit.contain,
+                            fit: coverFit,
                             gaplessPlayback: true,
                             errorBuilder: (_, __, ___) =>
                                 const _CoverPlaceholder(),

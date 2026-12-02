@@ -10,9 +10,8 @@ import '../../theme.dart';
 /// 切换分组不会丢弃已修改的设置。
 enum SettingsGroup {
   library('游戏库', Icons.folder_shared_outlined, '目录、扫描与游戏库状态'),
-  appearance('外观与动效', Icons.palette_outlined, '主题、字号、动效强度与手柄映射'),
+  appearance('外观与动效', Icons.palette_outlined, '主题、字号、动效、主页面分类与选项菜单'),
   scrape('搜刮与翻译', Icons.cloud_download_outlined, 'ScreenScraper 凭据与搜刮内容'),
-  detail('详情页', Icons.dashboard_customize_outlined, '详情页展示字段'),
   advanced('高级', Icons.tune, '配置备份与恢复默认');
 
   const SettingsGroup(this.label, this.icon, this.description);
@@ -23,27 +22,39 @@ enum SettingsGroup {
 }
 
 /// 宽屏下的左侧分组导航。
+///
+/// 上下留白与右侧内容列共用同一组数值（由调用方传入），两栏的首行才能
+/// 真正处在同一条水平线上；[dense] 用于矮屏（横屏手机 / 分屏）压缩行距。
 class SettingsGroupRail extends StatelessWidget {
   const SettingsGroupRail({
     super.key,
     required this.value,
     required this.onChanged,
+    this.padding = const EdgeInsets.fromLTRB(12, 12, 4, 100),
+    this.dense = false,
   });
 
   final SettingsGroup value;
   final ValueChanged<SettingsGroup> onChanged;
 
+  /// 整列外边距，需与右侧内容的 padding 对齐。
+  final EdgeInsetsGeometry padding;
+
+  /// 矮屏下压缩每项高度。
+  final bool dense;
+
   @override
   Widget build(BuildContext context) {
     return ListView(
-      padding: const EdgeInsets.fromLTRB(12, 12, 4, 100),
+      padding: padding,
       children: [
         for (final group in SettingsGroup.values)
           Padding(
-            padding: const EdgeInsets.only(bottom: 6),
+            padding: EdgeInsets.only(bottom: dense ? 4 : 6),
             child: _RailItem(
               group: group,
               selected: group == value,
+              dense: dense,
               onTap: () => onChanged(group),
             ),
           ),
@@ -52,45 +63,78 @@ class SettingsGroupRail extends StatelessWidget {
   }
 }
 
-class _RailItem extends StatelessWidget {
+class _RailItem extends StatefulWidget {
   const _RailItem({
     required this.group,
     required this.selected,
     required this.onTap,
+    this.dense = false,
   });
 
   final SettingsGroup group;
   final bool selected;
   final VoidCallback onTap;
+  final bool dense;
+
+  @override
+  State<_RailItem> createState() => _RailItemState();
+}
+
+class _RailItemState extends State<_RailItem> {
+  bool _focused = false;
 
   @override
   Widget build(BuildContext context) {
+    final group = widget.group;
+    final selected = widget.selected;
+    final dense = widget.dense;
     final foreground = selected ? AppTheme.onAccent : AppTheme.textSecondary;
-    return Material(
-      color: selected ? AppTheme.accent : Colors.transparent,
-      borderRadius: BorderRadius.circular(12),
-      child: InkWell(
+    // 手柄 / 键盘导航时描一圈强调色：选中（当前分组）与焦点（即将激活）
+    // 是两种不同状态，侧栏里必须能区分开。
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 150),
+      decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(12),
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
-          child: Row(
-            children: [
-              Icon(group.icon, size: 18, color: foreground),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  group.label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: selected ? AppTheme.onAccent : AppTheme.textPrimary,
-                    fontSize: 13,
-                    fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+        border: Border.all(
+          color: _focused ? AppTheme.accent : Colors.transparent,
+          width: 1.5,
+        ),
+      ),
+      child: Material(
+        color: selected ? AppTheme.accent : Colors.transparent,
+        borderRadius: BorderRadius.circular(12),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(12),
+          onTap: widget.onTap,
+          onFocusChange: (value) {
+            if (_focused == value) return;
+            setState(() => _focused = value);
+          },
+          child: Padding(
+            padding: EdgeInsets.symmetric(
+              horizontal: 12,
+              vertical: dense ? 8 : 11,
+            ),
+            child: Row(
+              children: [
+                Icon(group.icon, size: 18, color: foreground),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    group.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: selected
+                          ? AppTheme.onAccent
+                          : AppTheme.textPrimary,
+                      fontSize: 13,
+                      fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                    ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -130,7 +174,6 @@ class SettingsGroupStrip extends StatelessWidget {
     );
   }
 }
-
 
 /// 按键捕获对话框：按下任意键即返回该 [LogicalKeyboardKey]。
 ///
@@ -193,14 +236,20 @@ class _GamepadRebindDialogState extends State<GamepadRebindDialog> {
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.sports_esports_outlined,
-                size: 44, color: AppTheme.accent),
+            Icon(
+              Icons.sports_esports_outlined,
+              size: 44,
+              color: AppTheme.accent,
+            ),
             const SizedBox(height: 12),
             Text(
               _preview == null ? '请按下手柄或键盘上的目标按键' : '已捕获：$_preview',
               textAlign: TextAlign.center,
               style: TextStyle(
-                  color: AppTheme.textSecondary, fontSize: 13, height: 1.5),
+                color: AppTheme.textSecondary,
+                fontSize: 13,
+                height: 1.5,
+              ),
             ),
             const SizedBox(height: 8),
             Text(
@@ -220,4 +269,3 @@ class _GamepadRebindDialogState extends State<GamepadRebindDialog> {
     );
   }
 }
-

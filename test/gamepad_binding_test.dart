@@ -16,15 +16,35 @@ void main() {
     await GamepadBindingService.instance.load(force: true);
   });
 
-  test('默认 A 键等于打开当前游戏，X 键等于添加 ROM', () {
+  test('默认映射：A 确认、B 返回、X 搜索、方向键切换游戏、L/R 切换平台、START 菜单', () {
     final bindings = GamepadBindings.defaults;
     expect(
       bindings.actionOf(LogicalKeyboardKey.gameButtonA),
       GamepadAction.open,
     );
     expect(
+      bindings.actionOf(LogicalKeyboardKey.gameButtonB),
+      GamepadAction.back,
+    );
+    expect(
       bindings.actionOf(LogicalKeyboardKey.gameButtonX),
-      GamepadAction.addRom,
+      GamepadAction.search,
+    );
+    expect(
+      bindings.actionOf(LogicalKeyboardKey.arrowLeft),
+      GamepadAction.prevGame,
+    );
+    expect(
+      bindings.actionOf(LogicalKeyboardKey.arrowRight),
+      GamepadAction.nextGame,
+    );
+    expect(
+      bindings.actionOf(LogicalKeyboardKey.gameButtonLeft1),
+      GamepadAction.prevPlatform,
+    );
+    expect(
+      bindings.actionOf(LogicalKeyboardKey.gameButtonRight1),
+      GamepadAction.nextPlatform,
     );
     expect(
       bindings.actionOf(LogicalKeyboardKey.gameButtonStart),
