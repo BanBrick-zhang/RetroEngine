@@ -40,8 +40,10 @@ void main() {
 
   Future<void> pumpCarousel(
     WidgetTester tester,
-    LibraryCarouselController controller,
-  ) async {
+    LibraryCarouselController controller, {
+    ValueChanged<int>? onOverflow,
+    int initialIndex = 0,
+  }) async {
     tester.view.physicalSize = const Size(420, 820);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -56,6 +58,8 @@ void main() {
             ],
             controller: controller,
             onOpen: (_) {},
+            onOverflow: onOverflow,
+            initialIndex: initialIndex,
           ),
         ),
       ),
@@ -85,6 +89,32 @@ void main() {
     // 已经是最后一页，继续向后翻应保持不动，而不是越界。
     controller.jump(1);
     await tester.pumpAndSettle();
+    expect(controller.index, 1);
+  });
+
+  testWidgets('首 / 尾页继续翻页时通知上层切换标签', (tester) async {
+    final controller = LibraryCarouselController();
+    final overflows = <int>[];
+    await pumpCarousel(tester, controller, onOverflow: overflows.add);
+
+    controller.jump(-1);
+    await tester.pumpAndSettle();
+    expect(controller.index, 0);
+    expect(overflows, <int>[-1]);
+
+    // 移到末页后继续向后翻。
+    controller.jump(1);
+    await tester.pumpAndSettle();
+    controller.jump(1);
+    await tester.pumpAndSettle();
+    expect(controller.index, 1);
+    expect(overflows, <int>[-1, 1]);
+  });
+
+  testWidgets('initialIndex 可以让轮播从末页开始', (tester) async {
+    final controller = LibraryCarouselController();
+    await pumpCarousel(tester, controller, initialIndex: 1);
+
     expect(controller.index, 1);
   });
 }

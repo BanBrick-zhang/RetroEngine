@@ -66,6 +66,24 @@ class ThemeController extends ChangeNotifier {
   AppThemeMode mode = AppThemeMode.system;
   Color accent = AppTheme.defaultAccent;
 
+  /// 当前主题色是否命中预设（否则视为用户在色盘里自定义的颜色）。
+  bool get accentIsPreset => accents.any(
+    (option) => option.color.toARGB32() == accent.toARGB32(),
+  );
+
+  /// 主题色名称：预设色返回预设名，自定义色返回十六进制值。
+  String get accentLabel {
+    for (final option in accents) {
+      if (option.color.toARGB32() == accent.toARGB32()) return option.label;
+    }
+    final argb = accent.toARGB32();
+    final hex = (argb & 0xFFFFFF)
+        .toRadixString(16)
+        .padLeft(6, '0')
+        .toUpperCase();
+    return '自定义 #$hex';
+  }
+
   /// 应用内字号倍率，与系统字号相乘后生效。
   double fontScale = 1.0;
 

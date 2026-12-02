@@ -11,7 +11,7 @@ final RouteObserver<Route<dynamic>> appRouteObserver =
 /// 统一的页面弹出动画：淡入 + 轻微上移，约 240ms。
 class AppPageRoute<T> extends MaterialPageRoute<T> {
   AppPageRoute({required super.builder, RouteSettings? settings})
-      : super(settings: settings ?? const RouteSettings());
+    : super(settings: settings ?? const RouteSettings());
 
   @override
   Duration get transitionDuration => AppTheme.reduceMotion.value
@@ -104,33 +104,33 @@ class AppPalette {
   /// 次要文字由 #737B87 提到 #5C6472：正文在低亮度屏幕上的对比度
   /// 从约 4.2:1 提升到约 5.6:1。
   factory AppPalette.light(Color accent) => AppPalette(
-        isDark: false,
-        background: const Color(0xFFF3F5F7),
-        backgroundLight: Colors.white,
-        surface: Colors.white,
-        accent: accent,
-        onAccent: Colors.white,
-        textPrimary: const Color(0xFF272B32),
-        textSecondary: const Color(0xFF5C6472),
-        subtleFill: const Color(0xFFEFF1F4),
-        border: const Color(0xFFE0E4E9),
-        success: const Color(0xFF3D8558),
-        warning: const Color(0xFF8F6516),
-        danger: const Color(0xFFB44747),
-        glassFill: Colors.white.withValues(alpha: 0.78),
-        glassBorder: Colors.white.withValues(alpha: 0.92),
-        glassShadow: Colors.black.withValues(alpha: 0.055),
-        // 光斑改为极淡的主题色晕染：原先左上方那颗纯白高光会顶在标题栏
-        // 后面，浅色主题下把文字和图标都冲淡了，现在改成贴边的低对比色。
-        blobPrimary: accent.withValues(alpha: 0.07),
-        blobSecondary: const Color(0xFFDCE6F3).withValues(alpha: 0.38),
-        blobTertiary: Colors.black.withValues(alpha: 0.018),
-        backdropColors: const <Color>[
-          Color(0xFFFAFBFC),
-          Color(0xFFEFF1F5),
-          Color(0xFFF8F9FB),
-        ],
-      );
+    isDark: false,
+    background: const Color(0xFFF3F5F7),
+    backgroundLight: Colors.white,
+    surface: Colors.white,
+    accent: accent,
+    onAccent: Colors.white,
+    textPrimary: const Color(0xFF272B32),
+    textSecondary: const Color(0xFF5C6472),
+    subtleFill: const Color(0xFFEFF1F4),
+    border: const Color(0xFFE0E4E9),
+    success: const Color(0xFF3D8558),
+    warning: const Color(0xFF8F6516),
+    danger: const Color(0xFFB44747),
+    glassFill: Colors.white.withValues(alpha: 0.78),
+    glassBorder: Colors.white.withValues(alpha: 0.92),
+    glassShadow: Colors.black.withValues(alpha: 0.055),
+    // 光斑改为极淡的主题色晕染：原先左上方那颗纯白高光会顶在标题栏
+    // 后面，浅色主题下把文字和图标都冲淡了，现在改成贴边的低对比色。
+    blobPrimary: accent.withValues(alpha: 0.07),
+    blobSecondary: const Color(0xFFDCE6F3).withValues(alpha: 0.38),
+    blobTertiary: Colors.black.withValues(alpha: 0.018),
+    backdropColors: const <Color>[
+      Color(0xFFFAFBFC),
+      Color(0xFFEFF1F5),
+      Color(0xFFF8F9FB),
+    ],
+  );
 
   /// 深色：近黑底 + 半透明卡片。
   ///
@@ -200,10 +200,7 @@ class AppTheme {
   static Color get danger => _active.danger;
 
   /// 切换主题色与明暗：重算两套调色板并通知自绘组件。
-  static void apply({
-    bool dark = false,
-    Color accent = defaultAccent,
-  }) {
+  static void apply({bool dark = false, Color accent = defaultAccent}) {
     _light = AppPalette.light(accent);
     _dark = AppPalette.dark(accent);
     _active = dark ? _dark : _light;
@@ -225,104 +222,147 @@ class AppTheme {
   }
 
   static ThemeData _buildThemeData(AppPalette palette) => ThemeData(
-        useMaterial3: true,
-        brightness: palette.isDark ? Brightness.dark : Brightness.light,
-        scaffoldBackgroundColor: background,
-        colorScheme: palette.isDark
-            ? ColorScheme.dark(
-                primary: palette.accent,
-                onPrimary: palette.onAccent,
-                secondary: palette.accent,
-                onSecondary: palette.onAccent,
-                surface: palette.surface,
-                onSurface: palette.textPrimary,
-                error: palette.danger,
-                onError: palette.isDark ? Colors.black : Colors.white,
-              )
-            : ColorScheme.light(
-                primary: palette.accent,
-                onPrimary: palette.onAccent,
-                secondary: palette.accent,
-                onSecondary: palette.onAccent,
-                surface: palette.surface,
-                onSurface: palette.textPrimary,
-                error: palette.danger,
-                onError: palette.isDark ? Colors.black : Colors.white,
-              ),
-        appBarTheme: AppBarTheme(
-          backgroundColor: Colors.transparent,
-          surfaceTintColor: Colors.transparent,
-          elevation: 0,
-          centerTitle: false,
-          titleTextStyle: TextStyle(
-            color: palette.textPrimary,
-            fontSize: 20,
-            fontWeight: FontWeight.w600,
+    useMaterial3: true,
+    brightness: palette.isDark ? Brightness.dark : Brightness.light,
+    scaffoldBackgroundColor: background,
+    colorScheme: palette.isDark
+        ? ColorScheme.dark(
+            primary: palette.accent,
+            onPrimary: palette.onAccent,
+            secondary: palette.accent,
+            onSecondary: palette.onAccent,
+            surface: palette.surface,
+            onSurface: palette.textPrimary,
+            error: palette.danger,
+            onError: palette.isDark ? Colors.black : Colors.white,
+          )
+        : ColorScheme.light(
+            primary: palette.accent,
+            onPrimary: palette.onAccent,
+            secondary: palette.accent,
+            onSecondary: palette.onAccent,
+            surface: palette.surface,
+            onSurface: palette.textPrimary,
+            error: palette.danger,
+            onError: palette.isDark ? Colors.black : Colors.white,
           ),
-          iconTheme: IconThemeData(color: palette.textPrimary),
-        ),
-        inputDecorationTheme: InputDecorationTheme(
-          filled: true,
-          fillColor: palette.isDark
-              ? Colors.white.withValues(alpha: 0.06)
-              : Colors.white.withValues(alpha: 0.78),
-          contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-          hintStyle: TextStyle(color: palette.textSecondary, fontSize: 14),
-          border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(12),
-            borderSide: BorderSide(color: palette.border),
-          ),
-          enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(12),
-            borderSide: BorderSide(color: palette.border),
-          ),
-          focusedBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(12),
-            borderSide: BorderSide(color: palette.accent, width: 1.2),
-          ),
-        ),
-        elevatedButtonTheme: ElevatedButtonThemeData(
-          style: ElevatedButton.styleFrom(
-            backgroundColor: palette.accent,
-            foregroundColor: palette.onAccent,
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-            textStyle: const TextStyle(fontWeight: FontWeight.w600),
-          ),
-        ),
-        navigationBarTheme: NavigationBarThemeData(
-          indicatorColor: palette.accent.withValues(alpha: 0.14),
-          backgroundColor: Colors.transparent,
-          elevation: 0,
-        ),
-        textButtonTheme: TextButtonThemeData(
-          style: TextButton.styleFrom(foregroundColor: palette.accent),
-        ),
-        iconTheme: IconThemeData(color: palette.textPrimary),
-        dividerTheme: DividerThemeData(color: palette.border),
-        snackBarTheme: SnackBarThemeData(
-          backgroundColor: palette.surface,
-          contentTextStyle: TextStyle(color: palette.textPrimary),
-          behavior: SnackBarBehavior.floating,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-        ),
-      );
+    appBarTheme: AppBarTheme(
+      backgroundColor: Colors.transparent,
+      surfaceTintColor: Colors.transparent,
+      elevation: 0,
+      centerTitle: false,
+      titleTextStyle: TextStyle(
+        color: palette.textPrimary,
+        fontSize: 20,
+        fontWeight: FontWeight.w600,
+      ),
+      iconTheme: IconThemeData(color: palette.textPrimary),
+    ),
+    inputDecorationTheme: InputDecorationTheme(
+      filled: true,
+      fillColor: palette.isDark
+          ? Colors.white.withValues(alpha: 0.06)
+          : Colors.white.withValues(alpha: 0.78),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      hintStyle: TextStyle(color: palette.textSecondary, fontSize: 14),
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: BorderSide(color: palette.border),
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: BorderSide(color: palette.border),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: BorderSide(color: palette.accent, width: 1.2),
+      ),
+    ),
+    elevatedButtonTheme: ElevatedButtonThemeData(
+      style: ElevatedButton.styleFrom(
+        backgroundColor: palette.accent,
+        foregroundColor: palette.onAccent,
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        textStyle: const TextStyle(fontWeight: FontWeight.w600),
+      ),
+    ),
+    navigationBarTheme: NavigationBarThemeData(
+      indicatorColor: palette.accent.withValues(alpha: 0.14),
+      backgroundColor: Colors.transparent,
+      elevation: 0,
+    ),
+    textButtonTheme: TextButtonThemeData(
+      style: TextButton.styleFrom(foregroundColor: palette.accent),
+    ),
+    iconTheme: IconThemeData(color: palette.textPrimary),
+    dividerTheme: DividerThemeData(color: palette.border),
+    snackBarTheme: SnackBarThemeData(
+      backgroundColor: palette.surface,
+      contentTextStyle: TextStyle(color: palette.textPrimary),
+      behavior: SnackBarBehavior.floating,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+    ),
+  );
 
   /// 带缓慢浮动光斑的浅灰渐变背景，作为毛玻璃的衬底。
-  static Widget backdrop({required Widget child}) => GlassBackdrop(child: child);
+  static Widget backdrop({required Widget child}) =>
+      GlassBackdrop(child: child);
 
   /// 主界面自定义背景图路径（设置页选择）。null / 空表示使用默认背景。
   ///
   /// 用 [ValueNotifier] 而不是每次读偏好，是为了设置页改完回到主界面时
   /// 无需重新进页面即可换图。
-  static final ValueNotifier<String?> backgroundImage =
-      ValueNotifier<String?>(null);
+  static final ValueNotifier<String?> backgroundImage = ValueNotifier<String?>(
+    null,
+  );
 
-  /// 主界面背景：选了自定义图片就铺满并虚化压暗，否则回落到默认光斑背景。
+  /// 自定义背景图的模糊度（0–100 百分比）。
+  ///
+  /// 0 表示原图不做任何模糊；默认 60（约等于原来的 sigma 18）。
+  /// 用 [ValueNotifier] 让设置页拖动滑块时主界面即时预览。
+  static final ValueNotifier<double> backgroundBlur = ValueNotifier<double>(60);
+
+  /// 百分比换算成 `ImageFilter.blur` 的 sigma（0–30）。
+  static double backgroundBlurSigma([double? percent]) =>
+      ((percent ?? backgroundBlur.value).clamp(0.0, 100.0)) * 0.3;
+
+  /// 轮播视图下跟随中间卡片切换的主要背景（该游戏的同人图绝对路径）。
+  ///
+  /// 由主界面在轮播停到某张卡片时写入，离开轮播 / 该游戏没有同人图时清空，
+  /// 此时 [mainBackdrop] 自动回落到用户设置的背景图或默认背景。
+  static final ValueNotifier<String?> carouselBackdrop = ValueNotifier<String?>(
+    null,
+  );
+
+  /// 游戏详情页背景（同人图）的模糊度（0–100 百分比）。
+  ///
+  /// 0 表示完全不模糊；默认 60（约等于原来的 sigma 18）。
+  static final ValueNotifier<double> detailBlur = ValueNotifier<double>(60);
+
+  /// 详情页百分比换算成 sigma，与主界面背景同一套手感。
+  static double detailBlurSigma([double? percent]) =>
+      ((percent ?? detailBlur.value).clamp(0.0, 100.0)) * 0.3;
+
+  /// 主界面右侧悬浮的后台任务进度竖条是否显示（默认显示）。
+  ///
+  /// 由设置页「外观与可读性 → 后台任务提示」写入，主界面直接监听：
+  /// 关闭后立即收起，不必等下一次搜刮开始。
+  static final ValueNotifier<bool> scrapeRail = ValueNotifier<bool>(true);
+
+  /// 主界面背景：轮播选中的同人图 > 自定义背景图 > 默认光斑背景。
   static Widget mainBackdrop({required Widget child}) {
-    return ValueListenableBuilder<String?>(
-      valueListenable: backgroundImage,
-      builder: (context, path, _) {
+    return ListenableBuilder(
+      listenable: Listenable.merge(<Listenable>[
+        backgroundImage,
+        carouselBackdrop,
+      ]),
+      builder: (context, _) {
+        final follow = carouselBackdrop.value;
+        final path =
+            follow != null && follow.isNotEmpty && File(follow).existsSync()
+            ? follow
+            : backgroundImage.value;
         if (path == null || path.isEmpty) return GlassBackdrop(child: child);
         return _ImageBackdrop(path: path, child: child);
       },
@@ -333,8 +373,7 @@ class AppTheme {
   ///
   /// `false` 时 [GlassBackdrop] 只绘制一帧静态渐变，不启动 Ticker；
   /// 关闭后无需重启页面，正在展示的背景会立即定格。
-  static final ValueNotifier<bool> backgroundMotion =
-      ValueNotifier<bool>(true);
+  static final ValueNotifier<bool> backgroundMotion = ValueNotifier<bool>(true);
 
   /// 「减少动态效果」总开关（设置页 / 系统无障碍设置）。
   ///
@@ -360,10 +399,10 @@ class AppTheme {
   static const double bottomNavClearance = 14;
 
   static Widget _blob(double size, Color color) => Container(
-        width: size,
-        height: size,
-        decoration: BoxDecoration(shape: BoxShape.circle, color: color),
-      );
+    width: size,
+    height: size,
+    decoration: BoxDecoration(shape: BoxShape.circle, color: color),
+  );
 }
 
 /// 动态毛玻璃背景：光斑与渐变方向缓慢流动，为所有页面提供统一衬底。
@@ -472,7 +511,8 @@ class _GlassBackdropState extends State<GlassBackdrop>
   /// 静止时把进度归零：静态背景回到渐变与光斑的中性位置，
   /// 而不是停在某个随机角度；`value = 0` 本身会触发一次重绘。
   void _syncMotion() {
-    final active = AppTheme.backgroundMotion.value &&
+    final active =
+        AppTheme.backgroundMotion.value &&
         !AppTheme.reduceMotion.value &&
         !_systemReduceMotion &&
         _foreground &&
@@ -496,9 +536,7 @@ class _GlassBackdropState extends State<GlassBackdrop>
           Positioned.fill(child: _paintBackdrop(_controller.value)),
           // 页面内容单独成层：背景每帧重绘时，内容层的栅格缓存仍然有效。
           Positioned.fill(
-            child: RepaintBoundary(
-              child: child ?? const SizedBox.shrink(),
-            ),
+            child: RepaintBoundary(child: child ?? const SizedBox.shrink()),
           ),
         ],
       ),
@@ -582,45 +620,69 @@ class _ImageBackdrop extends StatelessWidget {
     final media = MediaQuery.maybeOf(context);
     final cacheWidth = media == null
         ? null
-        : (media.size.width * media.devicePixelRatio * 0.6)
-            .round()
-            .clamp(320, 2048);
+        : (media.size.width * media.devicePixelRatio * 0.6).round().clamp(
+            320,
+            2048,
+          );
 
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        // 放大一点再裁切，虚化后的边缘不会露出底色。
-        Transform.scale(
-          scale: 1.1,
-          child: RepaintBoundary(
-            child: ImageFiltered(
-              imageFilter: ImageFilter.blur(
-                sigmaX: 18,
-                sigmaY: 18,
-                tileMode: TileMode.clamp,
+    return ValueListenableBuilder<double>(
+      valueListenable: AppTheme.backgroundBlur,
+      builder: (context, blurPercent, _) {
+        final sigma = AppTheme.backgroundBlurSigma(blurPercent);
+        final blurred = sigma > 0.01;
+        final image = Image.file(
+          file,
+          fit: BoxFit.cover,
+          cacheWidth: cacheWidth,
+          gaplessPlayback: true,
+          filterQuality: FilterQuality.medium,
+          errorBuilder: (_, __, ___) => ColoredBox(color: AppTheme.background),
+        );
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            // 放大一点再裁切，虚化后的边缘不会露出底色；
+            // 不模糊（0%）时保持原尺寸，避免原图被裁掉一圈。
+            //
+            // 轮播切换游戏时背景图会整体换一张，这里按路径淡入淡出，
+            // 避免生硬跳变。
+            AnimatedSwitcher(
+              duration: AppTheme.scaled(const Duration(milliseconds: 320)),
+              switchInCurve: Curves.easeOut,
+              switchOutCurve: Curves.easeIn,
+              layoutBuilder: (current, previous) => Stack(
+                fit: StackFit.expand,
+                children: <Widget>[...previous, if (current != null) current],
               ),
-              child: Image.file(
-                file,
-                fit: BoxFit.cover,
-                cacheWidth: cacheWidth,
-                gaplessPlayback: true,
-                filterQuality: FilterQuality.medium,
-                errorBuilder: (_, __, ___) =>
-                    ColoredBox(color: AppTheme.background),
+              child: Transform.scale(
+                key: ValueKey<String>(path),
+                scale: blurred ? 1.1 : 1.0,
+                child: RepaintBoundary(
+                  child: blurred
+                      ? ImageFiltered(
+                          imageFilter: ImageFilter.blur(
+                            sigmaX: sigma,
+                            sigmaY: sigma,
+                            tileMode: TileMode.clamp,
+                          ),
+                          child: image,
+                        )
+                      : image,
+                ),
               ),
             ),
-          ),
-        ),
-        // 压暗：保证前景文字与毛玻璃卡片在任意图片上都可读。
-        Positioned.fill(
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              color: AppTheme.background.withValues(alpha: 0.5),
+            // 压暗：保证前景文字与毛玻璃卡片在任意图片上都可读。
+            Positioned.fill(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: AppTheme.background.withValues(alpha: 0.5),
+                ),
+              ),
             ),
-          ),
-        ),
-        Positioned.fill(child: RepaintBoundary(child: child)),
-      ],
+            Positioned.fill(child: RepaintBoundary(child: child)),
+          ],
+        );
+      },
     );
   }
 }
@@ -802,11 +864,11 @@ class GlassChip extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               if (icon != null) ...[
-                Icon(icon,
-                    size: 16,
-                    color: selected
-                        ? AppTheme.onAccent
-                        : AppTheme.textSecondary),
+                Icon(
+                  icon,
+                  size: 16,
+                  color: selected ? AppTheme.onAccent : AppTheme.textSecondary,
+                ),
                 const SizedBox(width: 6),
               ],
               Text(
@@ -882,13 +944,16 @@ class _GlassLoaderState extends State<GlassLoader>
               width: widget.size,
               height: widget.size,
               child: CircularProgressIndicator(
-                  strokeWidth: 2.5, color: AppTheme.accent),
+                strokeWidth: 2.5,
+                color: AppTheme.accent,
+              ),
             ),
             if (widget.message != null) ...[
               const SizedBox(height: 12),
-              Text(widget.message!,
-                  style: TextStyle(
-                      color: AppTheme.textSecondary, fontSize: 12)),
+              Text(
+                widget.message!,
+                style: TextStyle(color: AppTheme.textSecondary, fontSize: 12),
+              ),
             ],
           ],
         ),
@@ -913,11 +978,14 @@ class SectionTitle extends StatelessWidget {
           Icon(icon, size: 17, color: AppTheme.accent),
           const SizedBox(width: 8),
         ],
-        Text(title, style: TextStyle(
-          color: AppTheme.textPrimary,
-          fontSize: 15,
-          fontWeight: FontWeight.w600,
-        )),
+        Text(
+          title,
+          style: TextStyle(
+            color: AppTheme.textPrimary,
+            fontSize: 15,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
         const Spacer(),
         if (trailing != null) trailing!,
       ],
@@ -998,8 +1066,9 @@ class _GlassExpansionCardState extends State<GlassExpansionCard> {
           AnimatedCrossFade(
             duration: const Duration(milliseconds: 220),
             sizeCurve: Curves.easeOutCubic,
-            crossFadeState:
-                _expanded ? CrossFadeState.showSecond : CrossFadeState.showFirst,
+            crossFadeState: _expanded
+                ? CrossFadeState.showSecond
+                : CrossFadeState.showFirst,
             firstChild: const SizedBox(width: double.infinity, height: 0),
             secondChild: Padding(
               padding: widget.contentPadding,

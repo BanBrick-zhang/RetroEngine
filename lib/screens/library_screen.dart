@@ -7,10 +7,11 @@ import 'package:path/path.dart' as p;
 import '../models/gamepad_binding.dart';
 import '../models/library.dart';
 import '../models/play_stats.dart';
-import '../services/cover_aspect.dart';
+
 import '../services/favorites_service.dart';
 import '../services/game_query.dart';
 import '../services/gamepad_binding_service.dart';
+import '../services/installed_apps_service.dart';
 import '../services/library_controller.dart';
 import '../services/library_service.dart';
 import '../services/playtime_service.dart';
@@ -86,15 +87,26 @@ class _LibraryScreenState extends State<LibraryScreen>
   /// 这两个分类始终排在平台标签之前（第一、第二个位置）。
   String? _category;
 
-  /// 两个虚拟分类是否在顶部标签条显示（可在设置中关闭）。
+  /// 虚拟分类是否在顶部标签条显示（可在设置中关闭）。
   bool _showRecent = true;
   bool _showFavorite = true;
+  bool _showApps = true;
+
+  /// 手机已安装的可启动应用（惰性加载，切换「应用」分类时刷新）。
+  List<InstalledAppInfo> _installedApps = const <InstalledAppInfo>[];
+  bool _appsLoaded = false;
+
+  /// 虚拟分类「已安装应用」使用的平台目录标识（不是真实路径）。
+  static const String _appsDirectory = '@installed-apps';
 
   /// 「选项」菜单是否常驻页面左侧（仅显示图标，点击直接进入对应界面）。
   bool _pinnedMenu = false;
 
   /// 游戏列表展示模式：`list` / `grid` / `carousel`。
   String _viewMode = 'grid';
+
+  /// 网格视图每行卡片数：0 表示按屏幕宽度自动计算（设置页可改）。
+  int _gridColumns = 0;
 
   /// 是否因缺少权限而等待用户从系统设置返回后自动继续选择目录。
   bool _pendingChoose = false;
@@ -107,6 +119,9 @@ class _LibraryScreenState extends State<LibraryScreen>
 
   /// 轮播视图当前居中的页，手柄 A 在轮播模式下打开这一页对应的游戏。
   int _carouselIndex = 0;
+
+  /// 切到新标签时轮播是否从最后一页开始（从后往前滑动绕过来时为 true）。
+  bool _carouselStartAtEnd = false;
 
   /// 轮播翻页控制器：手柄的「切换上一款 / 下一款」由本页统一解析后驱动，
   /// 这样焦点停在标题栏按钮（±1 款）上时同样能翻页。
@@ -191,6 +206,7 @@ class _LibraryScreenState extends State<LibraryScreen>
     _loadBindings();
     _loadCategoryVisibility();
     _loadViewMode();
+    _loadGridColumns();
     _loadGamepadHint();
     _load();
   }
@@ -210,6 +226,7 @@ class _LibraryScreenState extends State<LibraryScreen>
     if (!visible) return;
     _loadCategoryVisibility();
     _loadViewMode();
+    _loadGridColumns();
     _loadGamepadHint();
     // 静默刷新数据，避免返回设置页后整屏闪一次扫描动画。
     _refreshIfAccessible();
@@ -241,16 +258,51 @@ class _LibraryScreenState extends State<LibraryScreen>
   Future<void> _loadCategoryVisibility() async {
     final recent = await PreferencesService.showRecentCategory;
     final favorite = await PreferencesService.showFavoriteCategory;
+    final apps = await PreferencesService.showAppsCategory;
     final pinned = await PreferencesService.pinnedSideMenu;
     if (!mounted) return;
     setState(() {
       _showRecent = recent;
       _showFavorite = favorite;
+      _showApps = apps;
       _pinnedMenu = pinned;
       // 关闭了当前正在浏览的分类时，回到平台视图。
       if (_category == 'recent' && !recent) _category = null;
       if (_category == 'favorite' && !favorite) _category = null;
+      if (_category == 'apps' && !apps) _category = null;
     });
+    if (apps && !_appsLoaded) _loadInstalledApps();
+  }
+
+  /// 读取手机已安装的应用；[refresh] 用于重新进入该分类时发现新装 / 卸载。
+  Future<void> _loadInstalledApps({bool refresh = false}) async {
+    final apps = await InstalledAppsService.instance.load(refresh: refresh);
+    if (!mounted) return;
+    setState(() {
+      _installedApps = apps;
+      _appsLoaded = true;
+    });
+  }
+
+  /// 把已安装应用包装成一个虚拟平台，复用网格 / 轮播的展示逻辑。
+  List<_CategoryGame> _appsGames() {
+    if (_installedApps.isEmpty) return const <_CategoryGame>[];
+    final platform = PlatformLibrary(
+      directory: _appsDirectory,
+      platform: '已安装应用',
+      games: <GameEntry>[
+        for (final app in _installedApps)
+          GameEntry(
+            name: app.label,
+            file: app.packageName,
+            cover: app.iconPath,
+            developer: app.packageName,
+          ),
+      ],
+    );
+    return <_CategoryGame>[
+      for (final game in platform.games) _CategoryGame(platform, game),
+    ];
   }
 
   void _onFavoritesChanged() {
@@ -325,6 +377,13 @@ class _LibraryScreenState extends State<LibraryScreen>
       return tb.compareTo(ta);
     });
     return entries.take(30).toList();
+  }
+
+  /// 读取网格每行卡片数（0 为自动）。
+  Future<void> _loadGridColumns() async {
+    final columns = await PreferencesService.gridColumns;
+    if (!mounted || columns == _gridColumns) return;
+    setState(() => _gridColumns = columns);
   }
 
   Future<void> _loadViewMode() async {
@@ -881,7 +940,11 @@ class _LibraryScreenState extends State<LibraryScreen>
         platform.games.map((game) => _CategoryGame(platform, game)),
       );
     }
-    final source = _category == 'favorite' ? _favoriteGames() : _recentGames();
+    final source = switch (_category) {
+      'favorite' => _favoriteGames(),
+      'apps' => _appsGames(),
+      _ => _recentGames(),
+    };
     return _decorateGames(source);
   }
 
@@ -892,6 +955,8 @@ class _LibraryScreenState extends State<LibraryScreen>
     FavoritesService.instance.removeListener(_onFavoritesChanged);
     LibraryController.instance.removeListener(_onLibraryChanged);
     GamepadBindingService.instance.removeListener(_onBindingsChanged);
+    // 离开主界面时把轮播同人图背景收回去，避免影响其他页面。
+    AppTheme.carouselBackdrop.value = null;
     _gamepadFocus.dispose();
     super.dispose();
   }
@@ -1029,14 +1094,18 @@ class _LibraryScreenState extends State<LibraryScreen>
       _selected = (_selected + delta) % _platforms.length;
       if (_selected < 0) _selected += _platforms.length;
       _carouselIndex = 0;
+      _carouselStartAtEnd = false;
       _focusedEntry = null;
     });
     _centerSelectedTab();
   }
 
-  /// 顶部标签的实际显示顺序：最近游玩 → 收藏 → 各平台。
+  /// 顶部标签的实际显示顺序：最近游玩 → 收藏 → 已安装应用 → 各平台。
   int get _tabCount =>
-      (_showRecent ? 1 : 0) + (_showFavorite ? 1 : 0) + _platforms.length;
+      (_showRecent ? 1 : 0) +
+      (_showFavorite ? 1 : 0) +
+      (_showApps ? 1 : 0) +
+      _platforms.length;
 
   /// 当前标签在顶部标签条中的位置（分类标签与平台标签统一编号）。
   int get _currentTabIndex {
@@ -1049,6 +1118,10 @@ class _LibraryScreenState extends State<LibraryScreen>
       if (_category == 'favorite') return index;
       index++;
     }
+    if (_showApps) {
+      if (_category == 'apps') return index;
+      index++;
+    }
     final platformCount = _platforms.isEmpty ? 0 : _platforms.length;
     return index +
         _selected.clamp(0, platformCount == 0 ? 0 : platformCount - 1);
@@ -1058,7 +1131,7 @@ class _LibraryScreenState extends State<LibraryScreen>
   ///
   /// 此前滑动只按平台取模，导致从「最近游玩 / 收藏」滑动时直接跳到第一个平台，
   /// 从第一个平台向前滑动又绕回最后一个平台，无法回到分类标签。
-  void _switchTab(int delta) {
+  void _switchTab(int delta, {bool fromEnd = false}) {
     if (_platforms.isEmpty || _status == _LibraryStatus.loading) return;
     final count = _tabCount;
     if (count == 0) return;
@@ -1075,17 +1148,40 @@ class _LibraryScreenState extends State<LibraryScreen>
         category = 'favorite';
       } else {
         if (_showFavorite) cursor--;
-        category = null;
+        if (_showApps && cursor == 0) {
+          category = 'apps';
+        } else {
+          if (_showApps) cursor--;
+          category = null;
+        }
       }
+    }
+
+    final nextPlatform = cursor.clamp(0, _platforms.length - 1);
+    // 只有一个标签时（例如只装了一个平台且关闭了分类），滑动绕回自身：
+    // 直接返回，避免无意义的整页重建造成闪烁。
+    if (category == _category &&
+        (category != null || nextPlatform == _selected)) {
+      return;
     }
 
     setState(() {
       _category = category;
-      if (category == null) _selected = cursor.clamp(0, _platforms.length - 1);
+      if (category == null) _selected = nextPlatform;
       _carouselIndex = 0;
+      _carouselStartAtEnd = fromEnd;
       _focusedEntry = null;
     });
-    if (category == null) _centerSelectedTab();
+    if (category == null) {
+      _centerSelectedTab();
+      _hintPlatformOnce(_selected);
+    }
+  }
+
+  /// 轮播在首 / 尾页继续滑动：按标签条顺序切换，并从对应端点开始展示。
+  void _handleCarouselOverflow(int delta) {
+    if (delta == 0) return;
+    _switchTab(delta, fromEnd: delta < 0);
   }
 
   /// 是否有子级控件（卡片、按钮等）持有焦点。
@@ -1317,11 +1413,54 @@ class _LibraryScreenState extends State<LibraryScreen>
     );
   }
 
+  /// 该游戏的同人图绝对路径；没有 / 文件缺失时返回 null。
+  ///
+  /// 主界面背景跟随轮播时用：同人图存在才换背景，否则回落到用户背景图。
+  String? _fanartPathOf(PlatformLibrary platform, GameEntry game) {
+    final relative = game.fanart;
+    if (relative == null || relative.isEmpty) return null;
+    final path = p.join(platform.directory, relative);
+    return File(path).existsSync() ? path : null;
+  }
+
+  bool _backdropSyncScheduled = false;
+
+  /// 轮播切换 / 视图切换后同步主界面背景，落到帧尾再写通知，
+  /// 避免在 build 期间触发祖先重建。
+  void _scheduleBackdropSync() {
+    if (_backdropSyncScheduled) return;
+    _backdropSyncScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _backdropSyncScheduled = false;
+      if (!mounted) return;
+      _syncBackdropWithView();
+    });
+  }
+
+  /// 轮播视图下背景跟随中间卡片：取当前页游戏的同人图，其余情况清空。
+  void _syncBackdropWithView() {
+    String? path;
+    if (_status == _LibraryStatus.ready &&
+        _platforms.isNotEmpty &&
+        _canUseCarousel) {
+      final games = _visibleGames();
+      if (games.isNotEmpty) {
+        final item = games[_carouselIndex.clamp(0, games.length - 1)];
+        path = _fanartPathOf(item.platform, item.game);
+      }
+    }
+    if (AppTheme.carouselBackdrop.value != path) {
+      AppTheme.carouselBackdrop.value = path;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     // 高度紧张（手机横屏、分屏）时收紧顶栏，与方向无关。
     final compact = MediaQuery.sizeOf(context).height < 480;
-    return Scaffold(
+    // 视图 / 标签 / 搜索条件变化都可能改变「当前展示的游戏」，统一在帧尾同步背景。
+    _scheduleBackdropSync();
+    final scaffold = Scaffold(
       backgroundColor: Colors.transparent,
       appBar: _libraryAppBar(compact),
       // 底栏只承担手柄按键提示，显示时机由设置页统一控制。
@@ -1335,8 +1474,6 @@ class _LibraryScreenState extends State<LibraryScreen>
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // 常驻模式：左侧只显示图标的选项栏，替代左上角的弹窗菜单。
-            if (_pinnedMenu) _sideMenuRail(),
             Expanded(
               child: _status == _LibraryStatus.loading
                   ? const Center(child: GlassLoader(message: '正在扫描游戏库…'))
@@ -1357,7 +1494,12 @@ class _LibraryScreenState extends State<LibraryScreen>
                               _switchTab(velocity < 0 ? 1 : -1);
                             },
                             child: AnimatedSwitcher(
-                              duration: const Duration(milliseconds: 280),
+                              // 轮播是整屏重绘的重组件：交叉淡入会让新旧两个
+                              // 轮播同时存在（两张封面叠在一起），切换分类时
+                              // 看起来是「闪一下」，因此轮播模式直接瞬时切换。
+                              duration: _canUseCarousel
+                                  ? Duration.zero
+                                  : const Duration(milliseconds: 280),
                               switchInCurve: Curves.easeOutCubic,
                               switchOutCurve: Curves.easeInCubic,
                               layoutBuilder: (current, previous) => Stack(
@@ -1403,6 +1545,15 @@ class _LibraryScreenState extends State<LibraryScreen>
           ],
         ),
       ),
+    );
+    if (!_pinnedMenu) return scaffold;
+    // 常驻选项栏铺满整屏高度：不再被顶部标签行压住，标签行排在它右侧。
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SafeArea(right: false, child: _sideMenuRail()),
+        Expanded(child: scaffold),
+      ],
     );
   }
 
@@ -1455,7 +1606,11 @@ class _LibraryScreenState extends State<LibraryScreen>
                 showCheck: false,
                 selected: _category == 'recent',
                 onTap: () => setState(() {
-                  _category = 'recent';
+                  if (_category != 'recent') {
+                    _category = 'recent';
+                    _carouselIndex = 0;
+                    _carouselStartAtEnd = false;
+                  }
                   _focusedEntry = null;
                 }),
               ),
@@ -1469,15 +1624,48 @@ class _LibraryScreenState extends State<LibraryScreen>
                 showCheck: false,
                 selected: _category == 'favorite',
                 onTap: () => setState(() {
-                  _category = 'favorite';
+                  if (_category != 'favorite') {
+                    _category = 'favorite';
+                    _carouselIndex = 0;
+                    _carouselStartAtEnd = false;
+                  }
                   _focusedEntry = null;
                 }),
+              ),
+            ),
+          if (_showApps)
+            Padding(
+              padding: EdgeInsets.only(
+                left: (_showRecent || _showFavorite) ? 6 : 4,
+              ),
+              child: GlassChip(
+                label: '应用 (${_installedApps.length})',
+                icon: Icons.apps_rounded,
+                showCheck: false,
+                selected: _category == 'apps',
+                onTap: () {
+                  if (_category != 'apps') {
+                    setState(() {
+                      _category = 'apps';
+                      _carouselIndex = 0;
+                      _carouselStartAtEnd = false;
+                      _focusedEntry = null;
+                    });
+                    // 进入分类时重查一次，刚装 / 刚卸载的应用可以及时同步。
+                    _loadInstalledApps(refresh: true);
+                  } else {
+                    setState(() => _focusedEntry = null);
+                  }
+                },
               ),
             ),
           for (var index = 0; index < _platforms.length; index++)
             Padding(
               padding: EdgeInsets.only(
-                left: (index == 0 && !_showRecent && !_showFavorite) ? 4 : 6,
+                left:
+                    (index == 0 && !_showRecent && !_showFavorite && !_showApps)
+                    ? 4
+                    : 6,
               ),
               child: Center(
                 child: KeyedSubtree(
@@ -1485,9 +1673,13 @@ class _LibraryScreenState extends State<LibraryScreen>
                   child: GlassChip(
                     label:
                         '${_platforms[index].platform} (${_platforms[index].games.length})',
-                    icon: _platforms[index].hasToml
-                        ? null
-                        : Icons.auto_awesome_outlined,
+                    // 平台状态收敛到标签上的图标：内容区不再压提示条，
+                    // 保证各标签下的轮播卡片尺寸完全一致。
+                    icon: _platforms[index].loadError != null
+                        ? Icons.error_outline
+                        : (_platforms[index].hasToml
+                              ? null
+                              : Icons.auto_awesome_outlined),
                     // 选中只靠强调色区分，不加对勾：标签行空间紧张，
                     // 加对勾会让整行左右跳动、宽度也会变化。
                     showCheck: false,
@@ -1500,6 +1692,7 @@ class _LibraryScreenState extends State<LibraryScreen>
                         _focusedEntry = null;
                       });
                       _centerSelectedTab();
+                      _hintPlatformOnce(index);
                     },
                   ),
                 ),
@@ -1649,22 +1842,24 @@ class _LibraryScreenState extends State<LibraryScreen>
   ];
 
   /// 「选项」菜单底部固定项。
+  ///
+  /// 顺序即显示顺序：设置在上、关于压在最下侧，与需求「关于位于最下侧」一致。
   static const List<SideMenuAction> _sideMenuFooterActions = <SideMenuAction>[
-    SideMenuAction(
-      id: 'about',
-      label: '关于',
-      subtitle: '版本信息与开源说明',
-      icon: Icons.info_outline,
-    ),
     SideMenuAction(
       id: 'settings',
       label: '设置',
       subtitle: '目录、搜刮与界面偏好',
       icon: Icons.settings_outlined,
     ),
+    SideMenuAction(
+      id: 'about',
+      label: '关于',
+      subtitle: '版本信息与开源说明',
+      icon: Icons.info_outline,
+    ),
   ];
 
-  /// 左上角「选项」菜单：主菜单项按序排列，「关于」与「设置」固定在底部。
+  /// 左上角「选项」菜单：主菜单项按序排列，「设置」与「关于」固定在底部。
   Future<void> _openSideMenu() async {
     final selected = await showSideMenu(
       context,
@@ -1678,17 +1873,29 @@ class _LibraryScreenState extends State<LibraryScreen>
 
   /// 常驻左侧的「选项」栏：只显示图标，点击直接进入对应界面。
   ///
-  /// 图标顺序与弹窗菜单一致，中间的分隔线区分「关于 / 设置」。
+  /// 图标顺序与弹窗菜单一致，中间的分隔线区分「设置 / 关于」，关于在最下侧。
   Widget _sideMenuRail() {
-    Widget item(SideMenuAction action) {
+    // 图标按钮按可用高度自适应：七个入口 + 一条分隔线必须一屏放下，
+    // 不再依赖滚动（矮屏 / 横屏下滑动既不好触发，也容易和页面手势冲突）。
+    final count = _sideMenuActions.length + _sideMenuFooterActions.length;
+
+    Widget item(SideMenuAction action, double size) {
+      final color = action.id == 'settings'
+          ? AppTheme.accent
+          : AppTheme.textSecondary;
       return IconButton(
         tooltip: action.label,
-        iconSize: 20,
-        padding: EdgeInsets.zero,
-        constraints: const BoxConstraints.tightFor(width: 40, height: 38),
-        color: action.id == 'settings'
-            ? AppTheme.accent
-            : AppTheme.textSecondary,
+        // Material 3 下 IconButton 会按主题把点击区撑到至少 48 高，
+        // 七个入口在矮屏就放不下；这里固定尺寸并关掉 tap target 外扩，
+        // 尺寸完全由外层按剩余高度均分决定。
+        style: IconButton.styleFrom(
+          foregroundColor: color,
+          minimumSize: const Size(0, 0),
+          fixedSize: Size(42, size),
+          padding: EdgeInsets.zero,
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
+        iconSize: (size * 0.52).clamp(14.0, 20.0),
         icon: Icon(action.icon),
         onPressed: () => _openMenuAction(action.id),
       );
@@ -1697,26 +1904,42 @@ class _LibraryScreenState extends State<LibraryScreen>
     return Padding(
       padding: const EdgeInsets.fromLTRB(6, 6, 0, 6),
       child: Container(
+        key: const ValueKey('side-menu-rail'),
         width: 46,
         decoration: BoxDecoration(
           color: AppTheme.palette.glassFill,
           borderRadius: BorderRadius.circular(16),
           border: Border.all(color: AppTheme.border),
         ),
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.symmetric(vertical: 4),
-          child: Column(
-            children: [
-              for (final action in _sideMenuActions) item(action),
-              Divider(
-                height: 11,
-                indent: 11,
-                endIndent: 11,
-                color: AppTheme.border,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            const verticalPadding = 8.0;
+            const dividerHeight = 11.0;
+            // 每项高度从剩余空间里均分：上限 38（原有尺寸），下限 22；
+            // 只有在比 173px 还矮的极端情况下才会触底。
+            final available =
+                constraints.maxHeight - verticalPadding - dividerHeight;
+            final size = (available / count).clamp(22.0, 38.0);
+            return Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                children: [
+                  for (final action in _sideMenuActions) item(action, size),
+                  SizedBox(
+                    height: dividerHeight,
+                    child: Divider(
+                      indent: 11,
+                      endIndent: 11,
+                      color: AppTheme.border,
+                    ),
+                  ),
+                  for (final action in _sideMenuFooterActions)
+                    item(action, size),
+                ],
               ),
-              for (final action in _sideMenuFooterActions) item(action),
-            ],
-          ),
+            );
+          },
         ),
       ),
     );
@@ -1994,98 +2217,62 @@ class _LibraryScreenState extends State<LibraryScreen>
 
   Widget _libraryView() {
     final platform = _platforms[_selected];
-    final compact = MediaQuery.sizeOf(context).height < 480;
-    return Column(
-      children: [
-        SizedBox(height: compact ? 2 : 6),
-        // 平台名称与排序统一在设置的「游戏库」中维护，这里只保留状态提示。
-        if (platform.loadError != null)
-          _statusBanner(
-            icon: Icons.error_outline,
-            color: AppTheme.danger,
-            text: '配置读取失败：${platform.loadError}',
-            compact: compact,
-          ),
-        if (!platform.hasToml)
-          _statusBanner(
-            icon: Icons.info_outline,
-            color: AppTheme.accent,
-            text: '尚未建立 retroengine.toml，点击游戏搜刮后自动生成',
-            compact: compact,
-          ),
-        SizedBox(height: compact ? 2 : 6),
-        Expanded(
-          // 切换平台时重置滚动位置，避免沿用上一个平台的偏移。
-          child: KeyedSubtree(
-            key: ValueKey('platform-body-${platform.directory}'),
-            child: platform.games.isEmpty
-                ? Center(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Icons.videogame_asset_off_outlined,
-                          size: 44,
-                          color: AppTheme.textSecondary,
-                        ),
-                        const SizedBox(height: 12),
-                        Text(
-                          platform.hasToml ? '该平台还没有游戏' : '未识别到 ROM 文件',
-                          style: TextStyle(
-                            color: AppTheme.textSecondary,
-                            fontSize: 13,
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                        FilledButton.tonal(
-                          onPressed: _addRom,
-                          style: FilledButton.styleFrom(
-                            foregroundColor: AppTheme.textPrimary,
-                            backgroundColor: AppTheme.subtleFill,
-                          ),
-                          child: const Text('添加 ROM'),
-                        ),
-                      ],
+    // 平台页与「最近游玩 / 收藏」共用同一块内容区域，不能再在顶部叠状态提示：
+    // 提示条高度不固定，会把轮播卡片挤小，导致切标签时卡片大小跳变。
+    // 平台状态改由标签条图标 + 首次选中时的轻提示表达（见 [_hintPlatformOnce]）。
+    return KeyedSubtree(
+      // 切换平台时重置滚动位置，避免沿用上一个平台的偏移。
+      key: ValueKey('platform-body-${platform.directory}'),
+      child: platform.games.isEmpty
+          ? Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.videogame_asset_off_outlined,
+                    size: 44,
+                    color: AppTheme.textSecondary,
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    platform.hasToml ? '该平台还没有游戏' : '未识别到 ROM 文件',
+                    style: TextStyle(
+                      color: AppTheme.textSecondary,
+                      fontSize: 13,
                     ),
-                  )
-                : _gamesView(platform),
-          ),
-        ),
-      ],
+                  ),
+                  const SizedBox(height: 12),
+                  FilledButton.tonal(
+                    onPressed: _addRom,
+                    style: FilledButton.styleFrom(
+                      foregroundColor: AppTheme.textPrimary,
+                      backgroundColor: AppTheme.subtleFill,
+                    ),
+                    child: const Text('添加 ROM'),
+                  ),
+                ],
+              ),
+            )
+          : _gamesView(platform),
     );
   }
 
-  /// 内容区顶部的单行状态提示。
-  Widget _statusBanner({
-    required IconData icon,
-    required Color color,
-    required String text,
-    required bool compact,
-  }) {
-    return Padding(
-      padding: EdgeInsets.fromLTRB(16, compact ? 2 : 4, 16, 0),
-      child: GlassCard(
-        padding: EdgeInsets.symmetric(
-          horizontal: 12,
-          vertical: compact ? 5 : 8,
-        ),
-        radius: 12,
-        child: Row(
-          children: [
-            Icon(icon, size: 16, color: color),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                text,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: AppTheme.textSecondary, fontSize: 12),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
+  /// 本次运行中已经提示过的平台目录：同一平台只轻提示一次，不反复打扰。
+  final Set<String> _hintedPlatforms = <String>{};
+
+  /// 选中平台时的一次性说明：提示条移出内容区后，用它保住原来的信息量。
+  void _hintPlatformOnce(int index) {
+    if (index < 0 || index >= _platforms.length) return;
+    final platform = _platforms[index];
+    if (!_hintedPlatforms.add(platform.directory)) return;
+    final error = platform.loadError;
+    if (error != null && error.isNotEmpty) {
+      _showMessage('配置读取失败：$error');
+      return;
+    }
+    if (!platform.hasToml && platform.games.isNotEmpty) {
+      _showMessage('尚未建立 retroengine.toml，点击游戏搜刮后自动生成');
+    }
   }
 
   /// 搜索 / 筛选后无结果时的空态，提供一键清除。
@@ -2131,27 +2318,52 @@ class _LibraryScreenState extends State<LibraryScreen>
 
   /// 虚拟分类（最近游玩 / 收藏）的内容视图：聚合跨平台游戏，统一用网格或列表。
   Widget _categoryView(String category) {
-    final source = category == 'favorite' ? _favoriteGames() : _recentGames();
+    // 应用列表需要走一次原生查询，首次进入先给个加载态，避免闪一下空态。
+    if (category == 'apps' && !_appsLoaded) {
+      return Center(
+        child: SizedBox(
+          width: 26,
+          height: 26,
+          child: CircularProgressIndicator(
+            strokeWidth: 2.4,
+            color: AppTheme.accent,
+          ),
+        ),
+      );
+    }
+    final source = switch (category) {
+      'favorite' => _favoriteGames(),
+      'apps' => _appsGames(),
+      _ => _recentGames(),
+    };
     if (source.isEmpty) {
+      final (icon, title, hint) = switch (category) {
+        'favorite' => (
+          Icons.favorite_border_rounded,
+          '还没有收藏游戏',
+          '在游戏详情页点击爱心即可收藏',
+        ),
+        'apps' => (
+          Icons.apps_rounded,
+          '没有找到可启动的应用',
+          '这里只显示带桌面入口的第三方应用',
+        ),
+        _ => (Icons.history_rounded, '还没有游玩记录', '启动游戏后会自动出现在这里'),
+      };
       return Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(
-              category == 'favorite'
-                  ? Icons.favorite_border_rounded
-                  : Icons.history_rounded,
-              size: 44,
-              color: AppTheme.textSecondary,
-            ),
+            Icon(icon, size: 44, color: AppTheme.textSecondary),
             const SizedBox(height: 12),
             Text(
-              category == 'favorite' ? '还没有收藏游戏' : '还没有游玩记录',
+              title,
               style: TextStyle(color: AppTheme.textSecondary, fontSize: 13),
             ),
             const SizedBox(height: 6),
             Text(
-              category == 'favorite' ? '在游戏详情页点击爱心即可收藏' : '启动游戏后会自动出现在这里',
+              hint,
+              textAlign: TextAlign.center,
               style: TextStyle(
                 color: AppTheme.textSecondary,
                 fontSize: 12,
@@ -2170,15 +2382,13 @@ class _LibraryScreenState extends State<LibraryScreen>
 
     return GridView.builder(
       padding: EdgeInsets.fromLTRB(12, 6, 12, AppTheme.bottomNavClearance + 12),
-      gridDelegate: _gridDelegate(context, games),
+      gridDelegate: _gridDelegate(context),
       itemCount: games.length,
       itemBuilder: (context, index) {
         final item = games[index];
         return _gameCard(
           item.platform,
           item.game,
-          // 分类视图混排各平台封面，统一裁切以保证卡片封面尺寸一致。
-          coverFit: BoxFit.cover,
           onTap: () => _openGame(item.platform, item.game),
         );
       },
@@ -2197,7 +2407,7 @@ class _LibraryScreenState extends State<LibraryScreen>
 
     return GridView.builder(
       padding: EdgeInsets.fromLTRB(12, 0, 12, AppTheme.bottomNavClearance + 12),
-      gridDelegate: _gridDelegate(context, games),
+      gridDelegate: _gridDelegate(context),
       itemCount: games.length,
       itemBuilder: (context, index) {
         final item = games[index];
@@ -2212,32 +2422,51 @@ class _LibraryScreenState extends State<LibraryScreen>
 
   /// 用轮播渲染当前列表：平台视图与「最近游玩 / 收藏」共用，保证观感一致。
   Widget _carouselView(List<_CategoryGame> games) {
+    final entries = <CarouselEntry>[
+      for (final item in games)
+        CarouselEntry(platform: item.platform, game: item.game),
+    ];
+    final viewKey = _category == null
+        ? 'platform-${_platforms[_selected].directory}'
+        : 'category-$_category';
     return LibraryCarousel(
-      entries: <CarouselEntry>[
-        for (final item in games)
-          CarouselEntry(platform: item.platform, game: item.game),
-      ],
+      // 标签 + 起始端点一起作为标识：换标签或从末尾绕回来时重建，
+      // 保证新列表一定从期望的一页开始，而不是沿用上一个列表的偏移。
+      key: ValueKey<String>('$viewKey#${_carouselStartAtEnd ? 'end' : 'start'}'),
+      entries: entries,
+      initialIndex: _carouselStartAtEnd && entries.isNotEmpty
+          ? entries.length - 1
+          : 0,
+      // 在首 / 尾页继续滑动时切换到相邻标签，实现跨平台连续翻页。
+      onOverflow: _handleCarouselOverflow,
       // 复用本页已加载的统计，轮播不再重复读取同一批数据。
       stats: _statsCache,
       bindings: _bindings,
       controller: _carouselController,
       onOpen: (entry) => _openGame(entry.platform, entry.game),
-      onIndexChanged: (index) => _carouselIndex = index,
+      onIndexChanged: (index) {
+        _carouselIndex = index;
+        // 轮到新卡片就换背景（该游戏的同人图），帧尾统一处理。
+        _scheduleBackdropSync();
+      },
     );
   }
 
-  /// 网格布局：按可用宽度决定列数，再按封面实际比例推导卡片尺寸。
+  /// 网格封面固定的宽高比（宽 / 高 == 1，即正方形）。
   ///
-  /// 卡片高度 = 封面区 + 文字区，封面区按本屏封面里最常见的宽高比换算，
-  /// 这样 GBA 的方图卡片就是正方形、PSP 的竖图卡片就更高，卡片贴合封面、
-  /// 四周不再出现留白；比例异常的个别封面仍用 `contain` 完整显示。
-  SliverGridDelegate _gridDelegate(
-    BuildContext context,
-    List<_CategoryGame> games,
-  ) {
+  /// 以 GBA 的正方形封面为基准：所有平台标签共用同一个比例，卡片尺寸只与
+  /// 可用宽度有关，切换标签时不会忽大忽小；其他平台的竖长 / 横长封面统一
+  /// 按 `cover` 裁切填满正方形区域，既不变形也不留白。
+  static const double _gridCoverAspect = 1.0;
+
+  /// 网格布局：按可用宽度决定列数，卡片尺寸在所有平台标签下完全一致。
+  ///
+  /// 卡片高度 = 封面区 + 文字区，封面区按固定比例换算，与当前平台封面的
+  /// 实际比例无关，因此「最近游玩 / 收藏」混排各平台封面时也不会变形。
+  SliverGridDelegate _gridDelegate(BuildContext context) {
     final width = MediaQuery.sizeOf(context).width;
     final scale = MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 1.8);
-    final count = width >= 1400
+    final autoCount = width >= 1400
         ? 7
         : width >= 1100
         ? 6
@@ -2248,12 +2477,18 @@ class _LibraryScreenState extends State<LibraryScreen>
         : width >= 420
         ? 3
         : 2;
+    // 设置页可以固定每行数量（4×2 / 5×3 / 6×3），但不能小到看不清：
+    // 按 96 的最小卡片宽度反推上限，窄屏选了 6 列也只会用放得下的列数。
+    final maxByWidth = (width / 96).floor().clamp(2, 8);
+    final count = _gridColumns > 0
+        ? _gridColumns.clamp(2, maxByWidth)
+        : autoCount;
     const padding = 12.0;
     const spacing = 10.0;
     final tileWidth = (width - padding * 2 - spacing * (count - 1)) / count;
     // 卡片内边距 8，封面区实际可用宽度要扣掉左右内边距。
     final innerWidth = tileWidth - 16;
-    final coverHeight = innerWidth / _coverAspectOf(games);
+    final coverHeight = innerWidth / _gridCoverAspect;
     final textHeight = 54 * scale;
     return SliverGridDelegateWithFixedCrossAxisCount(
       crossAxisCount: count,
@@ -2263,33 +2498,14 @@ class _LibraryScreenState extends State<LibraryScreen>
     );
   }
 
-  /// 当前列表封面的代表比例（带缓存，避免每次重建都读文件头）。
-  String? _aspectKey;
-  double _aspectValue = CoverAspect.fallback;
-
-  double _coverAspectOf(List<_CategoryGame> games) {
-    if (games.isEmpty) return CoverAspect.fallback;
-    final key = StringBuffer()
-      ..write(games.length)
-      ..write('|')
-      ..write(games.first.platform.directory)
-      ..write('|')
-      ..write(games.first.game.cover)
-      ..write('|')
-      ..write(games.last.game.cover);
-    final value = key.toString();
-    if (value == _aspectKey) return _aspectValue;
-    _aspectKey = value;
-    _aspectValue = CoverAspect.dominant(
-      games.map((item) => _coverPathOf(item.platform, item.game)),
-    );
-    return _aspectValue;
-  }
-
   /// 解析封面文件路径，缺失时返回 null。
   String? _coverPathOf(PlatformLibrary platform, GameEntry game) {
     final relative = game.cover;
     if (relative == null || relative.isEmpty) return null;
+    // 应用分类的封面是原生侧写好的图标绝对路径，不需要拼平台目录。
+    if (platform.directory == _appsDirectory) {
+      return File(relative).existsSync() ? relative : null;
+    }
     final path = p.join(platform.directory, relative);
     return File(path).existsSync() ? path : null;
   }
@@ -2298,20 +2514,25 @@ class _LibraryScreenState extends State<LibraryScreen>
     PlatformLibrary platform,
     GameEntry game, {
     required VoidCallback onTap,
-    BoxFit coverFit = BoxFit.contain,
   }) {
     return GameGridCard(
       platform: platform,
       game: game,
       coverPath: _coverPathOf(platform, game),
       playSeconds: _playSecondsOf(platform, game),
-      coverFit: coverFit,
       onTap: onTap,
       onFocusChange: (focused) => _onGameFocus(platform, game, focused),
     );
   }
 
   Future<void> _openGame(PlatformLibrary platform, GameEntry game) async {
+    // 应用分类没有详情页：点卡片直接启动对应 App。
+    if (platform.directory == _appsDirectory) {
+      final error = await InstalledAppsService.instance.launch(game.file);
+      if (!mounted || error == null) return;
+      AppToast.show(context, error);
+      return;
+    }
     final result = await Navigator.of(context).push<bool>(
       AppPageRoute(
         builder: (_) => GameDetailScreen(platform: platform, game: game),

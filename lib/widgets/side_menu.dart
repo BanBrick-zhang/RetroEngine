@@ -146,19 +146,26 @@ class _SideMenuState extends State<_SideMenu>
                   ),
                 ],
               ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  _header(),
-                  Expanded(
-                    child: ListView.builder(
-                      padding: const EdgeInsets.fromLTRB(10, 12, 10, 12),
-                      itemCount: widget.actions.length,
-                      itemBuilder: (context, index) => _item(index),
+              // 必须补一层 Material：`showGeneralDialog` 的内容不经过
+              // `Material`，Text 会继承 `WidgetsApp` 的兜底样式（黄色双下划线，
+              // 用于提示「文本没有 Material 祖先」）。之前只有列表项与底部
+              // 按钮各自包了 Material，标题区没有，于是标题下方多出两条黄线。
+              child: Material(
+                type: MaterialType.transparency,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _header(),
+                    Expanded(
+                      child: ListView.builder(
+                        padding: const EdgeInsets.fromLTRB(10, 12, 10, 12),
+                        itemCount: widget.actions.length,
+                        itemBuilder: (context, index) => _item(index),
+                      ),
                     ),
-                  ),
-                  if (widget.footerActions.isNotEmpty) _footer(),
-                ],
+                    if (widget.footerActions.isNotEmpty) _footer(),
+                  ],
+                ),
               ),
             ),
           ),

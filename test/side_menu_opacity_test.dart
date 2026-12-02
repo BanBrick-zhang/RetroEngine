@@ -92,6 +92,50 @@ void main() {
           '说明面板仍是半透明，背后内容会透出来',
     );
   });
+
+  // 之前面板内容没有 Material 祖先，Text 会继承 WidgetsApp 的兜底样式
+  // （黄色双下划线），表现就是标题下方多出两条黄线。
+  testWidgets('选项菜单标题与副标题不带下划线装饰', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => showSideMenu(
+                context,
+                actions: const <SideMenuAction>[
+                  SideMenuAction(
+                    id: 'scrape',
+                    label: '搜刮全库',
+                    subtitle: '自动补全封面与简介',
+                    icon: Icons.download_outlined,
+                  ),
+                ],
+              ),
+              child: const Text('打开菜单'),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('打开菜单'));
+    await tester.pumpAndSettle();
+
+    for (final label in <String>['RetroEngine', '自动补全封面与简介']) {
+      final RichText rich = tester.widget<RichText>(
+        find
+            .descendant(of: find.text(label), matching: find.byType(RichText))
+            .first,
+      );
+      final TextStyle? style = rich.text.style;
+      expect(
+        style?.decoration ?? TextDecoration.none,
+        isNot(TextDecoration.underline),
+        reason: '「$label」仍带下划线装饰，说明没拿到 Material 默认文本样式',
+      );
+    }
+  });
 }
 
 /// 面板矩形内与 [color] 一致的像素占比（留 1px 内缩，避开圆角与边框）。

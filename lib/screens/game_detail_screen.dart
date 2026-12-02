@@ -963,33 +963,52 @@ class _GameDetailScreenState extends State<GameDetailScreen>
     }
   }
 
-  /// 整页虚化铺底：有同人图时放大、重度高斯模糊并压暗，保证前景可读；
+  /// 整页虚化铺底：有同人图时放大、按设置的模糊度虚化，保证前景可读；
   /// 没有同人图时返回 null，由页面回退到默认背景。
+  ///
+  /// 模糊度来自设置页（0–100%，0 即原图），用 notifier 驱动，
+  /// 改完返回详情页立刻生效，不必重新进入。
   Widget? _fanartBackdrop() {
     final path = _fanartPath;
     if (path == null) return null;
     final screen = MediaQuery.sizeOf(context);
     return Positioned.fill(
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          Transform.scale(
-            scale: 1.2,
-            child: ImageFiltered(
-              imageFilter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-              // 高斯模糊会抹掉细节，按半分辨率解码即可，省下大量内存。
-              child: DecodedFileImage(
-                path,
-                displayWidth: screen.width / 2,
-                displayHeight: screen.height / 2,
-                fit: BoxFit.cover,
-                gaplessPlayback: true,
-                errorBuilder: (_, __, ___) =>
-                    ColoredBox(color: AppTheme.background),
+      child: ValueListenableBuilder<double>(
+        valueListenable: AppTheme.detailBlur,
+        builder: (context, percent, _) {
+          final sigma = AppTheme.detailBlurSigma(percent);
+          final blurred = sigma > 0.01;
+          // 高斯模糊会抹掉细节，模糊时按半分辨率解码省内存；
+          // 0%（原图）时按屏幕分辨率解码，否则会明显发糊。
+          final image = DecodedFileImage(
+            path,
+            displayWidth: screen.width * (blurred ? 0.5 : 1),
+            displayHeight: screen.height * (blurred ? 0.5 : 1),
+            fit: BoxFit.cover,
+            gaplessPlayback: true,
+            errorBuilder: (_, __, ___) =>
+                ColoredBox(color: AppTheme.background),
+          );
+          return Stack(
+            fit: StackFit.expand,
+            children: [
+              Transform.scale(
+                // 放大一点再裁切，虚化边缘不会露出底色；不模糊时保持原尺寸。
+                scale: blurred ? 1.2 : 1.0,
+                child: blurred
+                    ? ImageFiltered(
+                        imageFilter: ImageFilter.blur(
+                          sigmaX: sigma,
+                          sigmaY: sigma,
+                          tileMode: TileMode.clamp,
+                        ),
+                        child: image,
+                      )
+                    : image,
               ),
-            ),
-          ),
-        ],
+            ],
+          );
+        },
       ),
     );
   }

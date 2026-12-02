@@ -5,6 +5,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../theme.dart';
 import '../theme_controller.dart';
 import 'gamepad_binding_service.dart';
 import 'preferences_service.dart';
@@ -37,19 +38,32 @@ class SettingsBackupService {
     });
   }
 
-  /// 把导出文本写入应用文档目录，返回文件路径。
-  static Future<String> exportToFile() async {
+  /// 默认导出目录：应用文档目录下的 `retroengine_exports`。
+  static Future<String> defaultExportDir() async =>
+      p.join(await _documentsDir(), 'retroengine_exports');
+
+  /// 把导出文本写入文件，返回文件路径。
+  ///
+  /// [directory] 为用户手动选择的导出目录（如外置存储卡）；为空时写入
+  /// [defaultExportDir]。目录不存在会自动创建，已存在同名文件则追加序号，
+  /// 不会静默覆盖上一次的备份。
+  static Future<String> exportToFile({String? directory}) async {
     final json = await exportJson();
-    final dir = Directory(
-      p.join(await _documentsDir(), 'retroengine_exports'),
-    );
+    final target = (directory == null || directory.trim().isEmpty)
+        ? await defaultExportDir()
+        : directory.trim();
+    final dir = Directory(target);
     await dir.create(recursive: true);
     final stamp = DateTime.now()
         .toIso8601String()
         .replaceAll(':', '-')
         .split('.')
         .first;
-    final file = File(p.join(dir.path, 'settings-$stamp.json'));
+    var file = File(p.join(dir.path, 'settings-$stamp.json'));
+    var suffix = 1;
+    while (file.existsSync()) {
+      file = File(p.join(dir.path, 'settings-$stamp-${suffix++}.json'));
+    }
     await file.writeAsString(json, flush: true);
     return file.path;
   }
@@ -129,6 +143,8 @@ class SettingsBackupService {
     // AppTheme 的静态调色板与动画开关，并通知 MaterialApp 重建。
     await ThemeController.instance.load();
     await GamepadBindingService.instance.load(force: true);
+    // 右侧后台任务进度条的显示开关也由主界面直接监听，同步刷新。
+    AppTheme.scrapeRail.value = await PreferencesService.scrapeRailVisible;
   }
 
   /// 应用私有文档目录：Android 上形如

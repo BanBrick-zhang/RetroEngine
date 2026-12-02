@@ -1,0 +1,112 @@
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+import 'package:retroengine/models/library.dart';
+import 'package:retroengine/theme.dart';
+import 'package:retroengine/widgets/decoded_file_image.dart';
+import 'package:retroengine/widgets/library/game_card.dart';
+
+/// 网格卡片只保留四项信息：游玩时长（右上）、游戏名 / 开发商 / 发售日期
+/// （底部居中），封面按 cover 裁切填满，不留空白。
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  late Directory root;
+  late PlatformLibrary platform;
+
+  setUp(() {
+    root = Directory.systemTemp.createTempSync('retroengine_card_test_');
+    final dir = Directory(p.join(root.path, 'GBA'))..createSync();
+    File(p.join(dir.path, 'Mario.gba')).writeAsStringSync('rom');
+    platform = PlatformLibrary(
+      directory: dir.path,
+      platform: 'GBA',
+      games: [
+        GameEntry(
+          name: 'Super Mario Advance',
+          file: 'Mario.gba',
+          developer: 'Nintendo',
+          releaseDate: '2001-03-21',
+        ),
+      ],
+    );
+  });
+
+  tearDown(() {
+    if (root.existsSync()) root.deleteSync(recursive: true);
+  });
+
+  Future<void> pumpCard(WidgetTester tester, {String? coverPath}) async {
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.theme,
+        home: Scaffold(
+          body: GridView.count(
+            crossAxisCount: 2,
+            mainAxisSpacing: 10,
+            crossAxisSpacing: 10,
+            childAspectRatio: 0.62,
+            children: [
+              GameGridCard(
+                platform: platform,
+                game: platform.games.first,
+                coverPath: coverPath,
+                playSeconds: 3720,
+                onTap: () {},
+                onFocusChange: (_) {},
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+  }
+
+  testWidgets('底部居中显示游戏名与开发商 · 发售日期', (tester) async {
+    await pumpCard(tester);
+
+    final Finder name = find.text('Super Mario Advance');
+    final Finder meta = find.text('Nintendo · 2001-03-21');
+    expect(name, findsOneWidget);
+    expect(meta, findsOneWidget);
+    expect(tester.widget<Text>(name).textAlign, TextAlign.center);
+    expect(tester.widget<Text>(meta).textAlign, TextAlign.center);
+
+    // 两者水平中线一致，即居中排布。
+    expect(tester.getCenter(name).dx, closeTo(tester.getCenter(meta).dx, 1.5));
+  });
+
+  testWidgets('游玩时长固定在封面右上角', (tester) async {
+    await pumpCard(tester);
+    expect(find.byType(PlaytimePill), findsOneWidget);
+
+    final Rect card = tester.getRect(find.byType(GameGridCard));
+    final Rect pill = tester.getRect(find.byType(PlaytimePill));
+    expect(pill.center.dy, lessThan(card.center.dy));
+    expect(pill.center.dx, greaterThan(card.center.dx));
+  });
+
+  testWidgets('不再显示收藏角标与待搜刮角标', (tester) async {
+    await pumpCard(tester);
+    expect(find.text('待搜刮'), findsNothing);
+    expect(find.byIcon(Icons.favorite), findsNothing);
+    expect(find.byIcon(Icons.favorite_border), findsNothing);
+  });
+
+  testWidgets('封面按 cover 裁切填满封面区', (tester) async {
+    final String cover = p.join(root.path, 'GBA', 'cover.png');
+    File(cover).writeAsStringSync('not-a-real-png');
+    await pumpCard(tester, coverPath: cover);
+    await tester.pump();
+
+    final Finder image = find.byType(DecodedFileImage);
+    expect(image, findsOneWidget);
+    expect(tester.widget<DecodedFileImage>(image).fit, BoxFit.cover);
+  });
+}

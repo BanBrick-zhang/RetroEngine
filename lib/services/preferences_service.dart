@@ -58,14 +58,32 @@ class PreferencesService {
   static const _showRecentCategory = 'show_recent_category';
   static const _showFavoriteCategory = 'show_favorite_category';
 
+  /// 主页面是否显示「已安装应用」分类（默认显示）。
+  static const _showAppsCategory = 'show_apps_category';
+
+  /// 网格视图每行卡片数：0 表示按屏幕宽度自动计算。
+  static const _gridColumns = 'grid_columns';
+
   /// 主页面「选项」菜单是否常驻左侧（仅显示图标，点击直接进入对应界面）。
   static const _pinnedSideMenu = 'pinned_side_menu';
+
+  /// 主界面右侧是否显示悬浮的后台任务进度竖条。
+  static const _scrapeRail = 'scrape_rail_visible';
 
   /// 是否播放背景光斑动画（关闭即「简洁模式」，省电并降低发热）。
   static const _backgroundMotion = 'background_motion';
 
   /// 主界面自定义背景图的绝对路径（为空表示使用默认背景）。
   static const _bgImagePath = 'background_image_path';
+
+  /// 自定义背景图的模糊度（0–100 百分比，0 即原图）。
+  static const _bgImageBlur = 'background_image_blur';
+
+  /// 游戏详情页同人图背景的模糊度（0–100 百分比，0 即原图）。
+  static const _detailBlur = 'detail_background_blur';
+
+  /// 配置备份的手动导出目录（为空表示使用应用默认目录）。
+  static const _exportDir = 'backup_export_dir';
 
   /// 是否减少动态效果（无障碍设置）。
   static const _reduceMotion = 'reduce_motion';
@@ -93,12 +111,17 @@ class PreferencesService {
     _motionLevel,
     _backgroundMotion,
     _bgImagePath,
+    _bgImageBlur,
+    _detailBlur,
     _reduceMotion,
     _gamepadHint,
     _gamepadBindings,
     _showRecentCategory,
     _showFavoriteCategory,
+    _showAppsCategory,
+    _gridColumns,
     _pinnedSideMenu,
+    _scrapeRail,
     _downloadCover,
     _downloadVideo,
     _overwriteDescription,
@@ -440,11 +463,33 @@ class PreferencesService {
   static Future<void> setShowFavoriteCategory(bool value) async =>
       (await _prefs).setBool(_showFavoriteCategory, value);
 
+  /// 顶部「已安装应用」分类是否显示（默认显示）。
+  static Future<bool> get showAppsCategory async =>
+      _boolOf(await _prefs, _showAppsCategory, true);
+  static Future<void> setShowAppsCategory(bool value) async =>
+      (await _prefs).setBool(_showAppsCategory, value);
+
+  /// 网格视图每行卡片数：0 表示自动。
+  static Future<int> get gridColumns async {
+    final value = _intOf(await _prefs, _gridColumns) ?? 0;
+    // 只接受合理范围，避免被外部写入的异常值撑坏布局。
+    return value < 0 || value > 8 ? 0 : value;
+  }
+
+  static Future<void> setGridColumns(int value) async =>
+      (await _prefs).setInt(_gridColumns, value);
+
   /// 主页面「选项」菜单是否常驻左侧（默认关闭，使用弹窗）。
   static Future<bool> get pinnedSideMenu async =>
       _boolOf(await _prefs, _pinnedSideMenu, false);
   static Future<void> setPinnedSideMenu(bool value) async =>
       (await _prefs).setBool(_pinnedSideMenu, value);
+
+  /// 主界面右侧是否显示后台任务进度竖条（默认显示）。
+  static Future<bool> get scrapeRailVisible async =>
+      _boolOf(await _prefs, _scrapeRail, true);
+  static Future<void> setScrapeRailVisible(bool value) async =>
+      (await _prefs).setBool(_scrapeRail, value);
 
   // ---------------------------------------------------------------------------
   // 外观 / 可读性
@@ -496,6 +541,37 @@ class PreferencesService {
       await prefs.remove(_bgImagePath);
     } else {
       await prefs.setString(_bgImagePath, value);
+    }
+  }
+
+  /// 自定义背景图模糊度（0–100 百分比），默认 60，0 表示原图不模糊。
+  static Future<double> get backgroundImageBlur async =>
+      _doubleOf(await _prefs, _bgImageBlur, 60).clamp(0.0, 100.0).toDouble();
+  static Future<void> setBackgroundImageBlur(double value) async =>
+      (await _prefs).setDouble(
+        _bgImageBlur,
+        value.clamp(0.0, 100.0).toDouble(),
+      );
+
+  /// 游戏详情页背景模糊度（0–100 百分比），默认 60，0 表示原图不模糊。
+  static Future<double> get gameDetailBlur async =>
+      _doubleOf(await _prefs, _detailBlur, 60).clamp(0.0, 100.0).toDouble();
+  static Future<void> setGameDetailBlur(double value) async =>
+      (await _prefs).setDouble(_detailBlur, value.clamp(0.0, 100.0).toDouble());
+
+  /// 配置备份的手动导出目录，null 表示使用应用默认目录。
+  static Future<String?> get backupExportDir async {
+    final value = (await _prefs).getString(_exportDir);
+    if (value == null || value.isEmpty) return null;
+    return value;
+  }
+
+  static Future<void> setBackupExportDir(String? value) async {
+    final prefs = await _prefs;
+    if (value == null || value.isEmpty) {
+      await prefs.remove(_exportDir);
+    } else {
+      await prefs.setString(_exportDir, value);
     }
   }
 

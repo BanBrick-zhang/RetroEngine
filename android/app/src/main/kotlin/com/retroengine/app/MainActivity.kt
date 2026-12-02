@@ -94,7 +94,10 @@ class MainActivity : FlutterActivity() {
                                 ?.filterIsInstance<String>()
                                 ?.toSet()
                                 ?: emptySet()
-                            result.success(listLaunchableApps(icons))
+                            // 主页「已安装应用」分类需要全部图标；直接落盘返回路径，
+                            // 避免上百张图以 Base64 走通道。
+                            val allIcons = call.argument<Boolean>("allIcons") ?: false
+                            result.success(listLaunchableApps(icons, allIcons))
                         } catch (e: Exception) {
                             result.error("list_failed", e.message, null)
                         }
@@ -175,7 +178,10 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun listLaunchableApps(iconPackages: Set<String>): List<Map<String, String?>> {
+    private fun listLaunchableApps(
+        iconPackages: Set<String>,
+        allIcons: Boolean = false
+    ): List<Map<String, String?>> {
         val pm = packageManager
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         @Suppress("DEPRECATION")
@@ -191,16 +197,23 @@ class MainActivity : FlutterActivity() {
                 pkg
             }
             val version = packageVersion(pkg)
-            val icon = if (iconPackages.contains(pkg)) {
-                iconBase64(info.loadIcon(pm))
+            val drawable = if (allIcons || iconPackages.contains(pkg)) {
+                try {
+                    info.loadIcon(pm)
+                } catch (e: Exception) {
+                    null
+                }
             } else {
                 null
             }
+            val icon = if (!allIcons) iconBase64(drawable) else null
+            val iconPath = if (allIcons) iconFile(pkg, drawable) else null
             apps[pkg] = mapOf(
                 "package" to pkg,
                 "label" to label,
                 "version" to version,
-                "icon" to icon
+                "icon" to icon,
+                "iconPath" to iconPath
             )
         }
         return apps.values.toList()
@@ -265,6 +278,34 @@ class MainActivity : FlutterActivity() {
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
             bitmap.recycle()
             Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        } catch (e: Exception) {
+            null
+        } catch (e: OutOfMemoryError) {
+            null
+        }
+    }
+
+    /**
+     * 把应用图标画成 PNG 存进缓存目录，返回绝对路径。
+     *
+     * 同名文件已存在时直接复用：图标不会每次进主页都重新编码。
+     */
+    private fun iconFile(pkg: String, drawable: Drawable?, size: Int = 144): String? {
+        if (drawable == null) return null
+        return try {
+            val dir = File(cacheDir, "app_icons").apply { mkdirs() }
+            val safeName = pkg.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            val file = File(dir, "$safeName.png")
+            if (file.exists() && file.length() > 0L) return file.absolutePath
+            val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bitmap)
+            drawable.setBounds(0, 0, size, size)
+            drawable.draw(canvas)
+            file.outputStream().use { out ->
+                bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+            }
+            bitmap.recycle()
+            file.absolutePath
         } catch (e: Exception) {
             null
         } catch (e: OutOfMemoryError) {

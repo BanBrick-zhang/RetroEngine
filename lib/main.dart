@@ -10,12 +10,15 @@ import 'screens/task_center_screen.dart';
 import 'services/background_scrape_service.dart';
 import 'services/cloud_save_service.dart';
 import 'services/favorites_service.dart';
+import 'services/library_controller.dart';
 import 'services/library_service.dart';
 import 'services/playtime_service.dart';
 import 'services/preferences_service.dart';
 import 'theme.dart';
 import 'theme_controller.dart';
 import 'widgets/app_toast.dart';
+import 'widgets/keyboard_echo.dart';
+import 'widgets/scrape_progress_rail.dart';
 
 class _MoveFocusIntent extends Intent {
   const _MoveFocusIntent(this.direction);
@@ -51,6 +54,11 @@ void main() async {
   AppTheme.reduceMotion.value = await PreferencesService.reduceMotion;
   // 主界面自定义背景图：首帧前就绪，避免先闪一下默认背景。
   AppTheme.backgroundImage.value = await PreferencesService.backgroundImage;
+  AppTheme.backgroundBlur.value = await PreferencesService.backgroundImageBlur;
+  // 详情页同人图背景的模糊度同样在首帧前就绪，进入详情页不再闪一下。
+  AppTheme.detailBlur.value = await PreferencesService.gameDetailBlur;
+  // 右侧后台任务进度条是否显示，首帧前就绪，避免开局闪一下。
+  AppTheme.scrapeRail.value = await PreferencesService.scrapeRailVisible;
   // 明暗模式 / 主题色同样要在首帧前应用，避免启动时闪一帧浅色。
   await ThemeController.instance.load(
     systemBrightness:
@@ -113,9 +121,28 @@ class _RetroEngineAppState extends State<RetroEngineApp>
         if (!mounted) return;
         setState(() => _hideCompletedBanner = true);
       });
+      // 搜刮会把封面 / 同人图 / 简介写回磁盘，全部结束后重扫一次，
+      // 主界面与详情页立刻显示新资源，不用手动刷新。
+      unawaited(_refreshLibraryAfterScrape());
     }
     _wasScrapeRunning = running;
     setState(() {});
+  }
+
+  /// 后台搜刮全部完成后重扫游戏库（后台进行，失败不影响现有列表）。
+  bool _refreshingAfterScrape = false;
+
+  Future<void> _refreshLibraryAfterScrape() async {
+    // 队列结束事件可能连续触发，避免同时跑多次全量扫描。
+    if (_refreshingAfterScrape) return;
+    if (BackgroundScrapeService.instance.status.success <= 0) return;
+    _refreshingAfterScrape = true;
+    try {
+      // 强制全量重扫：媒体文件与 toml 都变了，mtime 缓存不能沿用。
+      await LibraryController.instance.load(silent: true, incremental: false);
+    } finally {
+      _refreshingAfterScrape = false;
+    }
   }
 
   @override
@@ -208,6 +235,16 @@ class _RetroEngineAppState extends State<RetroEngineApp>
 
   void _bump() => setState(() => _revision++);
 
+  /// 游戏库主体：目录变更时靠 key 重建，顶部提示条的插入不会影响它。
+  Widget _libraryBody() {
+    return LibraryScreen(
+      key: ValueKey('library-$_revision'),
+      libraryPath: _libraryPath,
+      onReload: _bump,
+      onLibraryChanged: _onLibraryChanged,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final themeController = ThemeController.instance;
@@ -238,7 +275,8 @@ class _RetroEngineAppState extends State<RetroEngineApp>
               disableAnimations:
                   media.disableAnimations || AppTheme.reduceMotion.value,
             ),
-            child: child ?? const SizedBox.shrink(),
+            // 键盘回声条：弹出输入法时在屏幕顶部镜像当前输入内容。
+            child: KeyboardEchoHost(child: child ?? const SizedBox.shrink()),
           );
         },
         home: Shortcuts(
@@ -265,72 +303,11 @@ class _RetroEngineAppState extends State<RetroEngineApp>
                 extendBody: true,
                 backgroundColor: AppTheme.background,
                 body: AppTheme.mainBackdrop(
-                  child: _needsOnboarding == true
-                      ? OnboardingScreen(onCompleted: _finishOnboarding)
-                      : _checkingPermission
-                          ? const Center(
-                              child: GlassLoader(message: '正在检查权限…'),
-                            )
-                          : Column(
-                          children: [
-                            if (_permissionMessage != null)
-                              Container(
-                                margin: const EdgeInsets.fromLTRB(
-                                  16,
-                                  44,
-                                  16,
-                                  0,
-                                ),
-                                padding: const EdgeInsets.all(12),
-                                decoration: BoxDecoration(
-                                  color: AppTheme.warning.withValues(
-                                    alpha: 0.12,
-                                  ),
-                                  borderRadius: BorderRadius.circular(12),
-                                  border: Border.all(
-                                    color: AppTheme.warning.withValues(
-                                      alpha: 0.4,
-                                    ),
-                                  ),
-                                ),
-                                child: Row(
-                                  children: [
-                                    Icon(
-                                      Icons.warning_amber_rounded,
-                                      color: AppTheme.warning,
-                                      size: 20,
-                                    ),
-                                    const SizedBox(width: 10),
-                                    Expanded(
-                                      child: Text(
-                                        _permissionMessage!,
-                                        style: TextStyle(
-                                          color: AppTheme.textPrimary,
-                                          fontSize: 12,
-                                        ),
-                                      ),
-                                    ),
-                                    TextButton(
-                                      onPressed: () async {
-                                        await LibraryService.requestManageStorageSettings();
-                                        _recheckPermission();
-                                      },
-                                      child: const Text('去授权'),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            Builder(builder: _buildBackgroundProgress),
-                            Expanded(
-                              child: LibraryScreen(
-                                key: ValueKey('library-$_revision'),
-                                libraryPath: _libraryPath,
-                                onReload: _bump,
-                                onLibraryChanged: _onLibraryChanged,
-                              ),
-                            ),
-                          ],
-                        ),
+                  child: ValueListenableBuilder<bool>(
+                    valueListenable: AppTheme.scrapeRail,
+                    builder: (context, railEnabled, _) =>
+                        _buildHomeBody(context, railEnabled),
+                  ),
                 ),
               ),
             ),
@@ -340,134 +317,121 @@ class _RetroEngineAppState extends State<RetroEngineApp>
     );
   }
 
-  /// 后台搜刮进度条：压成一行 30px 的细条，避免在主界面顶部占掉整块空间。
+  /// 右侧悬浮进度条的宽度，以及内容层为它让出的通道宽度。
+  static const double _scrapeRailWidth = 46;
+  static const double _scrapeRailGutter = _scrapeRailWidth + 10;
+
+  /// 主界面外壳：内容层 + 右侧悬浮的后台任务进度竖条。
   ///
-  /// 必须使用调用处（MaterialApp 内部）的 [context] 打开任务中心，
-  /// 用 State 自身的 context 会取不到 Navigator，点击后没有反应。
-  Widget _buildBackgroundProgress(BuildContext context) {
-    final service = BackgroundScrapeService.instance;
-    final status = service.status;
-    if (status.total == 0) return const SizedBox.shrink();
-    if (!status.running && _hideCompletedBanner) return const SizedBox.shrink();
+  /// 进度条不再占用顶部一整行，而是像常驻选项栏那样浮在布局之上；内容层
+  /// 右侧留出一条通道，避免竖条压住最右一列的卡片。权限提示仍然贴顶部，
+  /// 因为它是一整句文字，竖排列不下。
+  Widget _buildHomeBody(BuildContext context, bool railEnabled) {
+    if (_needsOnboarding == true) {
+      return OnboardingScreen(onCompleted: _finishOnboarding);
+    }
+    if (_checkingPermission) {
+      return const Center(child: GlassLoader(message: '正在检查权限…'));
+    }
 
-    final running = status.running;
-    final hasFailure = status.failed > 0;
-    final tint = running
-        ? AppTheme.accent
-        : (hasFailure ? AppTheme.warning : AppTheme.success);
-    final percent = (status.progress * 100).round();
-    final label = running
-        ? '后台搜刮 $percent% · ${status.currentName}'
-        : '后台搜刮完成：成功 ${status.success} · 失败 ${status.failed}';
-
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 6, 16, 0),
-      child: Material(
-        color: AppTheme.palette.glassFill,
-        clipBehavior: Clip.antiAlias,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(8),
-          side: BorderSide(color: AppTheme.border.withValues(alpha: 0.6)),
-        ),
-        child: InkWell(
-          onTap: () => TaskCenterScreen.open(context),
-          child: SizedBox(
-            height: 30,
-            child: Stack(
+    final permission = _permissionMessage;
+    final railVisible = railEnabled && _progressVisible;
+    return Stack(
+      children: [
+        Positioned.fill(
+          child: Padding(
+            padding: EdgeInsets.only(
+              right: railVisible ? _scrapeRailGutter : 0,
+            ),
+            child: Column(
               children: [
-                Padding(
-                  padding: const EdgeInsets.only(left: 10, right: 2),
-                  child: Row(
-                    children: [
-                      Icon(
-                        running
-                            ? Icons.downloading
-                            : Icons.check_circle_outline,
-                        size: 13,
-                        color: tint,
-                      ),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: AppTheme.textSecondary,
-                            fontSize: 11.5,
-                          ),
-                        ),
-                      ),
-                      // 运行中直接给出「取消」，失败时给出「重试」，
-                      // 不必先点进任务中心。
-                      if (running)
-                        _bannerAction(
-                          icon: Icons.stop_circle_outlined,
-                          tooltip: '取消后台搜刮',
-                          color: AppTheme.danger,
-                          onTap: () {
-                            service.cancelAll();
-                            AppToast.show(context, '已取消排队中的任务');
-                          },
+                if (permission != null)
+                  SafeArea(
+                    bottom: false,
+                    child: _buildPermissionBanner(permission),
+                  ),
+                Expanded(
+                  child: permission != null
+                      // 提示条已经占掉状态栏位置，子页面不再重复让出顶部
+                      // 安全区，避免多出一条空白。
+                      ? MediaQuery.removePadding(
+                          context: context,
+                          removeTop: true,
+                          child: _libraryBody(),
                         )
-                      else if (hasFailure)
-                        _bannerAction(
-                          icon: Icons.refresh_rounded,
-                          tooltip: '重试失败任务',
-                          color: AppTheme.textPrimary,
-                          onTap: () {
-                            service.retryFailed();
-                            AppToast.show(context, '已重新排队失败任务');
-                          },
-                        ),
-                      _bannerAction(
-                        icon: Icons.chevron_right,
-                        tooltip: '打开任务中心',
-                        color: AppTheme.textSecondary,
-                        onTap: () => TaskCenterScreen.open(context),
-                      ),
-                    ],
-                  ),
+                      : _libraryBody(),
                 ),
-                if (running)
-                  Positioned(
-                    left: 0,
-                    right: 0,
-                    bottom: 0,
-                    child: LinearProgressIndicator(
-                      value: status.progress > 0 ? status.progress : null,
-                      minHeight: 2,
-                      backgroundColor: Colors.transparent,
-                      valueColor: AlwaysStoppedAnimation<Color>(tint),
-                    ),
-                  ),
               ],
             ),
           ),
         ),
+        if (railVisible)
+          Positioned(
+            top: 0,
+            bottom: 0,
+            right: 0,
+            child: Builder(builder: _buildScrapeRail),
+          ),
+      ],
+    );
+  }
+
+  /// 无存储权限时的提示条：贴顶部整行显示，并提供「去授权」入口。
+  Widget _buildPermissionBanner(String message) {
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 6, 16, 0),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: AppTheme.warning.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppTheme.warning.withValues(alpha: 0.4)),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.warning_amber_rounded, color: AppTheme.warning, size: 20),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              message,
+              style: TextStyle(color: AppTheme.textPrimary, fontSize: 12),
+            ),
+          ),
+          TextButton(
+            onPressed: () async {
+              await LibraryService.requestManageStorageSettings();
+              _recheckPermission();
+            },
+            child: const Text('去授权'),
+          ),
+        ],
       ),
     );
   }
 
-  /// 细条内的小图标入口：不占 48px 触摸区，避免把进度条撑高。
-  Widget _bannerAction({
-    required IconData icon,
-    required String tooltip,
-    required Color color,
-    required VoidCallback onTap,
-  }) {
-    return Tooltip(
-      message: tooltip,
-      child: InkResponse(
-        onTap: onTap,
-        radius: 14,
-        containedInkWell: false,
-        child: SizedBox(
-          width: 24,
-          height: 24,
-          child: Icon(icon, size: 15, color: color),
-        ),
-      ),
+  /// 当前是否需要展示后台任务进度（运行中，或刚结束仍在 1 秒展示期内）。
+  bool get _progressVisible {
+    final status = BackgroundScrapeService.instance.status;
+    return status.total > 0 && (status.running || !_hideCompletedBanner);
+  }
+
+  /// 右侧悬浮的后台任务进度竖条。
+  ///
+  /// 必须使用调用处的 [context] 打开任务中心，用 State 自身的 context
+  /// 取不到 Navigator，点击后没有反应。
+  Widget _buildScrapeRail(BuildContext context) {
+    final service = BackgroundScrapeService.instance;
+    if (!_progressVisible) return const SizedBox.shrink();
+    return ScrapeProgressRail(
+      status: service.status,
+      onOpenTasks: () => TaskCenterScreen.open(context),
+      onCancel: () {
+        service.cancelAll();
+        AppToast.show(context, '已取消排队中的任务');
+      },
+      onRetry: () {
+        service.retryFailed();
+        AppToast.show(context, '已重新排队失败任务');
+      },
     );
   }
 }

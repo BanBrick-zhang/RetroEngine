@@ -69,6 +69,15 @@ class LibraryCarousel extends StatefulWidget {
   /// 外部翻页控制器（手柄在网格的标题栏按钮上时也能翻页）。
   final LibraryCarouselController? controller;
 
+  /// 在首 / 尾页继续向后 / 向前翻时触发，参数为方向（+1 向后，-1 向前）。
+  ///
+  /// 库页据此切换到下一个 / 上一个标签（平台或分类），并由新视图决定
+  /// 从第一页还是最后一页开始，形成「滑到底再滑就换平台」的连续感。
+  final ValueChanged<int>? onOverflow;
+
+  /// 初始居中页：从上一个标签的末尾绕过来时传入最后一页。
+  final int initialIndex;
+
   const LibraryCarousel({
     super.key,
     required this.entries,
@@ -77,6 +86,8 @@ class LibraryCarousel extends StatefulWidget {
     this.onIndexChanged,
     this.bindings,
     this.controller,
+    this.onOverflow,
+    this.initialIndex = 0,
   });
 
   @override
@@ -89,9 +100,14 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
   static const double _cardGap = 10;
 
   /// 视口比例同时决定中间卡片宽度与两侧露出比例，由可用区域动态换算。
-  PageController _controller = PageController(viewportFraction: 0.82);
+  late PageController _controller;
   double _fraction = 0.82;
   int _index = 0;
+
+  /// 首 / 尾页继续拖动时累计的越界距离，超过阈值即交给上层切换标签。
+  double _edgePull = 0;
+  bool _overflowHandled = false;
+  static const double _overflowThreshold = 46;
 
   /// 首字母指示条内容层，用于把拖动坐标换算成字母下标。
   final GlobalKey _letterStripKey = GlobalKey();
@@ -117,11 +133,17 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
   @override
   void initState() {
     super.initState();
+    final count = widget.entries.length;
+    _index = count == 0 ? 0 : widget.initialIndex.clamp(0, count - 1);
+    _controller = PageController(
+      viewportFraction: _fraction,
+      initialPage: _index,
+    );
     _signature = _signatureOf(widget.entries);
     _attachController();
     // 首帧后预解码相邻封面，减少左右切换时图片从占位符跳出的闪烁。
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _precacheAround(0);
+      if (mounted) _precacheAround(_index);
     });
   }
 
@@ -210,10 +232,8 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
     for (final offset in const <int>[1, -1]) {
       final target = index + offset;
       if (target < 0 || target >= entries.length) continue;
-      final relative = entries[target].game.cover;
-      if (relative == null || relative.isEmpty) continue;
-      final file = File(p.join(entries[target].platform.directory, relative));
-      if (!file.existsSync()) continue;
+      final file = _coverFile(entries[target]);
+      if (file == null || !file.existsSync()) continue;
       precacheImage(
         DecodedFileImage.providerFor(
           file.path,
@@ -226,10 +246,47 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
     }
   }
 
+  /// 拖动越过首 / 尾页时切换标签。
+  ///
+  /// 通知发生在滚动位置更新过程中（布局阶段），直接回调父级 `setState`
+  /// 会触发「build 期间 markNeedsBuild」，因此统一推到帧尾执行。
+  bool _handleScrollNotification(ScrollNotification notification) {
+    if (widget.onOverflow == null) return false;
+    if (notification is ScrollStartNotification ||
+        notification is ScrollEndNotification) {
+      _edgePull = 0;
+      _overflowHandled = false;
+      return false;
+    }
+    if (notification is! OverscrollNotification || _overflowHandled) {
+      return false;
+    }
+    final metrics = notification.metrics;
+    final forward = notification.overscroll > 0;
+    final atEnd = metrics.pixels >= metrics.maxScrollExtent - 0.5;
+    final atStart = metrics.pixels <= metrics.minScrollExtent + 0.5;
+    // 只有「已经在端点还继续往后拉」才算越界，普通拖动不触发切换。
+    if ((forward && !atEnd) || (!forward && !atStart)) return false;
+    _edgePull += notification.overscroll.abs();
+    if (_edgePull < _overflowThreshold) return false;
+    _overflowHandled = true;
+    _edgePull = 0;
+    final delta = forward ? 1 : -1;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) widget.onOverflow?.call(delta);
+    });
+    return false;
+  }
+
   void _jump(int delta) {
     final count = widget.entries.length;
-    if (count <= 1) return;
-    final target = (_index + delta).clamp(0, count - 1);
+    if (count == 0) return;
+    final target = _index + delta;
+    // 已经在首 / 尾页：把「继续翻」的意思交给上层，用于切换标签。
+    if (target < 0 || target >= count) {
+      widget.onOverflow?.call(delta);
+      return;
+    }
     if (target == _index) return;
     _controller.animateToPage(
       target,
@@ -247,8 +304,7 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
     final index = _index.clamp(0, entries.length - 1);
 
     return Padding(
-      padding: EdgeInsets.fromLTRB(
-          6, 4, 6, AppTheme.bottomNavClearance + 8),
+      padding: EdgeInsets.fromLTRB(6, 4, 6, AppTheme.bottomNavClearance + 8),
       child: Column(
         children: [
           Expanded(
@@ -262,16 +318,19 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
                   focusNode: _focusNode,
                   autofocus: true,
                   onKeyEvent: _handleKeyEvent,
-                  child: PageView.builder(
-                    controller: _controller,
-                    itemCount: entries.length,
-                    allowImplicitScrolling: true,
-                    onPageChanged: (i) {
-                      setState(() => _index = i);
-                      widget.onIndexChanged?.call(i);
-                      _precacheAround(i);
-                    },
-                    itemBuilder: (context, i) => _pageItem(entries[i], i),
+                  child: NotificationListener<ScrollNotification>(
+                    onNotification: _handleScrollNotification,
+                    child: PageView.builder(
+                      controller: _controller,
+                      itemCount: entries.length,
+                      allowImplicitScrolling: true,
+                      onPageChanged: (i) {
+                        setState(() => _index = i);
+                        widget.onIndexChanged?.call(i);
+                        _precacheAround(i);
+                      },
+                      itemBuilder: (context, i) => _pageItem(entries[i], i),
+                    ),
                   ),
                 );
               },
@@ -349,8 +408,7 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
 
   Widget _gameCard(CarouselEntry entry, int index, double coverSide) {
     final game = entry.game;
-    final total = widget.entries.length;
-    // 横屏卡片边长更小，标题与角标同步收紧，避免文字把封面盖掉大半。
+    // 横屏卡片边长更小，标题同步收紧，避免文字把封面盖掉大半。
     final compact = coverSide > 0 && coverSide < 260;
     final name = _nameOf(game);
     final developer = game.developer;
@@ -359,10 +417,6 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
       if (developer != null && developer.isNotEmpty) developer,
       if (releaseDate != null && releaseDate.isNotEmpty) releaseDate,
     ].join(' · ');
-    final hasCover = game.cover != null && game.cover!.isNotEmpty;
-    final hasVideo = game.video != null && game.video!.isNotEmpty;
-    final romExists =
-        File(p.join(entry.platform.directory, game.file)).existsSync();
 
     return GlassCard(
       padding: const EdgeInsets.all(8),
@@ -405,7 +459,7 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
                 ),
               ),
             ),
-            // 底部信息层：名称、厂商与发行日期，不展示简介。
+            // 底部信息层：游戏名、开发商与发售日期，居中显示，不展示简介。
             Positioned(
               left: 0,
               right: 0,
@@ -428,12 +482,13 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
                   ),
                 ),
                 child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                  crossAxisAlignment: CrossAxisAlignment.center,
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Text(
                       name,
                       maxLines: compact ? 1 : 2,
+                      textAlign: TextAlign.center,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         color: Colors.white,
@@ -447,6 +502,7 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
                       Text(
                         meta,
                         maxLines: 1,
+                        textAlign: TextAlign.center,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           color: Colors.white.withValues(alpha: 0.86),
@@ -458,53 +514,17 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
                 ),
               ),
             ),
-            if (!hasCover)
-              const Positioned(
-                left: 12,
+            // 游玩时长固定在封面右上角；其余角标（待搜刮 / 视频 / 缺 ROM /
+            // 页码）不再显示，卡片只保留这四项信息。
+            if (_playSeconds(entry) > 0)
+              Positioned(
+                right: 12,
                 top: 12,
-                child: _Badge(text: '待搜刮'),
+                child: _Pill(
+                  icon: Icons.schedule_rounded,
+                  text: PlayTimeFormat.compact(_playSeconds(entry)),
+                ),
               ),
-            Positioned(
-              right: 12,
-              top: 12,
-              child: Row(
-                children: [
-                  if (_playSeconds(entry) > 0)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: _Pill(
-                        icon: Icons.schedule_rounded,
-                        text: PlayTimeFormat.compact(_playSeconds(entry)),
-                      ),
-                    ),
-                  if (hasVideo)
-                    const Padding(
-                      padding: EdgeInsets.only(right: 6),
-                      child: Icon(Icons.movie_outlined,
-                          size: 16, color: Colors.white),
-                    ),
-                  if (!romExists)
-                    const Padding(
-                      padding: EdgeInsets.only(right: 6),
-                      child: Icon(Icons.warning_amber_rounded,
-                          size: 16, color: Colors.white),
-                    ),
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.38),
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                    child: Text(
-                      '${index + 1}/$total',
-                      style: const TextStyle(
-                          color: Colors.white, fontSize: 11),
-                    ),
-                  ),
-                ],
-              ),
-            ),
           ],
         ),
       ),
@@ -531,7 +551,9 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
     // 当前字母变化时把它滚动到窗口中央（首尾受滚动边界约束自然靠边）。
     if (currentMarker != _centeredMarker) {
       _centeredMarker = currentMarker;
-      WidgetsBinding.instance.addPostFrameCallback((_) => _centerLetter(markers.length));
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => _centerLetter(markers.length),
+      );
     }
 
     return Center(
@@ -591,7 +613,8 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
     if (!_letterScroll.hasClients) return;
     final max = _letterScroll.position.maxScrollExtent;
     final target =
-        (_centeredMarker * _letterCellWidth - (_letterWindowWidth - _letterCellWidth) / 2)
+        (_centeredMarker * _letterCellWidth -
+                (_letterWindowWidth - _letterCellWidth) / 2)
             .clamp(0.0, max);
     _letterScroll.animateTo(
       target,
@@ -640,11 +663,18 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
     return widget.stats[key]?.playSeconds ?? 0;
   }
 
+  /// 封面文件；应用分类的封面本身就是原生写好的绝对路径。
+  File? _coverFile(CarouselEntry entry) {
+    final cover = entry.game.cover;
+    if (cover == null || cover.isEmpty) return null;
+    // '@' 开头的是虚拟平台目录（如已安装应用），不能拿来拼路径。
+    if (entry.platform.directory.startsWith('@')) return File(cover);
+    return File(p.join(entry.platform.directory, cover));
+  }
+
   Widget _cover(CarouselEntry entry, double side) {
-    final relative = entry.game.cover;
-    if (relative == null || relative.isEmpty) return _coverPlaceholder();
-    final file = File(p.join(entry.platform.directory, relative));
-    if (!file.existsSync()) return _coverPlaceholder();
+    final file = _coverFile(entry);
+    if (file == null || !file.existsSync()) return _coverPlaceholder();
 
     return DecodedFileImage(
       file.path,
@@ -658,12 +688,15 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
   }
 
   Widget _coverPlaceholder() => Container(
-        color: AppTheme.subtleFill,
-        child: Center(
-          child: Icon(Icons.gamepad_outlined,
-              size: 44, color: AppTheme.textSecondary),
-        ),
-      );
+    color: AppTheme.subtleFill,
+    child: Center(
+      child: Icon(
+        Icons.gamepad_outlined,
+        size: 44,
+        color: AppTheme.textSecondary,
+      ),
+    ),
+  );
 }
 
 /// 书柜式单页：随滚动位置在“上浮聚焦”和“下沉”之间过渡。
@@ -704,13 +737,9 @@ class _BookshelfPage extends StatelessWidget {
         // 同时降低透明度并叠一层投影，让「当前卡」与「邻卡」一眼可辨。
         // 横屏几乎不做缩放/下沉/倾斜：卡片本身已经贴着中间那张，再有明显的
         // 缩放下沉就会重新拉开间距。
-        final scale = landscape
-            ? 0.99 + 0.01 * focus
-            : 0.84 + 0.16 * focus;
+        final scale = landscape ? 0.99 + 0.01 * focus : 0.84 + 0.16 * focus;
         final dy = (landscape ? 1.0 : 12.0) * distance;
-        final opacity = landscape
-            ? 0.78 + 0.22 * focus
-            : 0.42 + 0.58 * focus;
+        final opacity = landscape ? 0.78 + 0.22 * focus : 0.42 + 0.58 * focus;
         // 沿 Y 轴做轻微 3D 倾斜，方向跟随滑动方向，增强翻页立体感。
         final rotationY = (landscape ? 0.02 : 0.12) * delta.clamp(-1.0, 1.0);
         // 失焦程度随距离增长：邻卡轻微发虚，滑动中更远的卡片明显模糊。
@@ -774,28 +803,6 @@ class _InitialMarker {
   const _InitialMarker({required this.letter, required this.index});
 }
 
-/// 封面左上角的角标。
-class _Badge extends StatelessWidget {
-  final String text;
-
-  const _Badge({required this.text});
-
-  @override
-  Widget build(BuildContext context) {
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: AppTheme.accent,
-        borderRadius: BorderRadius.all(Radius.circular(6)),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-        child: Text(text,
-            style: TextStyle(color: AppTheme.onAccent, fontSize: 11)),
-      ),
-    );
-  }
-}
-
 class _Pill extends StatelessWidget {
   final IconData icon;
   final String text;
@@ -813,8 +820,7 @@ class _Pill extends StatelessWidget {
         children: [
           Icon(icon, size: 12, color: Colors.white),
           const SizedBox(width: 4),
-          Text(text,
-              style: const TextStyle(color: Colors.white, fontSize: 11)),
+          Text(text, style: const TextStyle(color: Colors.white, fontSize: 11)),
         ],
       ),
     );

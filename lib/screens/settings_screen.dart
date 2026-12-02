@@ -15,6 +15,7 @@ import '../services/screenscraper_service.dart';
 import '../services/settings_backup_service.dart';
 import '../theme.dart';
 import '../theme_controller.dart';
+import '../widgets/accent_color_picker.dart';
 import '../widgets/app_toast.dart';
 import '../widgets/permission_dialog.dart';
 import '../widgets/settings/settings_nav.dart';
@@ -47,8 +48,17 @@ class _SettingsScreenState extends State<SettingsScreen>
   bool _showRecentCategory = true;
   bool _showFavoriteCategory = true;
 
+  /// 主页面是否显示「已安装应用」分类。
+  bool _showAppsCategory = true;
+
+  /// 网格视图每行卡片数：0 表示按屏幕宽度自动计算。
+  int _gridColumns = 0;
+
   /// 主页面「选项」菜单是否常驻左侧（仅图标）。
   bool _pinnedSideMenu = false;
+
+  /// 主界面右侧是否显示后台任务进度竖条。
+  bool _scrapeRail = true;
   MotionLevel _motion = MotionLevel.full;
   GamepadBindings _bindings = GamepadBindings.defaults;
   String _gamepadHint = 'auto';
@@ -60,6 +70,15 @@ class _SettingsScreenState extends State<SettingsScreen>
   /// 主界面自定义背景图的绝对路径；null 表示使用默认背景。
   String? _backgroundImage;
 
+  /// 自定义背景图模糊度（0–100 百分比，0 即原图）。
+  double _backgroundBlur = 60;
+
+  /// 游戏详情页同人图背景模糊度（0–100 百分比，0 即原图）。
+  double _detailBlur = 60;
+
+  /// 配置备份的手动导出目录；null 表示使用应用默认目录。
+  String? _exportDir;
+
   /// 当前分组，默认落在「游戏库」——首次配置完向导后回来最常看的状态。
   SettingsGroup _group = SettingsGroup.library;
 
@@ -69,6 +88,9 @@ class _SettingsScreenState extends State<SettingsScreen>
 
   /// 是否因缺少权限而等待用户从系统设置返回后自动继续选择目录。
   bool _pendingPick = false;
+
+  /// 为「导出目录」授权跳转系统设置后，返回时自动继续选择。
+  bool _pendingPickExport = false;
 
   @override
   void initState() {
@@ -91,9 +113,15 @@ class _SettingsScreenState extends State<SettingsScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && _pendingPick) {
+    if (state != AppLifecycleState.resumed) return;
+    if (_pendingPick) {
       _pendingPick = false;
       _resumePickLibrary();
+      return;
+    }
+    if (_pendingPickExport) {
+      _pendingPickExport = false;
+      _pickExportDir(resumed: true);
     }
   }
 
@@ -120,13 +148,19 @@ class _SettingsScreenState extends State<SettingsScreen>
     final renameMedia = await PreferencesService.renameMediaOnSave;
     final showRecent = await PreferencesService.showRecentCategory;
     final showFavorite = await PreferencesService.showFavoriteCategory;
+    final showApps = await PreferencesService.showAppsCategory;
+    final gridColumns = await PreferencesService.gridColumns;
     final pinnedSideMenu = await PreferencesService.pinnedSideMenu;
+    final scrapeRail = await PreferencesService.scrapeRailVisible;
     final motion = MotionLevel.fromId(await PreferencesService.motionLevel);
     final bindings = await GamepadBindingService.instance.load();
     final gamepadHint = await PreferencesService.gamepadHint;
     final translateKey = await PreferencesService.translateKey;
     final videoDelay = await PreferencesService.videoAutoPlayDelay;
     final backgroundImage = await PreferencesService.backgroundImage;
+    final backgroundBlur = await PreferencesService.backgroundImageBlur;
+    final detailBlur = await PreferencesService.gameDetailBlur;
+    final exportDir = await PreferencesService.backupExportDir;
     if (!mounted) return;
     // 偏好是权威值：以它为准，避免全局状态与设置页展示不一致。
     ThemeController.instance.motionLevel = motion;
@@ -147,15 +181,24 @@ class _SettingsScreenState extends State<SettingsScreen>
       _renameMedia = renameMedia;
       _showRecentCategory = showRecent;
       _showFavoriteCategory = showFavorite;
+      _showAppsCategory = showApps;
+      _gridColumns = gridColumns;
       _pinnedSideMenu = pinnedSideMenu;
+      _scrapeRail = scrapeRail;
       _motion = motion;
       _bindings = bindings;
       _gamepadHint = gamepadHint;
       _videoDelay = videoDelay;
       _backgroundImage = backgroundImage;
+      _backgroundBlur = backgroundBlur;
+      _detailBlur = detailBlur;
+      _exportDir = exportDir;
     });
-    // 背景图是全局状态，由主界面背景直接监听，改完立即生效。
+    // 背景图与模糊度是全局状态，由主界面 / 详情页背景直接监听，改完立即生效。
     AppTheme.backgroundImage.value = backgroundImage;
+    AppTheme.backgroundBlur.value = backgroundBlur;
+    AppTheme.detailBlur.value = detailBlur;
+    AppTheme.scrapeRail.value = scrapeRail;
   }
 
   @override
@@ -354,13 +397,13 @@ class _SettingsScreenState extends State<SettingsScreen>
     );
   }
 
-  /// 游戏库相关设置默认展开，减少每次进入后还要手动点开折叠卡片的操作。
+  /// 游戏库相关设置。默认折叠：分组里两张卡片都展开时一屏放不下，
+  /// 需要滚动才能看全，折叠后首屏能同时看到两个入口。
   Widget _libraryCard() {
     return GlassExpansionCard(
       key: const ValueKey('settings-library'),
       title: '游戏库',
       icon: Icons.folder_shared_outlined,
-      initiallyExpanded: true,
       children: [
         Container(
           width: double.infinity,
@@ -459,7 +502,6 @@ class _SettingsScreenState extends State<SettingsScreen>
       key: const ValueKey('settings-storage'),
       title: '存储分析',
       icon: Icons.pie_chart_outline_rounded,
-      initiallyExpanded: true,
       children: [
         Row(
           children: [
@@ -541,7 +583,14 @@ class _SettingsScreenState extends State<SettingsScreen>
                 option,
                 controller.accent.toARGB32() == option.color.toARGB32(),
               ),
+            // 预设之外的颜色走色盘自选：任意色值都能作为主题色。
+            _customAccentChip(!controller.accentIsPreset),
           ],
+        ),
+        const SizedBox(height: 6),
+        Text(
+          '当前：${controller.accentLabel}',
+          style: TextStyle(color: AppTheme.textSecondary, fontSize: 11),
         ),
         const SizedBox(height: 16),
         _appearanceLabel('字体大小'),
@@ -560,6 +609,34 @@ class _SettingsScreenState extends State<SettingsScreen>
                 },
               ),
           ],
+        ),
+        const SizedBox(height: 16),
+        _appearanceLabel('网格每行卡片数'),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final option in const <int, String>{
+              0: '自动',
+              4: '4×2',
+              5: '5×3',
+              6: '6×3',
+            }.entries)
+              GlassChip(
+                label: option.value,
+                selected: _gridColumns == option.key,
+                onTap: () {
+                  setState(() => _gridColumns = option.key);
+                  PreferencesService.setGridColumns(option.key);
+                },
+              ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        Text(
+          '「4×2」表示每行 4 张，可见行数由屏幕高度自动决定',
+          style: TextStyle(color: AppTheme.textSecondary, fontSize: 11),
         ),
         const SizedBox(height: 6),
         _appearanceLabel('手柄按键提示'),
@@ -597,6 +674,12 @@ class _SettingsScreenState extends State<SettingsScreen>
           (v) => setState(() => _showFavoriteCategory = v),
           (v) => PreferencesService.setShowFavoriteCategory(v),
         ),
+        _switchTile(
+          '顶部显示「已安装应用」分类',
+          _showAppsCategory,
+          (v) => setState(() => _showAppsCategory = v),
+          (v) => PreferencesService.setShowAppsCategory(v),
+        ),
         const SizedBox(height: 16),
         _appearanceLabel('主页面选项菜单'),
         _switchTile(
@@ -605,6 +688,13 @@ class _SettingsScreenState extends State<SettingsScreen>
           (v) => setState(() => _pinnedSideMenu = v),
           (v) => PreferencesService.setPinnedSideMenu(v),
         ),
+        const SizedBox(height: 16),
+        _appearanceLabel('后台任务提示'),
+        _switchTile('右侧显示搜刮进度条', _scrapeRail, (v) {
+          // 同步全局状态：回到主界面立刻生效，不用等下一次搜刮。
+          setState(() => _scrapeRail = v);
+          AppTheme.scrapeRail.value = v;
+        }, (v) => PreferencesService.setScrapeRailVisible(v)),
         const SizedBox(height: 16),
         _appearanceLabel('主界面背景图'),
         const SizedBox(height: 8),
@@ -649,6 +739,94 @@ class _SettingsScreenState extends State<SettingsScreen>
                 label: const Text('恢复默认'),
               ),
           ],
+        ),
+        // 没有自定义背景图时，模糊度没有意义，不占空间。
+        if (_backgroundImage != null) ...[
+          const SizedBox(height: 12),
+          _blurRow(
+            label: '模糊度',
+            value: _backgroundBlur,
+            hint: '0% 为原图（不模糊），建议 40%–70% 兼顾氛围与可读性',
+            onChanged: (value) {
+              // 先写全局 notifier：回主界面即可看到效果，不必等松手。
+              setState(() => _backgroundBlur = value);
+              AppTheme.backgroundBlur.value = value;
+            },
+            onChangeEnd: PreferencesService.setBackgroundImageBlur,
+          ),
+        ],
+        const SizedBox(height: 12),
+        _blurRow(
+          label: '详情页背景',
+          value: _detailBlur,
+          hint: '游戏详情页用该游戏同人图铺底，0% 为原图；没有同人图时不生效',
+          onChanged: (value) {
+            setState(() => _detailBlur = value);
+            AppTheme.detailBlur.value = value;
+          },
+          onChangeEnd: PreferencesService.setGameDetailBlur,
+        ),
+      ],
+    );
+  }
+
+  /// 模糊度滑块行：主界面背景与详情页背景共用同一套外观与交互。
+  Widget _blurRow({
+    required String label,
+    required double value,
+    required String hint,
+    required ValueChanged<double> onChanged,
+    required ValueChanged<double> onChangeEnd,
+  }) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Text(
+              label,
+              style: TextStyle(color: AppTheme.textPrimary, fontSize: 13),
+            ),
+            Expanded(
+              child: SliderTheme(
+                data: SliderThemeData(
+                  trackHeight: 3,
+                  activeTrackColor: AppTheme.accent,
+                  inactiveTrackColor: AppTheme.border,
+                  thumbColor: AppTheme.accent,
+                  overlayShape: const RoundSliderOverlayShape(
+                    overlayRadius: 14,
+                  ),
+                ),
+                child: Slider(
+                  value: value.clamp(0, 100),
+                  max: 100,
+                  divisions: 100,
+                  label: '${value.round()}%',
+                  onChanged: onChanged,
+                  onChangeEnd: onChangeEnd,
+                ),
+              ),
+            ),
+            SizedBox(
+              width: 44,
+              child: Text(
+                '${value.round()}%',
+                textAlign: TextAlign.end,
+                style: TextStyle(
+                  color: AppTheme.textPrimary,
+                  fontSize: 12,
+                  fontFeatures: const <FontFeature>[
+                    FontFeature.tabularFigures(),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+        Text(
+          hint,
+          style: TextStyle(color: AppTheme.textSecondary, fontSize: 11),
         ),
       ],
     );
@@ -896,13 +1074,92 @@ class _SettingsScreenState extends State<SettingsScreen>
             ),
           ],
         ),
+        const SizedBox(height: 14),
+        _sectionLabel('导出目录'),
+        Row(
+          children: [
+            Icon(
+              Icons.folder_outlined,
+              size: 16,
+              color: AppTheme.textSecondary,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                _exportDir ?? '应用默认目录（文档 / retroengine_exports）',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: _exportDir == null
+                      ? AppTheme.textSecondary
+                      : AppTheme.textPrimary,
+                  fontSize: 12,
+                  height: 1.4,
+                ),
+              ),
+            ),
+            const SizedBox(width: 6),
+            TextButton(
+              onPressed: _pickExportDir,
+              child: Text(_exportDir == null ? '选择' : '更改'),
+            ),
+            if (_exportDir != null)
+              IconButton(
+                tooltip: '恢复默认目录',
+                iconSize: 18,
+                color: AppTheme.textSecondary,
+                icon: const Icon(Icons.restart_alt),
+                onPressed: _clearExportDir,
+              ),
+          ],
+        ),
       ],
     );
   }
 
+  /// 选择配置导出目录（走系统存储授权，与游戏库目录选择同一套流程）。
+  Future<void> _pickExportDir({bool resumed = false}) async {
+    if (!resumed) {
+      final access = await ensureStorageAccessPrompt(
+        context,
+        isMounted: () => mounted,
+      );
+      if (!mounted) return;
+      if (access == StorageAccessPrompt.openedSettings) {
+        // 从系统设置返回后由生命周期回调继续，避免对话框随页面一起消失。
+        _pendingPickExport = true;
+        return;
+      }
+      if (access != StorageAccessPrompt.granted) return;
+    }
+
+    final initial = _exportDir ?? await LibraryService.defaultRoot();
+    if (!mounted) return;
+    final path = await Navigator.of(context).push<String>(
+      AppPageRoute(
+        builder: (_) =>
+            FileBrowserScreen(initialPath: initial, title: '选择导出目录'),
+      ),
+    );
+    if (path == null || !mounted) return;
+    await PreferencesService.setBackupExportDir(path);
+    if (!mounted) return;
+    setState(() => _exportDir = path);
+    _showMessage('导出目录已设为：$path');
+  }
+
+  Future<void> _clearExportDir() async {
+    await PreferencesService.setBackupExportDir(null);
+    if (!mounted) return;
+    setState(() => _exportDir = null);
+    _showMessage('已恢复默认导出目录');
+  }
+
   Future<void> _exportSettings() async {
     try {
-      final path = await SettingsBackupService.exportToFile();
+      final path = await SettingsBackupService.exportToFile(
+        directory: _exportDir,
+      );
       if (!mounted) return;
       await showDialog<void>(
         context: context,
@@ -1107,6 +1364,86 @@ class _SettingsScreenState extends State<SettingsScreen>
     );
   }
 
+  /// 自定义主题色入口：圆形色环 + 「自定义」，点击打开色盘。
+  Widget _customAccentChip(bool selected) {
+    final controller = ThemeController.instance;
+    final foreground = selected ? AppTheme.onAccent : AppTheme.textSecondary;
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(30),
+        onTap: _pickCustomAccent,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(
+            color: selected ? AppTheme.accent : AppTheme.palette.glassFill,
+            borderRadius: BorderRadius.circular(30),
+            border: Border.all(
+              color: selected ? AppTheme.accent : AppTheme.border,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 14,
+                height: 14,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  // 未选中时画一圈彩虹，提示这里可以选任意颜色。
+                  gradient: selected
+                      ? null
+                      : const SweepGradient(
+                          colors: <Color>[
+                            Color(0xFFFF3B30),
+                            Color(0xFFFFCC00),
+                            Color(0xFF34C759),
+                            Color(0xFF32ADE6),
+                            Color(0xFF5856D6),
+                            Color(0xFFAF52DE),
+                            Color(0xFFFF3B30),
+                          ],
+                        ),
+                  color: selected ? controller.accent : null,
+                  border: Border.all(
+                    color: selected
+                        ? AppTheme.onAccent.withValues(alpha: 0.4)
+                        : Colors.transparent,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              Text(
+                '自定义',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                  color: foreground,
+                ),
+              ),
+              if (selected) ...[
+                const SizedBox(width: 4),
+                Icon(Icons.check_rounded, size: 16, color: foreground),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 打开色盘选择任意主题色，确认后立即生效并持久化。
+  Future<void> _pickCustomAccent() async {
+    final controller = ThemeController.instance;
+    final picked = await showAccentColorPicker(
+      context,
+      initial: controller.accent,
+    );
+    if (picked == null || !mounted) return;
+    await controller.setAccent(picked);
+    if (mounted) setState(() {});
+  }
+
   Widget _accountCard() {
     return GlassExpansionCard(
       key: const ValueKey('settings-scraper'),
@@ -1115,10 +1452,7 @@ class _SettingsScreenState extends State<SettingsScreen>
       children: [
         Text(
           '需自行在 screenscraper.fr 注册开发者账号（免费）。',
-          style: TextStyle(
-            color: AppTheme.textSecondary,
-            fontSize: 12,
-          ),
+          style: TextStyle(color: AppTheme.textSecondary, fontSize: 12),
         ),
         const SizedBox(height: 12),
         TextField(
@@ -1236,10 +1570,7 @@ class _SettingsScreenState extends State<SettingsScreen>
       children: [
         Text(
           '在 apihz.cn 用户中心获取通讯密钥后填入。',
-          style: TextStyle(
-            color: AppTheme.textSecondary,
-            fontSize: 12,
-          ),
+          style: TextStyle(color: AppTheme.textSecondary, fontSize: 12),
         ),
         const SizedBox(height: 12),
         TextField(
@@ -1273,73 +1604,30 @@ class _SettingsScreenState extends State<SettingsScreen>
       title: '搜刮选项',
       icon: Icons.tune,
       children: [
-        Row(
-          children: [
-            Icon(
-              Icons.translate_outlined,
-              size: 18,
-              color: AppTheme.textSecondary,
-            ),
-            const SizedBox(width: 10),
-            Text(
-              '首选语言',
-              style: TextStyle(color: AppTheme.textPrimary, fontSize: 14),
-            ),
-            const Spacer(),
-            DropdownButton<String>(
-              value: _language ?? 'en',
-              dropdownColor: AppTheme.surface,
-              style: TextStyle(color: AppTheme.textPrimary),
-              underline: const SizedBox(),
-              items: const <DropdownMenuItem<String>>[
-                DropdownMenuItem(value: 'zh', child: Text('中文')),
-                DropdownMenuItem(value: 'en', child: Text('English')),
-                DropdownMenuItem(value: 'ja', child: Text('日本語')),
+        // 两个下拉项并排：各占一半宽度，窄屏（卡片宽度不足）时自动落成单列。
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final sideBySide = constraints.maxWidth >= 420;
+            final language = _languageRow();
+            final video = _videoDelayRow();
+            if (!sideBySide) {
+              return Column(
+                children: [language, const SizedBox(height: 6), video],
+              );
+            }
+            return Row(
+              children: [
+                Expanded(child: language),
+                const SizedBox(width: 12),
+                Expanded(child: video),
               ],
-              onChanged: (value) {
-                if (value == null) return;
-                setState(() => _language = value);
-                PreferencesService.setLanguage(value);
-              },
-            ),
-          ],
-        ),
-        const SizedBox(height: 8),
-        Row(
-          children: [
-            Icon(
-              Icons.play_circle_outline,
-              size: 18,
-              color: AppTheme.textSecondary,
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                '视频自动播放',
-                style: TextStyle(color: AppTheme.textPrimary, fontSize: 14),
-              ),
-            ),
-            DropdownButton<int>(
-              value: _videoDelay,
-              dropdownColor: AppTheme.surface,
-              style: TextStyle(color: AppTheme.textPrimary),
-              underline: const SizedBox(),
-              items: const <DropdownMenuItem<int>>[
-                DropdownMenuItem(value: 0, child: Text('不自动播放')),
-                DropdownMenuItem(value: 2, child: Text('2 秒后')),
-                DropdownMenuItem(value: 5, child: Text('5 秒后')),
-              ],
-              onChanged: (value) {
-                if (value == null) return;
-                setState(() => _videoDelay = value);
-                PreferencesService.setVideoAutoPlayDelay(value);
-              },
-            ),
-          ],
+            );
+          },
         ),
         const SizedBox(height: 12),
         _sectionLabel('搜刮内容（未勾选的字段不会被下载/写入）'),
-        ..._scrapeTiles(),
+        // 字段较多，双列排布把 11 行压到 6 行，避免一屏只看到几个勾选项。
+        _scrapeFieldGrid(),
         const SizedBox(height: 12),
         _sectionLabel('保存'),
         _switchTile(
@@ -1364,6 +1652,80 @@ class _SettingsScreenState extends State<SettingsScreen>
     );
   }
 
+  /// 首选语言（紧凑行，供双列排布复用）。
+  Widget _languageRow() {
+    return Row(
+      children: [
+        Icon(Icons.translate_outlined, size: 18, color: AppTheme.textSecondary),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            '首选语言',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(color: AppTheme.textPrimary, fontSize: 13),
+          ),
+        ),
+        DropdownButton<String>(
+          value: _language ?? 'en',
+          isDense: true,
+          dropdownColor: AppTheme.surface,
+          style: TextStyle(color: AppTheme.textPrimary, fontSize: 13),
+          underline: const SizedBox(),
+          items: const <DropdownMenuItem<String>>[
+            DropdownMenuItem(value: 'zh', child: Text('中文')),
+            DropdownMenuItem(value: 'en', child: Text('English')),
+            DropdownMenuItem(value: 'ja', child: Text('日本語')),
+          ],
+          onChanged: (value) {
+            if (value == null) return;
+            setState(() => _language = value);
+            PreferencesService.setLanguage(value);
+          },
+        ),
+      ],
+    );
+  }
+
+  /// 视频自动播放（紧凑行，供双列排布复用）。
+  Widget _videoDelayRow() {
+    return Row(
+      children: [
+        Icon(
+          Icons.play_circle_outline,
+          size: 18,
+          color: AppTheme.textSecondary,
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            '视频自动播放',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(color: AppTheme.textPrimary, fontSize: 13),
+          ),
+        ),
+        DropdownButton<int>(
+          value: _videoDelay,
+          isDense: true,
+          dropdownColor: AppTheme.surface,
+          style: TextStyle(color: AppTheme.textPrimary, fontSize: 13),
+          underline: const SizedBox(),
+          items: const <DropdownMenuItem<int>>[
+            DropdownMenuItem(value: 0, child: Text('不自动播放')),
+            DropdownMenuItem(value: 2, child: Text('2 秒后')),
+            DropdownMenuItem(value: 5, child: Text('5 秒后')),
+          ],
+          onChanged: (value) {
+            if (value == null) return;
+            setState(() => _videoDelay = value);
+            PreferencesService.setVideoAutoPlayDelay(value);
+          },
+        ),
+      ],
+    );
+  }
+
   Widget _sectionLabel(String text) {
     return Padding(
       padding: const EdgeInsets.only(top: 4, bottom: 2),
@@ -1378,43 +1740,84 @@ class _SettingsScreenState extends State<SettingsScreen>
     );
   }
 
-  List<Widget> _scrapeTiles() => ResourceFields.all
-      .map(
-        (field) => _checkTile(
-          field,
-          checked: _scrapeFields.contains(field),
-          onChanged: (value) {
-            final next = <String>{..._scrapeFields};
-            if (value) {
-              next.add(field);
-            } else {
-              next.remove(field);
-            }
-            setState(() => _scrapeFields = next);
-            PreferencesService.setScrapeFields(next);
-          },
-        ),
-      )
-      .toList();
-
-  Widget _checkTile(
-    String field, {
-    required bool checked,
-    required ValueChanged<bool> onChanged,
-  }) {
-    return CheckboxListTile(
-      value: checked,
-      dense: true,
-      visualDensity: VisualDensity.compact,
-      contentPadding: EdgeInsets.zero,
-      controlAffinity: ListTileControlAffinity.leading,
-      activeColor: AppTheme.accent,
-      title: Text(
-        ResourceFields.labelOf(field),
-        style: TextStyle(color: AppTheme.textPrimary, fontSize: 13),
-      ),
-      onChanged: (value) => onChanged(value ?? false),
+  /// 搜刮字段的勾选网格：宽卡片两列、窄屏单列。
+  ///
+  /// 逐行 `Row` 手动分栏（而不是 `GridView`）：卡片高度由内容决定，
+  /// 不会因为 `GridView` 需要固定 `shrinkWrap` 高度而出现布局抖动。
+  Widget _scrapeFieldGrid() {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final columns = constraints.maxWidth >= 420 ? 2 : 1;
+        final fields = ResourceFields.all;
+        final rows = <Widget>[];
+        for (var i = 0; i < fields.length; i += columns) {
+          rows.add(
+            Row(
+              children: [
+                for (var column = 0; column < columns; column++) ...[
+                  if (column > 0) const SizedBox(width: 6),
+                  Expanded(
+                    child: (i + column) < fields.length
+                        ? _fieldCheckTile(fields[i + column])
+                        : const SizedBox.shrink(),
+                  ),
+                ],
+              ],
+            ),
+          );
+        }
+        return Column(children: rows);
+      },
     );
+  }
+
+  /// 单个字段勾选：整行可点，勾选框只负责显示，避免和 `InkWell` 抢手势。
+  Widget _fieldCheckTile(String field) {
+    final checked = _scrapeFields.contains(field);
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(8),
+        onTap: () => _toggleScrapeField(field, !checked),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
+          child: Row(
+            children: [
+              IgnorePointer(
+                child: Checkbox(
+                  value: checked,
+                  onChanged: (_) {},
+                  visualDensity: VisualDensity.compact,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  activeColor: AppTheme.accent,
+                  side: BorderSide(color: AppTheme.border),
+                ),
+              ),
+              const SizedBox(width: 2),
+              Expanded(
+                child: Text(
+                  ResourceFields.labelOf(field),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: AppTheme.textPrimary, fontSize: 12.5),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _toggleScrapeField(String field, bool value) {
+    final next = <String>{..._scrapeFields};
+    if (value) {
+      next.add(field);
+    } else {
+      next.remove(field);
+    }
+    setState(() => _scrapeFields = next);
+    PreferencesService.setScrapeFields(next);
   }
 
   Widget _switchTile(
