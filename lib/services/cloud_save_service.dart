@@ -153,7 +153,8 @@ class CloudSaveService extends ChangeNotifier {
     for (final folder in folders) {
       final local = await _scanLocal(folder);
       if (local.isEmpty) continue;
-      final baseline = _snapshots[folder.id] ?? const <String, CloudFileSnapshot>{};
+      final baseline =
+          _snapshots[folder.id] ?? const <String, CloudFileSnapshot>{};
       for (final entry in local.entries) {
         final snapshot = baseline[entry.key];
         if (snapshot == null) return true;
@@ -380,14 +381,14 @@ class CloudSaveService extends ChangeNotifier {
     var relativePaths = <String>{
       ...localFiles.keys,
       ...remoteFiles.keys,
-    }.toList()
-      ..sort();
+    }.toList()..sort();
 
     // 映射优先：用户在映射里勾选的文件就是这个游戏在这台设备上的存档。
     final bindingFiles = binding?.filesFor(folder.id).toSet();
     if (bindingFiles != null && bindingFiles.isNotEmpty) {
-      relativePaths =
-          relativePaths.where((path) => bindingFiles.contains(path)).toList();
+      relativePaths = relativePaths
+          .where((path) => bindingFiles.contains(path))
+          .toList();
       if (relativePaths.isEmpty) {
         _log('「${folder.label}」没有映射到「$gameName」的存档文件');
         _currentFile = '';
@@ -409,8 +410,10 @@ class CloudSaveService extends ChangeNotifier {
     _total = relativePaths.length;
     _completed = 0;
     notifyListeners();
-    _log('「${folder.label}」发现 ${localFiles.length} 个本地文件、'
-        '${remoteFiles.length} 个云端文件');
+    _log(
+      '「${folder.label}」发现 ${localFiles.length} 个本地文件、'
+      '${remoteFiles.length} 个云端文件',
+    );
 
     final createdRemoteDirs = <String>{};
     _batch = _BackupBatch();
@@ -492,7 +495,11 @@ class CloudSaveService extends ChangeNotifier {
     if (local == null && remote != null) {
       if (mode == SyncMode.upload) return;
       await _download(
-          client: client, folder: folder, relative: relative, remote: remote);
+        client: client,
+        folder: folder,
+        relative: relative,
+        remote: remote,
+      );
       return;
     }
 
@@ -544,7 +551,11 @@ class CloudSaveService extends ChangeNotifier {
       } else {
         if (mode == SyncMode.upload) return;
         await _download(
-            client: client, folder: folder, relative: relative, remote: remote);
+          client: client,
+          folder: folder,
+          relative: relative,
+          remote: remote,
+        );
       }
       return;
     }
@@ -553,7 +564,9 @@ class CloudSaveService extends ChangeNotifier {
       _conflicts++;
       _log('$relative：本地与云端均已修改', failed: true);
       // 记录到冲突中心，用户事后可以在那里看到两端差异并改选处理方式。
-      unawaited(ConflictCenter.instance.record(SaveConflict(
+      unawaited(
+        ConflictCenter.instance.record(
+          SaveConflict(
         id: '${folder.id}|$relative',
         folderId: folder.id,
         folderLabel: folder.label,
@@ -563,7 +576,9 @@ class CloudSaveService extends ChangeNotifier {
         localSize: local.size,
         remoteSize: remote.size,
         detectedAtMs: DateTime.now().millisecondsSinceEpoch,
-      )));
+          ),
+        ),
+      );
       switch (policy) {
         case ConflictPolicy.preferLocal:
           if (mode == SyncMode.download) return;
@@ -582,7 +597,8 @@ class CloudSaveService extends ChangeNotifier {
               client: client,
               folder: folder,
               relative: relative,
-              remote: remote);
+            remote: remote,
+          );
           break;
         case ConflictPolicy.keepBoth:
           if (mode == SyncMode.download) {
@@ -590,7 +606,8 @@ class CloudSaveService extends ChangeNotifier {
                 client: client,
                 folder: folder,
                 relative: relative,
-                remote: remote);
+              remote: remote,
+            );
             break;
           }
           final stamp = _timestamp();
@@ -631,7 +648,11 @@ class CloudSaveService extends ChangeNotifier {
     if (remoteChanged) {
       if (mode == SyncMode.upload) return;
       await _download(
-          client: client, folder: folder, relative: relative, remote: remote);
+        client: client,
+        folder: folder,
+        relative: relative,
+        remote: remote,
+      );
       return;
     }
   }
@@ -663,14 +684,18 @@ class CloudSaveService extends ChangeNotifier {
     required String relative,
     required WebDavEntry remote,
   }) async {
-    final localPath = p.joinAll(<String>[folder.localPath, ...relative.split('/')]);
+    final localPath = p.joinAll(<String>[
+      folder.localPath,
+      ...relative.split('/'),
+    ]);
     final file = File(localPath);
     if (await file.exists()) {
       await _backupLocal(folder, relative, file, _batch);
     }
     await file.parent.create(recursive: true);
     final bytes = await client.download(
-        _joinRemote(client.folderPath(folder.remoteName), relative));
+      _joinRemote(client.folderPath(folder.remoteName), relative),
+    );
     // 服务端声明了大小却对不上，说明下载被截断：宁可失败也不写坏存档。
     if (remote.size > 0 && bytes.length != remote.size) {
       throw WebDavException(
@@ -705,8 +730,9 @@ class CloudSaveService extends ChangeNotifier {
         if (entity is! File) continue;
         final name = p.basename(entity.path);
         if (!EmulatorSaveService.matchFile(folder, name)) continue;
-        final relative =
-            p.relative(entity.path, from: folder.localPath).replaceAll('\\', '/');
+        final relative = p
+            .relative(entity.path, from: folder.localPath)
+            .replaceAll('\\', '/');
         try {
           final stat = await entity.stat();
           result[relative] = _LocalFile(
@@ -763,7 +789,8 @@ class CloudSaveService extends ChangeNotifier {
     }
 
     // 单游戏同步只更新该游戏的快照，其余文件沿用旧基线，避免丢掉冲突判断依据。
-    final partial = (matcher != null) || (allowed != null && allowed.isNotEmpty);
+    final partial =
+        (matcher != null) || (allowed != null && allowed.isNotEmpty);
     final snaps = partial
         ? <String, CloudFileSnapshot>{...?_snapshots[folder.id]}
         : <String, CloudFileSnapshot>{};
@@ -816,8 +843,9 @@ class CloudSaveService extends ChangeNotifier {
   Future<void> _saveSnapshots() async {
     final data = <String, Map<String, Map<String, dynamic>>>{};
     _snapshots.forEach((folderId, files) {
-      data[folderId] = files.map((relative, snapshot) =>
-          MapEntry(relative, snapshot.toJson()));
+      data[folderId] = files.map(
+        (relative, snapshot) => MapEntry(relative, snapshot.toJson()),
+      );
     });
     await PreferencesService.setCloudSaveSnapshots(jsonEncode(data));
   }
@@ -866,12 +894,9 @@ class CloudSaveService extends ChangeNotifier {
             .toIso8601String()
             .replaceAll(':', '-')
             .replaceAll('.', '-');
-        final base = Directory(p.join(
-          documents.path,
-          'cloud_save_backups',
-          folder.id,
-          stamp,
-        ));
+        final base = Directory(
+          p.join(documents.path, 'cloud_save_backups', folder.id, stamp),
+        );
         await base.create(recursive: true);
         batch.dirPath = base.path;
       }
@@ -901,7 +926,8 @@ class CloudSaveService extends ChangeNotifier {
     try {
       final documents = await getApplicationDocumentsDirectory();
       final dir = Directory(
-          p.join(documents.path, 'cloud_save_backups', folder.id));
+        p.join(documents.path, 'cloud_save_backups', folder.id),
+      );
       if (!await dir.exists()) return <Directory>[];
       final batches = await dir
           .list(followLinks: false)
@@ -929,8 +955,9 @@ class CloudSaveService extends ChangeNotifier {
       )) {
         if (entity is! File) continue;
         final relative = p.relative(entity.path, from: backup.path);
-        final target =
-            File(p.joinAll(<String>[folder.localPath, ...relative.split(p.separator)]));
+        final target = File(
+          p.joinAll(<String>[folder.localPath, ...relative.split(p.separator)]),
+        );
         if (await target.exists()) {
           await _backupLocal(folder, relative, target, batch);
         }
@@ -941,10 +968,7 @@ class CloudSaveService extends ChangeNotifier {
       _log('已从备份恢复 $count 个文件到「${folder.label}」');
       notifyListeners();
       // 覆盖前的快照可用于撤销：调用方拿它再恢复一次即可回滚。
-      return CloudRestoreResult(
-        count: count,
-        snapshotPath: batch.dirPath,
-      );
+      return CloudRestoreResult(count: count, snapshotPath: batch.dirPath);
     } catch (e) {
       _log('恢复备份失败：${_friendlyError(e)}', failed: true);
       return CloudRestoreResult(count: count, error: _friendlyError(e));
@@ -989,6 +1013,13 @@ class CloudSaveService extends ChangeNotifier {
   /// 某目录的存档快照时间线（最新在前）。
   Future<List<SaveSnapshot>> listSnapshots(CloudSaveFolder folder) =>
       SnapshotService.instance.list(folder.id);
+
+  /// 删除单个本地快照（只清理历史记录，不触碰本地与云端实际存档）。
+  Future<void> deleteSnapshot(SaveSnapshot snapshot) async {
+    await SnapshotService.instance.delete(snapshot);
+    _log('已删除快照 ${snapshot.id}');
+    notifyListeners();
+  }
 
   /// 手动创建一次快照（例如「同步前先手动存一个点」）。
   Future<SaveSnapshot?> createSnapshot(
@@ -1121,10 +1152,12 @@ class CloudSaveService extends ChangeNotifier {
 
   static String _timestamp() {
     final now = DateTime.now();
-    final date = '${now.year}'
+    final date =
+        '${now.year}'
         '${now.month.toString().padLeft(2, '0')}'
         '${now.day.toString().padLeft(2, '0')}';
-    final time = '${now.hour.toString().padLeft(2, '0')}'
+    final time =
+        '${now.hour.toString().padLeft(2, '0')}'
         '${now.minute.toString().padLeft(2, '0')}'
         '${now.second.toString().padLeft(2, '0')}';
     return '$date-$time';

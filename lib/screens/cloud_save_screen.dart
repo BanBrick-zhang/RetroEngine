@@ -11,6 +11,7 @@ import '../services/emulator_save_service.dart';
 import '../services/library_service.dart';
 import '../services/preferences_service.dart';
 import '../services/save_archive_service.dart';
+import '../services/webdav_service.dart';
 import '../theme.dart';
 import '../widgets/a11y.dart';
 import '../widgets/app_toast.dart';
@@ -155,8 +156,9 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
       await PreferencesService.setWebdavUsername(user);
       // 密码写入 Keystore 保护的加密存储，失败时必须让用户知道没存上。
       await PreferencesService.setWebdavPassword(_passwordController.text);
-      await PreferencesService
-          .setWebdavRoot(root.isEmpty ? 'RetroEngine' : root);
+      await PreferencesService.setWebdavRoot(
+        root.isEmpty ? 'RetroEngine' : root,
+      );
     } catch (e) {
       debugPrint('[CloudSave] 保存 WebDAV 配置失败：$e');
       if (!mounted) return;
@@ -229,8 +231,11 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
           .map((f) => EmulatorSaveService.canonicalPath(f.localPath))
           .toSet();
       final added = detected
-          .where((folder) => !existingPaths
-              .contains(EmulatorSaveService.canonicalPath(folder.localPath)))
+          .where(
+            (folder) => !existingPaths.contains(
+              EmulatorSaveService.canonicalPath(folder.localPath),
+            ),
+          )
           .toList();
       if (added.isNotEmpty) {
         final merged = <CloudSaveFolder>[..._folders, ...added];
@@ -254,10 +259,7 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
     if (!mounted) return;
     final path = await Navigator.of(context).push<String>(
       AppPageRoute<String>(
-        builder: (_) => FileBrowserScreen(
-          initialPath: root,
-          title: '选择存档目录',
-        ),
+        builder: (_) => FileBrowserScreen(initialPath: root, title: '选择存档目录'),
       ),
     );
     if (path == null || !mounted) return;
@@ -266,9 +268,11 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
       AppToast.show(context, '目录不可访问');
       return;
     }
-    if (_folders.any((f) =>
+    if (_folders.any(
+      (f) =>
         EmulatorSaveService.canonicalPath(f.localPath) ==
-        EmulatorSaveService.canonicalPath(folder.localPath))) {
+          EmulatorSaveService.canonicalPath(folder.localPath),
+    )) {
       AppToast.show(context, '该目录已在同步列表中');
       return;
     }
@@ -325,9 +329,10 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
       builder: (dialogContext) => StatefulBuilder(
         builder: (dialogContext, setDialogState) => AlertDialog(
           backgroundColor: AppTheme.surface,
-          title: Text('编辑「${folder.label}」',
-              style: TextStyle(
-                  color: AppTheme.textPrimary, fontSize: 17)),
+          title: Text(
+            '编辑「${folder.label}」',
+            style: TextStyle(color: AppTheme.textPrimary, fontSize: 17),
+          ),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -335,15 +340,13 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
               children: [
                 TextField(
                   controller: labelController,
-                  style: TextStyle(
-                      color: AppTheme.textPrimary, fontSize: 14),
+                  style: TextStyle(color: AppTheme.textPrimary, fontSize: 14),
                   decoration: const InputDecoration(labelText: '显示名称'),
                 ),
                 const SizedBox(height: 10),
                 TextField(
                   controller: remoteController,
-                  style: TextStyle(
-                      color: AppTheme.textPrimary, fontSize: 14),
+                  style: TextStyle(color: AppTheme.textPrimary, fontSize: 14),
                   decoration: const InputDecoration(
                     labelText: '云端目录名',
                     helperText: '仅使用英文、数字与短横线更稳定',
@@ -352,12 +355,17 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
                 const SizedBox(height: 6),
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
-                  title: Text('同步全部文件',
+                  title: Text(
+                    '同步全部文件',
+                    style: TextStyle(color: AppTheme.textPrimary, fontSize: 14),
+                  ),
+                  subtitle: Text(
+                    '关闭后仅同步下方后缀的文件',
                       style: TextStyle(
-                          color: AppTheme.textPrimary, fontSize: 14)),
-                  subtitle: Text('关闭后仅同步下方后缀的文件',
-                      style: TextStyle(
-                          color: AppTheme.textSecondary, fontSize: 11)),
+                      color: AppTheme.textSecondary,
+                      fontSize: 11,
+                    ),
+                  ),
                   value: includeAll,
                   activeThumbColor: AppTheme.accent,
                   onChanged: (value) =>
@@ -366,8 +374,7 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
                 if (!includeAll)
                   TextField(
                     controller: extensionsController,
-                    style: TextStyle(
-                        color: AppTheme.textPrimary, fontSize: 14),
+                    style: TextStyle(color: AppTheme.textPrimary, fontSize: 14),
                     decoration: const InputDecoration(
                       labelText: '同步后缀',
                       helperText: '逗号分隔，例如 sav, srm, state',
@@ -375,18 +382,19 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
                   ),
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
-                  title: Text('参与同步',
-                      style: TextStyle(
-                          color: AppTheme.textPrimary, fontSize: 14)),
+                  title: Text(
+                    '参与同步',
+                    style: TextStyle(color: AppTheme.textPrimary, fontSize: 14),
+                  ),
                   value: enabled,
                   activeThumbColor: AppTheme.accent,
-                  onChanged: (value) =>
-                      setDialogState(() => enabled = value),
+                  onChanged: (value) => setDialogState(() => enabled = value),
                 ),
                 if (error != null)
-                  Text(error!,
-                      style: TextStyle(
-                          color: AppTheme.danger, fontSize: 12)),
+                  Text(
+                    error!,
+                    style: TextStyle(color: AppTheme.danger, fontSize: 12),
+                  ),
               ],
             ),
           ),
@@ -398,15 +406,17 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
             TextButton(
               onPressed: () {
                 final remote = EmulatorSaveService.sanitizeRemoteName(
-                    remoteController.text);
-                if (labelController.text.trim().isEmpty ||
-                    remote.isEmpty) {
+                  remoteController.text,
+                );
+                if (labelController.text.trim().isEmpty || remote.isEmpty) {
                   setDialogState(() => error = '显示名称与云端目录名不能为空');
                   return;
                 }
-                if (_folders.any((f) =>
+                if (_folders.any(
+                  (f) =>
                     f.id != folder.id &&
-                    f.remoteName.toLowerCase() == remote.toLowerCase())) {
+                      f.remoteName.toLowerCase() == remote.toLowerCase(),
+                )) {
                   setDialogState(() => error = '云端目录名已被其他目录使用');
                   return;
                 }
@@ -420,8 +430,9 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
     );
 
     final newLabel = labelController.text.trim();
-    final newRemote =
-        EmulatorSaveService.sanitizeRemoteName(remoteController.text);
+    final newRemote = EmulatorSaveService.sanitizeRemoteName(
+      remoteController.text,
+    );
     final newExtensions = extensionsController.text
         .split(RegExp(r'[,，\s]+'))
         .map((e) => e.trim().toLowerCase().replaceFirst('.', ''))
@@ -433,7 +444,8 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
 
     if (saved != true || !mounted) return;
     final folders = _folders
-        .map((f) => f.id == folder.id
+        .map(
+          (f) => f.id == folder.id
             ? f.copyWith(
                 label: newLabel,
                 remoteName: newRemote,
@@ -443,7 +455,8 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
                     ? EmulatorSaveService.commonExtensions
                     : newExtensions,
               )
-            : f)
+              : f,
+        )
         .toList();
     await _persistFolders(folders);
     _refreshStats();
@@ -453,14 +466,16 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
     final confirmed = await confirmDestructive(
       context,
       title: '移除同步目录',
-      message: '将从同步列表移除「${folder.label}」。\n'
+      message:
+          '将从同步列表移除「${folder.label}」。\n'
           '本地与云端已有的存档文件不会被删除。',
       confirmLabel: '移除',
     );
     if (!confirmed || !mounted) return;
     final index = _folders.indexWhere((f) => f.id == folder.id);
-    final folders =
-        _folders.where((f) => f.id != folder.id).toList(growable: false);
+    final folders = _folders
+        .where((f) => f.id != folder.id)
+        .toList(growable: false);
     await _persistFolders(folders);
     await _service.forgetFolder(folder.id);
     if (!mounted) return;
@@ -489,7 +504,8 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
     final confirmed = await confirmDestructive(
       context,
       title: '全量同步 ${_folders.length} 个目录',
-      message: '将按修改时间在本地与云端之间双向同步：'
+      message:
+          '将按修改时间在本地与云端之间双向同步：'
           '较新的一方会覆盖较旧的一方，两端都改动过时按冲突策略处理。\n\n'
           '覆盖本地前会自动备份到应用文档目录，可在目录菜单中恢复。',
       confirmLabel: '开始同步',
@@ -526,11 +542,14 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
                     Icon(Icons.history, size: 18, color: AppTheme.accent),
                     const SizedBox(width: 8),
                     Expanded(
-                      child: Text('「${folder.label}」存档时间线',
+                      child: Text(
+                        '「${folder.label}」存档时间线',
                           style: TextStyle(
                               color: AppTheme.textPrimary,
                               fontSize: 15,
-                              fontWeight: FontWeight.w600)),
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
                     ),
                     TextButton.icon(
                       onPressed: () async {
@@ -556,9 +575,13 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
               if (snapshots.isEmpty)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
-                  child: Text('还没有快照。同步或启动游戏前后会自动创建。',
+                  child: Text(
+                    '还没有快照。同步或启动游戏前后会自动创建。',
                       style: TextStyle(
-                          color: AppTheme.textSecondary, fontSize: 12)),
+                      color: AppTheme.textSecondary,
+                      fontSize: 12,
+                    ),
+                  ),
                 )
               else
                 Flexible(
@@ -586,14 +609,18 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
                                     children: [
                                       Container(
                                         padding: const EdgeInsets.symmetric(
-                                            horizontal: 6, vertical: 2),
+                                          horizontal: 6,
+                                          vertical: 2,
+                                        ),
                                         decoration: BoxDecoration(
                                           color: snapshot.isAuto
                                               ? AppTheme.subtleFill
-                                              : AppTheme.accent
-                                                  .withValues(alpha: 0.14),
-                                          borderRadius:
-                                              BorderRadius.circular(5),
+                                              : AppTheme.accent.withValues(
+                                                  alpha: 0.14,
+                                                ),
+                                          borderRadius: BorderRadius.circular(
+                                            5,
+                                          ),
                                         ),
                                         child: Text(
                                           snapshot.source.label,
@@ -609,15 +636,19 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
                                       Text(
                                         _formatMillis(snapshot.createdAtMs),
                                         style: TextStyle(
-                                            color: AppTheme.textPrimary,
-                                            fontSize: 12.5),
+                                          color: AppTheme.textPrimary,
+                                          fontSize: 12.5,
+                                        ),
                                       ),
                                       if (index == 0) ...[
                                         const SizedBox(width: 6),
-                                        Text('最新',
-                                            style: TextStyle(
-                                                color: AppTheme.success,
-                                                fontSize: 10)),
+                                        Text(
+                                          '最新',
+                                          style: TextStyle(
+                                            color: AppTheme.success,
+                                            fontSize: 10,
+                                          ),
+                                        ),
                                       ],
                                     ],
                                   ),
@@ -626,30 +657,84 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
                                     [
                                       '${snapshot.fileCount} 个文件',
                                       EmulatorSaveService.formatBytes(
-                                          snapshot.sizeBytes),
+                                        snapshot.sizeBytes,
+                                      ),
                                       if (snapshot.gameName != null)
                                         '仅 ${snapshot.gameName}',
                                     ].join(' · '),
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
-                                        color: AppTheme.textSecondary,
-                                        fontSize: 11),
+                                      color: AppTheme.textSecondary,
+                                      fontSize: 11,
+                                    ),
                                   ),
                                   if (snapshot.note != null &&
                                       snapshot.note!.isNotEmpty)
-                                    Text(snapshot.note!,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                            color: AppTheme.textSecondary,
-                                            fontSize: 10.5)),
+                                    Text(
+                                      snapshot.note!,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: AppTheme.textSecondary,
+                                        fontSize: 10.5,
+                                      ),
+                                    ),
                                 ],
                               ),
                             ),
-                            Text('回滚',
-                                style: TextStyle(
-                                    color: AppTheme.accent, fontSize: 12)),
+                            Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  '回滚',
+                                  style: TextStyle(
+                                    color: AppTheme.accent,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                                IconButton(
+                                  tooltip: '删除该快照',
+                                  padding: EdgeInsets.zero,
+                                  visualDensity: VisualDensity.compact,
+                                  constraints: const BoxConstraints(
+                                    minWidth: 32,
+                                    minHeight: 28,
+                                  ),
+                                  style: IconButton.styleFrom(
+                                    tapTargetSize:
+                                        MaterialTapTargetSize.shrinkWrap,
+                                  ),
+                                  iconSize: 16,
+                                  icon: Icon(
+                                    Icons.delete_outline,
+                                    color: AppTheme.danger,
+                                  ),
+                                  onPressed: () async {
+                                    final confirmed = await confirmDestructive(
+                                      sheetContext,
+                                      title: '删除该快照？',
+                                      message:
+                                          '将删除「${_formatMillis(snapshot.createdAtMs)}」'
+                                          '的快照（${snapshot.fileCount} 个文件，'
+                                          '${EmulatorSaveService.formatBytes(snapshot.sizeBytes)}）。\n\n'
+                                          '本地与云端的现有存档不受影响，'
+                                          '但该快照将无法再用于回滚。',
+                                      confirmLabel: '删除',
+                                    );
+                                    if (!confirmed) return;
+                                    await _service.deleteSnapshot(snapshot);
+                                    if (!sheetContext.mounted) return;
+                                    snapshots = await _service.listSnapshots(
+                                      folder,
+                                    );
+                                    if (!sheetContext.mounted) return;
+                                    setSheetState(() {});
+                                    AppToast.show(sheetContext, '已删除该快照');
+                                  },
+                                ),
+                              ],
+                            ),
                           ],
                         ),
                       );
@@ -664,11 +749,14 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
   }
 
   Future<void> _restoreSnapshot(
-      CloudSaveFolder folder, SaveSnapshot snapshot) async {
+    CloudSaveFolder folder,
+    SaveSnapshot snapshot,
+  ) async {
     final confirmed = await confirmDestructive(
       context,
       title: '回滚到该快照？',
-      message: '将用「${_formatMillis(snapshot.createdAtMs)}」的快照'
+      message:
+          '将用「${_formatMillis(snapshot.createdAtMs)}」的快照'
           '（${snapshot.fileCount} 个文件）覆盖「${folder.label}」当前存档。\n\n'
           '回滚前会自动再存一个快照，选错了可以再回滚回来。',
       confirmLabel: '回滚',
@@ -710,15 +798,22 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('同步冲突（${conflicts.length}）',
+                    Text(
+                      '同步冲突（${conflicts.length}）',
                         style: TextStyle(
                             color: AppTheme.textPrimary,
                             fontSize: 15,
-                            fontWeight: FontWeight.w600)),
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
                     const SizedBox(height: 4),
-                    Text('两端都修改过的文件会记录在这里，可随时改选保留哪一端。',
+                    Text(
+                      '两端都修改过的文件会记录在这里，可随时改选保留哪一端。',
                         style: TextStyle(
-                            color: AppTheme.textSecondary, fontSize: 11)),
+                        color: AppTheme.textSecondary,
+                        fontSize: 11,
+                      ),
+                    ),
                   ],
                 ),
               ),
@@ -741,7 +836,9 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                                color: AppTheme.textPrimary, fontSize: 13),
+                              color: AppTheme.textPrimary,
+                              fontSize: 13,
+                            ),
                           ),
                           const SizedBox(height: 3),
                           Text(
@@ -752,29 +849,40 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
                             '(${EmulatorSaveService.formatBytes(conflict.remoteSize)})',
                             maxLines: 2,
                             style: TextStyle(
-                                color: AppTheme.textSecondary, fontSize: 10.5),
+                              color: AppTheme.textSecondary,
+                              fontSize: 10.5,
+                            ),
                           ),
                           const SizedBox(height: 6),
                           if (conflict.resolved)
                             Row(
                               children: [
-                                Icon(Icons.check_circle_outline,
-                                    size: 14, color: AppTheme.success),
+                                Icon(
+                                  Icons.check_circle_outline,
+                                  size: 14,
+                                  color: AppTheme.success,
+                                ),
                                 const SizedBox(width: 4),
-                                Text('已处理：${conflict.resolution!.label}',
-                                    style: TextStyle(
-                                        color: AppTheme.success,
-                                        fontSize: 11)),
+                                Text(
+                                  '已处理：${conflict.resolution!.label}',
+                                  style: TextStyle(
+                                    color: AppTheme.success,
+                                    fontSize: 11,
+                                  ),
+                                ),
                                 const Spacer(),
                                 TextButton(
                                   onPressed: () async {
-                                    await ConflictCenter.instance
-                                        .remove(conflict.id);
+                                    await ConflictCenter.instance.remove(
+                                      conflict.id,
+                                    );
                                     if (!sheetContext.mounted) return;
                                     setSheetState(() {});
                                   },
-                                  child: const Text('删除记录',
-                                      style: TextStyle(fontSize: 11)),
+                                  child: const Text(
+                                    '删除记录',
+                                    style: TextStyle(fontSize: 11),
+                                  ),
                                 ),
                               ],
                             )
@@ -785,7 +893,8 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
                                 return OutlinedButton(
                                   style: OutlinedButton.styleFrom(
                                     padding: const EdgeInsets.symmetric(
-                                        horizontal: 10),
+                                      horizontal: 10,
+                                    ),
                                     minimumSize: const Size(0, 30),
                                     foregroundColor: AppTheme.textPrimary,
                                     side: BorderSide(color: AppTheme.border),
@@ -795,16 +904,22 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
                                         .resolveConflict(conflict, choice);
                                     if (!sheetContext.mounted) return;
                                     if (result.error != null) {
-                                      AppToast.show(sheetContext,
-                                          '处理失败：${result.error}');
+                                      AppToast.show(
+                                        sheetContext,
+                                        '处理失败：${result.error}',
+                                      );
                                       return;
                                     }
                                     setSheetState(() {});
                                     AppToast.show(
-                                        sheetContext, '已${choice.label}');
+                                      sheetContext,
+                                      '已${choice.label}',
+                                    );
                                   },
-                                  child: Text(choice.label,
-                                      style: const TextStyle(fontSize: 11.5)),
+                                  child: Text(
+                                    choice.label,
+                                    style: const TextStyle(fontSize: 11.5),
+                                  ),
                                 );
                               }).toList(),
                             ),
@@ -852,8 +967,10 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
       context: context,
       builder: (dialogContext) => AlertDialog(
         backgroundColor: AppTheme.surface,
-        title: Text('导出存档备份',
-            style: TextStyle(color: AppTheme.textPrimary, fontSize: 17)),
+        title: Text(
+          '导出存档备份',
+          style: TextStyle(color: AppTheme.textPrimary, fontSize: 17),
+        ),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -861,7 +978,10 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
             Text(
               '会把所有本地快照打包成一个文件，可保存到网盘或电脑，卸载应用也不丢历史。',
               style: TextStyle(
-                  color: AppTheme.textSecondary, fontSize: 12, height: 1.5),
+                color: AppTheme.textSecondary,
+                fontSize: 12,
+                height: 1.5,
+              ),
             ),
             const SizedBox(height: 12),
             TextField(
@@ -898,10 +1018,7 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
       AppToast.show(context, '导出失败：${result.error}');
       return;
     }
-    AppToast.show(
-      context,
-      '已导出 ${result.fileCount} 个文件\n${result.path}',
-    );
+    AppToast.show(context, '已导出 ${result.fileCount} 个文件\n${result.path}');
   }
 
   /// 从导出的备份文件恢复快照历史。
@@ -926,18 +1043,23 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('导入存档备份',
+                  Text(
+                    '导入存档备份',
                       style: TextStyle(
                           color: AppTheme.textPrimary,
                           fontSize: 15,
-                          fontWeight: FontWeight.w600)),
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
                   const SizedBox(height: 4),
                   Text(
                     exports.isEmpty
                         ? '本机还没有导出过备份。可从设备下载目录选择之前导出的 .zip / .sdbk 文件。'
                         : '选择本机已导出的备份文件；导入前会把现有快照整体改名保留。',
                     style: TextStyle(
-                        color: AppTheme.textSecondary, fontSize: 11),
+                      color: AppTheme.textSecondary,
+                      fontSize: 11,
+                    ),
                   ),
                 ],
               ),
@@ -946,28 +1068,43 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
               child: ListView(
                 shrinkWrap: true,
                 children: exports
-                    .map((entity) => ListTile(
-                          leading: Icon(Icons.inventory_2_outlined,
-                              size: 18, color: AppTheme.textSecondary),
-                          title: Text(p.basename(entity.path),
-                              style: TextStyle(
-                                  color: AppTheme.textPrimary, fontSize: 13)),
-                          onTap: () =>
-                              Navigator.of(sheetContext).pop(entity.path),
-                        ))
+                    .map(
+                      (entity) => ListTile(
+                        leading: Icon(
+                          Icons.inventory_2_outlined,
+                          size: 18,
+                          color: AppTheme.textSecondary,
+                        ),
+                        title: Text(
+                          p.basename(entity.path),
+                          style: TextStyle(
+                            color: AppTheme.textPrimary,
+                            fontSize: 13,
+                          ),
+                        ),
+                        onTap: () =>
+                            Navigator.of(sheetContext).pop(entity.path),
+                      ),
+                    )
                     .toList(),
               ),
             ),
             Padding(
               padding: EdgeInsets.fromLTRB(
-                  20, 4, 20, 16 + MediaQuery.of(sheetContext).viewInsets.bottom),
+                20,
+                4,
+                20,
+                16 + MediaQuery.of(sheetContext).viewInsets.bottom,
+              ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
                     '导入的文件被覆盖前会自动存快照；如果选了错误文件，可直接删除。',
                     style: TextStyle(
-                        color: AppTheme.textSecondary, fontSize: 10.5),
+                      color: AppTheme.textSecondary,
+                      fontSize: 10.5,
+                    ),
                   ),
                   const SizedBox(height: 10),
                   Row(
@@ -976,14 +1113,19 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
                         child: TextField(
                           controller: pathController,
                           style: TextStyle(
-                              color: AppTheme.textPrimary, fontSize: 12),
+                            color: AppTheme.textPrimary,
+                            fontSize: 12,
+                          ),
                           decoration: InputDecoration(
                             isDense: true,
                             hintText: '或手动填写备份文件路径',
                             hintStyle: TextStyle(
-                                color: AppTheme.textSecondary, fontSize: 11),
-                            contentPadding:
-                                const EdgeInsets.symmetric(vertical: 10),
+                              color: AppTheme.textSecondary,
+                              fontSize: 11,
+                            ),
+                            contentPadding: const EdgeInsets.symmetric(
+                              vertical: 10,
+                            ),
                             border: OutlineInputBorder(
                               borderRadius: BorderRadius.circular(10),
                               borderSide: BorderSide(color: AppTheme.border),
@@ -1002,8 +1144,7 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
                           if (path.isEmpty) return;
                           Navigator.of(sheetContext).pop(path);
                         },
-                        child: const Text('导入',
-                            style: TextStyle(fontSize: 12)),
+                        child: const Text('导入', style: TextStyle(fontSize: 12)),
                       ),
                     ],
                   ),
@@ -1025,8 +1166,10 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
       context: context,
       builder: (dialogContext) => AlertDialog(
         backgroundColor: AppTheme.surface,
-        title: Text('输入备份口令',
-            style: TextStyle(color: AppTheme.textPrimary, fontSize: 17)),
+        title: Text(
+          '输入备份口令',
+          style: TextStyle(color: AppTheme.textPrimary, fontSize: 17),
+        ),
         content: TextField(
           controller: controller,
           obscureText: true,
@@ -1052,8 +1195,7 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
     controller.dispose();
     if (password == null || !mounted) return;
 
-    final result =
-        await SaveArchiveService.import(chosen, password: password);
+    final result = await SaveArchiveService.import(chosen, password: password);
     if (!mounted) return;
     if (!result.success) {
       AppToast.show(context, '导入失败：${result.error}');
@@ -1088,7 +1230,9 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
                     width: 18,
                     height: 18,
                     child: CircularProgressIndicator(
-                        strokeWidth: 2, color: AppTheme.accent),
+                      strokeWidth: 2,
+                      color: AppTheme.accent,
+                    ),
                   )
                 : const Icon(Icons.sync),
             onPressed: running || _folders.isEmpty ? null : _syncAll,
@@ -1110,7 +1254,8 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
               context,
               icon: Icons.cloud_sync_outlined,
               title: 'WebDAV 云存档',
-              message: '按修改时间在本地与云端之间双向同步模拟器存档：'
+              message:
+                  '按修改时间在本地与云端之间双向同步模拟器存档：'
                   '较新的一方覆盖较旧的一方，两端都修改时按冲突策略处理。\n\n'
                   '下载覆盖本地前会自动备份到应用文档目录，可在目录菜单中恢复。'
                   '推荐使用坚果云、Nextcloud 等支持 WebDAV 的服务。',
@@ -1132,6 +1277,8 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
           const SizedBox(height: 12),
           _foldersCard(),
           const SizedBox(height: 12),
+          _remoteCard(),
+          const SizedBox(height: 12),
           _migrationCard(),
         ],
       ),
@@ -1148,7 +1295,10 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
           '快照保存在应用私有目录，卸载应用会被清除。导出成 zip 存到网盘或电脑，'
           '换机或重装后导入即可恢复整条时间线。',
           style: TextStyle(
-              color: AppTheme.textSecondary, fontSize: 11, height: 1.5),
+            color: AppTheme.textSecondary,
+            fontSize: 11,
+            height: 1.5,
+          ),
         ),
         const SizedBox(height: 12),
         Row(
@@ -1161,7 +1311,9 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
                         width: 14,
                         height: 14,
                         child: CircularProgressIndicator(
-                            strokeWidth: 2, color: AppTheme.accent),
+                          strokeWidth: 2,
+                          color: AppTheme.accent,
+                        ),
                       )
                     : const Icon(Icons.upload_file_outlined, size: 16),
                 label: const Text('导出备份'),
@@ -1197,9 +1349,7 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
               child: const Icon(Icons.merge_type, size: 16),
             ),
             label: Text(
-              _pendingConflicts > 0
-                  ? '冲突中心（$_pendingConflicts 个待处理）'
-                  : '冲突中心',
+              _pendingConflicts > 0 ? '冲突中心（$_pendingConflicts 个待处理）' : '冲突中心',
               style: const TextStyle(fontSize: 12),
             ),
           ),
@@ -1212,7 +1362,11 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
   // 卡片
   // ---------------------------------------------------------------------------
 
-  Widget _section({required String title, required IconData icon, required List<Widget> children}) {
+  Widget _section({
+    required String title,
+    required IconData icon,
+    required List<Widget> children,
+  }) {
     return GlassCard(
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
       radius: 18,
@@ -1223,11 +1377,14 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
             children: [
               Icon(icon, size: 18, color: AppTheme.accent),
               const SizedBox(width: 8),
-              Text(title,
+              Text(
+                title,
                   style: TextStyle(
                       color: AppTheme.textPrimary,
                       fontSize: 15,
-                      fontWeight: FontWeight.w600)),
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
             ],
           ),
           const SizedBox(height: 12),
@@ -1237,8 +1394,13 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
     );
   }
 
+  /// WebDAV 服务器配置：默认折叠，只在需要修改账号时展开，避免一进页面就
+  /// 被四个输入框占满首屏。
   Widget _webDavCard() {
-    return _section(
+    return GlassExpansionCard(
+      // 同步进度卡片会在运行前后插入 / 移除，给卡片固定 key，
+      // 避免列表子项整体位移时把展开状态错位到别的卡片上。
+      key: const ValueKey('webdav-config'),
       title: 'WebDAV 服务器',
       icon: Icons.dns_outlined,
       children: [
@@ -1249,8 +1411,11 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
           decoration: InputDecoration(
             labelText: '服务器地址',
             hintText: 'https://dav.jianguoyun.com/dav/',
-            prefixIcon:
-                Icon(Icons.link, size: 18, color: AppTheme.textSecondary),
+            prefixIcon: Icon(
+              Icons.link,
+              size: 18,
+              color: AppTheme.textSecondary,
+            ),
           ),
         ),
         const SizedBox(height: 10),
@@ -1259,8 +1424,11 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
           style: TextStyle(color: AppTheme.textPrimary, fontSize: 14),
           decoration: InputDecoration(
             labelText: '账号 / 邮箱',
-            prefixIcon: Icon(Icons.person_outline,
-                size: 18, color: AppTheme.textSecondary),
+            prefixIcon: Icon(
+              Icons.person_outline,
+              size: 18,
+              color: AppTheme.textSecondary,
+            ),
           ),
         ),
         const SizedBox(height: 10),
@@ -1270,13 +1438,18 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
           style: TextStyle(color: AppTheme.textPrimary, fontSize: 14),
           decoration: InputDecoration(
             labelText: '密码 / 应用密码',
-            prefixIcon: Icon(Icons.lock_outline,
-                size: 18, color: AppTheme.textSecondary),
+            prefixIcon: Icon(
+              Icons.lock_outline,
+              size: 18,
+              color: AppTheme.textSecondary,
+            ),
             suffixIcon: IconButton(
               tooltip: _obscure ? '显示密码' : '隐藏密码',
-              icon: Icon(_obscure
+              icon: Icon(
+                _obscure
                   ? Icons.visibility_outlined
-                  : Icons.visibility_off_outlined),
+                    : Icons.visibility_off_outlined,
+              ),
               onPressed: () => setState(() => _obscure = !_obscure),
             ),
           ),
@@ -1288,8 +1461,11 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
           decoration: InputDecoration(
             labelText: '云端根目录',
             hintText: 'RetroEngine',
-            prefixIcon:
-                Icon(Icons.folder_outlined, size: 18, color: AppTheme.textSecondary),
+            prefixIcon: Icon(
+              Icons.folder_outlined,
+              size: 18,
+              color: AppTheme.textSecondary,
+            ),
           ),
         ),
         const SizedBox(height: 6),
@@ -1297,7 +1473,10 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
           '密码保存在本机应用偏好中，仅用于 WebDAV Basic 认证。'
           '坚果云需先在网页端「安全设置」中创建应用密码。',
           style: TextStyle(
-              color: AppTheme.textSecondary, fontSize: 11, height: 1.5),
+            color: AppTheme.textSecondary,
+            fontSize: 11,
+            height: 1.5,
+          ),
         ),
         const SizedBox(height: 12),
         Row(
@@ -1309,7 +1488,9 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
                       width: 14,
                       height: 14,
                       child: CircularProgressIndicator(
-                          strokeWidth: 2, color: Colors.white),
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
                     )
                   : const Icon(Icons.save_outlined, size: 16),
               label: const Text('保存配置'),
@@ -1322,7 +1503,9 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
                       width: 14,
                       height: 14,
                       child: CircularProgressIndicator(
-                          strokeWidth: 2, color: AppTheme.accent),
+                        strokeWidth: 2,
+                        color: AppTheme.accent,
+                      ),
                     )
                   : const Icon(Icons.wifi_tethering, size: 16),
               label: const Text('测试连接'),
@@ -1348,13 +1531,18 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('启动时自动同步',
-                      style: TextStyle(
-                          color: AppTheme.textPrimary, fontSize: 14)),
+                  Text(
+                    '启动时自动同步',
+                    style: TextStyle(color: AppTheme.textPrimary, fontSize: 14),
+                  ),
                   SizedBox(height: 2),
-                  Text('每次打开应用后在后台同步全部已启用目录（仅前台）',
+                  Text(
+                    '每次打开应用后在后台同步全部已启用目录（仅前台）',
                       style: TextStyle(
-                          color: AppTheme.textSecondary, fontSize: 11)),
+                      color: AppTheme.textSecondary,
+                      fontSize: 11,
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -1396,8 +1584,10 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
           ),
         ],
         Divider(height: 20, color: AppTheme.border),
-        Text('冲突处理（两端都修改时）',
-            style: TextStyle(color: AppTheme.textSecondary, fontSize: 11.5)),
+        Text(
+          '冲突处理（两端都修改时）',
+          style: TextStyle(color: AppTheme.textSecondary, fontSize: 11.5),
+        ),
         const SizedBox(height: 8),
         Wrap(
           spacing: 8,
@@ -1405,17 +1595,19 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
           children: ConflictPolicy.values.map((policy) {
             final selected = _policy == policy;
             return ChoiceChip(
-              label: Text(policy.label,
+              label: Text(
+                policy.label,
                   style: TextStyle(
                       fontSize: 12,
-                      color: selected
-                          ? Colors.white
-                          : AppTheme.textPrimary)),
+                  color: selected ? Colors.white : AppTheme.textPrimary,
+                ),
+              ),
               selected: selected,
               selectedColor: AppTheme.accent,
               backgroundColor: AppTheme.subtleFill,
               side: BorderSide(
-                  color: selected ? AppTheme.accent : AppTheme.border),
+                color: selected ? AppTheme.accent : AppTheme.border,
+              ),
               onSelected: (_) => _setPolicy(policy),
             );
           }).toList(),
@@ -1427,13 +1619,18 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('本地备份份数',
-                      style: TextStyle(
-                          color: AppTheme.textPrimary, fontSize: 14)),
+                  Text(
+                    '本地备份份数',
+                    style: TextStyle(color: AppTheme.textPrimary, fontSize: 14),
+                  ),
                   SizedBox(height: 2),
-                  Text('下载覆盖前自动备份，按目录保留',
+                  Text(
+                    '下载覆盖前自动备份，按目录保留',
                       style: TextStyle(
-                          color: AppTheme.textSecondary, fontSize: 11)),
+                      color: AppTheme.textSecondary,
+                      fontSize: 11,
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -1441,20 +1638,25 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
               tooltip: '减少保留备份数',
               icon: const Icon(Icons.remove_circle_outline, size: 20),
               color: AppTheme.textSecondary,
-              onPressed:
-                  _maxBackups > 0 ? () => _setMaxBackups(_maxBackups - 1) : null,
+              onPressed: _maxBackups > 0
+                  ? () => _setMaxBackups(_maxBackups - 1)
+                  : null,
             ),
-            Text('$_maxBackups',
+            Text(
+              '$_maxBackups',
                 style: TextStyle(
                     color: AppTheme.textPrimary,
                     fontSize: 14,
-                    fontWeight: FontWeight.w600)),
+                fontWeight: FontWeight.w600,
+              ),
+            ),
             IconButton(
               tooltip: '增加保留备份数',
               icon: const Icon(Icons.add_circle_outline, size: 20),
               color: AppTheme.textSecondary,
-              onPressed:
-                  _maxBackups < 20 ? () => _setMaxBackups(_maxBackups + 1) : null,
+              onPressed: _maxBackups < 20
+                  ? () => _setMaxBackups(_maxBackups + 1)
+                  : null,
             ),
           ],
         ),
@@ -1476,12 +1678,17 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(title,
+                Text(
+                  title,
+                  style: TextStyle(color: AppTheme.textPrimary, fontSize: 13),
+                ),
+                Text(
+                  subtitle,
                     style: TextStyle(
-                        color: AppTheme.textPrimary, fontSize: 13)),
-                Text(subtitle,
-                    style: TextStyle(
-                        color: AppTheme.textSecondary, fontSize: 10.5)),
+                    color: AppTheme.textSecondary,
+                    fontSize: 10.5,
+                  ),
+                ),
               ],
             ),
           ),
@@ -1511,7 +1718,9 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
                         width: 14,
                         height: 14,
                         child: CircularProgressIndicator(
-                            strokeWidth: 2, color: AppTheme.accent),
+                          strokeWidth: 2,
+                          color: AppTheme.accent,
+                        ),
                       )
                     : const Icon(Icons.auto_awesome, size: 16),
                 label: const Text('自动检测模拟器'),
@@ -1540,16 +1749,20 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
           '自动检测支持 RetroArch、PPSSPP、Citra、Azahar、PCSX2、AetherSX2。'
           'Android 11 及以上需要「所有文件访问权限」才能读取模拟器目录。',
           style: TextStyle(
-              color: AppTheme.textSecondary, fontSize: 11, height: 1.5),
+            color: AppTheme.textSecondary,
+            fontSize: 11,
+            height: 1.5,
+          ),
         ),
         if (_folders.isEmpty) ...[
           const SizedBox(height: 16),
           Center(
             child: Padding(
               padding: EdgeInsets.symmetric(vertical: 16),
-              child: Text('还没有同步目录，先自动检测或手动选择',
-                  style: TextStyle(
-                      color: AppTheme.textSecondary, fontSize: 12)),
+              child: Text(
+                '还没有同步目录，先自动检测或手动选择',
+                style: TextStyle(color: AppTheme.textSecondary, fontSize: 12),
+              ),
             ),
           ),
         ] else ...[
@@ -1563,7 +1776,9 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
                     width: 14,
                     height: 14,
                     child: CircularProgressIndicator(
-                        strokeWidth: 2, color: Colors.white),
+                      strokeWidth: 2,
+                      color: Colors.white,
+                    ),
                   )
                 : const Icon(Icons.cloud_sync_outlined, size: 18),
             label: Text(running ? '正在同步…' : '同步全部目录'),
@@ -1571,6 +1786,57 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
         ],
       ],
     );
+  }
+
+  /// 云端存档文件浏览：只读列出 WebDAV 上已上传的文件，可手动删除。
+  Widget _remoteCard() {
+    return _section(
+      title: '云端存档文件',
+      icon: Icons.cloud_queue_outlined,
+      children: [
+        Text(
+          '直接查看 WebDAV 云存档目录里已上传的文件，可手动删除多余或错误的'
+          '文件；删除前会再次确认，且无法撤销。',
+          style: TextStyle(
+            color: AppTheme.textSecondary,
+            fontSize: 11,
+            height: 1.5,
+          ),
+        ),
+        const SizedBox(height: 12),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: OutlinedButton.icon(
+            onPressed: _showRemoteFiles,
+            icon: const Icon(Icons.folder_open_outlined, size: 16),
+            label: const Text('查看云端文件'),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: AppTheme.textPrimary,
+              side: BorderSide(color: AppTheme.border),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _showRemoteFiles() async {
+    final error = await CloudSaveService.validateConfig();
+    if (!mounted) return;
+    if (error != null) {
+      AppToast.show(context, error);
+      return;
+    }
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: AppTheme.surface,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (_) => const _RemoteFilesSheet(),
+    );
+    if (mounted) _refreshStats();
   }
 
   Widget _folderTile(CloudSaveFolder folder) {
@@ -1596,16 +1862,17 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
             Row(
               children: [
                 Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 3,
+                  ),
                   decoration: BoxDecoration(
                     color: AppTheme.accent.withValues(alpha: 0.12),
                     borderRadius: BorderRadius.circular(6),
                   ),
                   child: Text(
                     kind.label,
-                    style: TextStyle(
-                        color: AppTheme.accent, fontSize: 11),
+                    style: TextStyle(color: AppTheme.accent, fontSize: 11),
                   ),
                 ),
                 const SizedBox(width: 8),
@@ -1617,19 +1884,24 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
                     style: TextStyle(
                         color: AppTheme.textPrimary,
                         fontSize: 14,
-                        fontWeight: FontWeight.w600),
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
                 Switch(
                   value: folder.enabled,
                   activeThumbColor: AppTheme.accent,
-                  onChanged:
-                      running ? null : (value) => _toggleFolder(folder, value),
+                  onChanged: running
+                      ? null
+                      : (value) => _toggleFolder(folder, value),
                 ),
                 PopupMenuButton<String>(
                   tooltip: '更多操作',
-                  icon: Icon(Icons.more_vert,
-                      size: 18, color: AppTheme.textSecondary),
+                  icon: Icon(
+                    Icons.more_vert,
+                    size: 18,
+                    color: AppTheme.textSecondary,
+                  ),
                   onSelected: (value) {
                     switch (value) {
                       case 'sync':
@@ -1649,39 +1921,58 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
                   itemBuilder: (context) => <PopupMenuEntry<String>>[
                     PopupMenuItem<String>(
                       value: 'sync',
-                      child: Row(children: [
+                      child: Row(
+                        children: [
                         Icon(Icons.sync, size: 18, color: AppTheme.accent),
                         SizedBox(width: 10),
                         Text('立即同步'),
-                      ]),
+                        ],
+                      ),
                     ),
                     PopupMenuItem<String>(
                       value: 'edit',
-                      child: Row(children: [
-                        Icon(Icons.edit_outlined,
-                            size: 18, color: AppTheme.textSecondary),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.edit_outlined,
+                            size: 18,
+                            color: AppTheme.textSecondary,
+                          ),
                         SizedBox(width: 10),
                         Text('编辑目录'),
-                      ]),
+                        ],
+                      ),
                     ),
                     PopupMenuItem<String>(
                       value: 'backups',
-                      child: Row(children: [
-                        Icon(Icons.history,
-                            size: 18, color: AppTheme.textSecondary),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.history,
+                            size: 18,
+                            color: AppTheme.textSecondary,
+                          ),
                         SizedBox(width: 10),
                         Text('存档时间线'),
-                      ]),
+                        ],
+                      ),
                     ),
                     PopupMenuItem<String>(
                       value: 'delete',
-                      child: Row(children: [
-                        Icon(Icons.delete_outline,
-                            size: 18, color: AppTheme.danger),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.delete_outline,
+                            size: 18,
+                            color: AppTheme.danger,
+                          ),
                         SizedBox(width: 10),
-                        Text('移除目录',
-                            style: TextStyle(color: AppTheme.danger)),
-                      ]),
+                          Text(
+                            '移除目录',
+                            style: TextStyle(color: AppTheme.danger),
+                          ),
+                        ],
+                      ),
                     ),
                   ],
                 ),
@@ -1692,16 +1983,14 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
               folder.localPath,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style:
-                  TextStyle(color: AppTheme.textSecondary, fontSize: 11),
+              style: TextStyle(color: AppTheme.textSecondary, fontSize: 11),
             ),
             const SizedBox(height: 2),
             Text(
               '→ /${folder.remoteName}',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style:
-                  TextStyle(color: AppTheme.textSecondary, fontSize: 11),
+              style: TextStyle(color: AppTheme.textSecondary, fontSize: 11),
             ),
             const SizedBox(height: 4),
             Text(
@@ -1713,8 +2002,7 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
               ].join(' · '),
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
-              style:
-                  TextStyle(color: AppTheme.textSecondary, fontSize: 11),
+              style: TextStyle(color: AppTheme.textSecondary, fontSize: 11),
             ),
           ],
         ),
@@ -1750,13 +2038,15 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
                   style: TextStyle(
                       color: AppTheme.textPrimary,
                       fontSize: 13.5,
-                      fontWeight: FontWeight.w600),
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
               ),
               if (status.total > 0)
-                Text('${status.completed}/${status.total}',
-                    style: TextStyle(
-                        color: AppTheme.textSecondary, fontSize: 11)),
+                Text(
+                  '${status.completed}/${status.total}',
+                  style: TextStyle(color: AppTheme.textSecondary, fontSize: 11),
+                ),
             ],
           ),
           if (running) ...[
@@ -1767,8 +2057,7 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
                 value: status.progress,
                 minHeight: 5,
                 backgroundColor: AppTheme.subtleFill,
-                valueColor:
-                    AlwaysStoppedAnimation<Color>(AppTheme.accent),
+                valueColor: AlwaysStoppedAnimation<Color>(AppTheme.accent),
               ),
             ),
             if (status.currentFile.isNotEmpty) ...[
@@ -1777,8 +2066,7 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
                 status.currentFile,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                    color: AppTheme.textSecondary, fontSize: 11),
+                style: TextStyle(color: AppTheme.textSecondary, fontSize: 11),
               ),
             ],
           ],
@@ -1787,19 +2075,37 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
             spacing: 16,
             runSpacing: 6,
             children: [
-              _statItem(Icons.arrow_upward, '上传', status.uploaded,
-                  AppTheme.accent),
-              _statItem(Icons.arrow_downward, '下载', status.downloaded,
-                  AppTheme.success),
-              _statItem(Icons.merge_type, '冲突', status.conflicts,
-                  AppTheme.warning),
-              _statItem(Icons.error_outline, '失败', status.failed,
-                  AppTheme.danger),
+              _statItem(
+                Icons.arrow_upward,
+                '上传',
+                status.uploaded,
+                AppTheme.accent,
+              ),
+              _statItem(
+                Icons.arrow_downward,
+                '下载',
+                status.downloaded,
+                AppTheme.success,
+              ),
+              _statItem(
+                Icons.merge_type,
+                '冲突',
+                status.conflicts,
+                AppTheme.warning,
+              ),
+              _statItem(
+                Icons.error_outline,
+                '失败',
+                status.failed,
+                AppTheme.danger,
+              ),
             ],
           ),
           if (logs.isNotEmpty) ...[
             Divider(height: 18, color: AppTheme.border),
-            ...logs.reversed.take(5).map(
+            ...logs.reversed
+                .take(5)
+                .map(
                   (log) => Padding(
                     padding: const EdgeInsets.only(bottom: 3),
                     child: Text(
@@ -1827,9 +2133,10 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
       children: [
         Icon(icon, size: 13, color: color),
         const SizedBox(width: 4),
-        Text('$label $value',
-            style: TextStyle(
-                color: AppTheme.textSecondary, fontSize: 11)),
+        Text(
+          '$label $value',
+          style: TextStyle(color: AppTheme.textSecondary, fontSize: 11),
+        ),
       ],
     );
   }
@@ -1839,12 +2146,386 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
     final now = DateTime.now();
     final hh = time.hour.toString().padLeft(2, '0');
     final mm = time.minute.toString().padLeft(2, '0');
-    final sameDay = time.year == now.year &&
-        time.month == now.month &&
-        time.day == now.day;
+    final sameDay =
+        time.year == now.year && time.month == now.month && time.day == now.day;
     if (sameDay) return '今天 $hh:$mm';
     final mo = time.month.toString().padLeft(2, '0');
     final dd = time.day.toString().padLeft(2, '0');
     return '$mo-$dd $hh:$mm';
   }
+}
+/// 云端存档文件列表：递归浏览 WebDAV 根目录，支持二次确认后删除文件/目录。
+class _RemoteFilesSheet extends StatefulWidget {
+  const _RemoteFilesSheet();
+
+  @override
+  State<_RemoteFilesSheet> createState() => _RemoteFilesSheetState();
+}
+
+class _RemoteFilesSheetState extends State<_RemoteFilesSheet> {
+  static const int _maxItems = 400;
+  static const int _maxDepth = 8;
+
+  WebDavService? _client;
+  final List<_RemoteFileItem> _items = <_RemoteFileItem>[];
+  bool _loading = true;
+  bool _deleting = false;
+  bool _truncated = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _client?.close();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    if (_deleting) return;
+    setState(() {
+      _loading = true;
+      _error = null;
+      _truncated = false;
+      _items.clear();
+    });
+    try {
+      final client = _client ?? await CloudSaveService.createClient();
+      _client = client;
+      await _walk(client, client.remoteRoot, '', 0);
+      if (!mounted) return;
+      setState(() => _loading = false);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = e is WebDavException ? e.message : '读取云端目录失败：$e';
+      });
+    }
+  }
+
+  Future<void> _walk(
+    WebDavService client,
+    String path,
+    String prefix,
+    int depth,
+  ) async {
+    if (_items.length >= _maxItems) {
+      _truncated = true;
+      return;
+    }
+    final entries = await client.list(path);
+    for (final entry in entries) {
+      if (_items.length >= _maxItems) {
+        _truncated = true;
+        return;
+      }
+      final full = _joinPath(path, entry.relativePath);
+      final label = prefix.isEmpty
+          ? entry.relativePath
+          : '$prefix/${entry.relativePath}';
+      _items.add(
+        _RemoteFileItem(
+          label: label,
+          path: full,
+          isDirectory: entry.isDirectory,
+          size: entry.size,
+          modifiedMs: entry.modifiedMs,
+        ),
+      );
+      if (entry.isDirectory && depth < _maxDepth) {
+        await _walk(client, full, label, depth + 1);
+      }
+    }
+  }
+
+  Future<void> _deleteItem(_RemoteFileItem item) async {
+    final confirmed = await confirmDestructive(
+      context,
+      title: item.isDirectory ? '删除云端文件夹？' : '删除云端文件？',
+      message:
+          '将从 WebDAV 删除「${item.label}」'
+          '${item.isDirectory ? '\n（其中的全部文件都会被删除）' : ''}。\n\n'
+          '该操作无法撤销，本地存档不受影响。',
+      confirmLabel: '删除',
+    );
+    if (!confirmed || !mounted) return;
+    final client = _client;
+    if (client == null) return;
+    setState(() => _deleting = true);
+    try {
+      if (item.isDirectory) {
+        await _deleteTree(client, item.path);
+      }
+      await client.delete(item.path);
+      if (!mounted) return;
+      AppToast.show(context, '已删除「${item.label}」');
+    } catch (e) {
+      if (!mounted) return;
+      AppToast.show(context, '删除失败：${e is WebDavException ? e.message : e}');
+    } finally {
+      if (mounted) {
+        setState(() => _deleting = false);
+        await _load();
+      }
+    }
+  }
+
+  Future<void> _deleteTree(WebDavService client, String path) async {
+    List<WebDavEntry> entries;
+    try {
+      entries = await client.list(path);
+    } catch (_) {
+      return;
+    }
+    for (final entry in entries) {
+      final child = _joinPath(path, entry.relativePath);
+      if (entry.isDirectory) await _deleteTree(client, child);
+      await client.delete(child);
+    }
+  }
+
+  static String _joinPath(String parent, String child) {
+    return <String>[
+      ...parent.split('/'),
+      ...child.split('/'),
+    ].where((s) => s.isNotEmpty).join('/');
+  }
+
+  String _formatSize(int bytes) => EmulatorSaveService.formatBytes(bytes);
+
+  String _formatTime(int? millis) {
+    if (millis == null || millis <= 0) return '';
+    final time = DateTime.fromMillisecondsSinceEpoch(millis);
+    String two(int value) => value.toString().padLeft(2, '0');
+    return '${two(time.month)}-${two(time.day)} ${two(time.hour)}:${two(time.minute)}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final height = MediaQuery.of(context).size.height;
+    final fileCount = _items.where((item) => !item.isDirectory).length;
+    final totalSize = _items
+        .where((item) => !item.isDirectory)
+        .fold<int>(0, (sum, item) => sum + item.size);
+    final remoteRoot = _client?.remoteRoot ?? '';
+    final rootLabel = remoteRoot.isEmpty ? 'WebDAV 根目录' : '/$remoteRoot';
+
+    return SafeArea(
+      child: SizedBox(
+        height: height * 0.78,
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 18, 8, 4),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.cloud_queue_outlined,
+                    size: 18,
+                    color: AppTheme.accent,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '云端存档文件',
+                      style: TextStyle(
+                        color: AppTheme.textPrimary,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  if (_deleting)
+                    const Padding(
+                      padding: EdgeInsets.only(right: 8),
+                      child: SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ),
+                    ),
+                  IconButton(
+                    tooltip: '刷新',
+                    icon: const Icon(Icons.refresh, size: 20),
+                    onPressed: _loading || _deleting ? null : _load,
+                  ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  _loading
+                      ? '正在读取云端目录…'
+                      : '$rootLabel · $fileCount 个文件 · ${_formatSize(totalSize)}',
+                  style: TextStyle(color: AppTheme.textSecondary, fontSize: 11),
+                ),
+              ),
+            ),
+            const Divider(height: 1),
+            Expanded(child: _body()),
+            if (_truncated)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
+                child: Text(
+                  '文件较多，仅显示前 $_maxItems 项。',
+                  style: TextStyle(color: AppTheme.textSecondary, fontSize: 11),
+                ),
+              ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 8, 20, 14),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '删除只影响云端，本地存档不会被修改。',
+                      style: TextStyle(
+                        color: AppTheme.textSecondary,
+                        fontSize: 10.5,
+                      ),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    child: const Text('关闭'),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _body() {
+    if (_loading) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    final error = _error;
+    if (error != null) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                error,
+                textAlign: TextAlign.center,
+                style: TextStyle(color: AppTheme.danger, fontSize: 12),
+              ),
+              const SizedBox(height: 10),
+              TextButton(onPressed: _load, child: const Text('重试')),
+            ],
+          ),
+        ),
+      );
+    }
+    if (_items.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Text(
+            '云端还没有存档文件，先同步一次目录吧。',
+            style: TextStyle(color: AppTheme.textSecondary, fontSize: 12),
+          ),
+        ),
+      );
+    }
+    return ListView.builder(
+      padding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
+      itemCount: _items.length,
+      itemBuilder: (context, index) {
+        final item = _items[index];
+        final depth = (item.label.split('/').length - 1).clamp(0, 8).toInt();
+        final modified = _formatTime(item.modifiedMs);
+        return Padding(
+          padding: EdgeInsets.only(left: depth * 14.0, top: 2, bottom: 2),
+          child: Container(
+            padding: const EdgeInsets.fromLTRB(10, 6, 4, 6),
+            decoration: BoxDecoration(
+              color: item.isDirectory
+                  ? AppTheme.accent.withValues(alpha: 0.06)
+                  : AppTheme.subtleFill.withValues(alpha: 0.5),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: AppTheme.border),
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  item.isDirectory
+                      ? Icons.folder_outlined
+                      : Icons.insert_drive_file_outlined,
+                  size: 16,
+                  color: item.isDirectory
+                      ? AppTheme.accent
+                      : AppTheme.textSecondary,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        item.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: AppTheme.textPrimary,
+                          fontSize: 12,
+                        ),
+                      ),
+                      Text(
+                        [
+                          if (!item.isDirectory) _formatSize(item.size),
+                          if (modified.isNotEmpty) modified,
+                        ].join(' · '),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: AppTheme.textSecondary,
+                          fontSize: 10,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  tooltip: item.isDirectory ? '删除文件夹' : '删除文件',
+                  iconSize: 17,
+                  icon: Icon(Icons.delete_outline, color: AppTheme.danger),
+                  onPressed: _deleting ? null : () => _deleteItem(item),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _RemoteFileItem {
+  final String label;
+  final String path;
+  final bool isDirectory;
+  final int size;
+  final int? modifiedMs;
+
+  const _RemoteFileItem({
+    required this.label,
+    required this.path,
+    required this.isDirectory,
+    required this.size,
+    this.modifiedMs,
+  });
 }

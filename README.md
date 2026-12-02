@@ -2,7 +2,7 @@
 
 基于 Flutter 的 **RetroEngine 游戏库管理 + ScreenScraper 自动搜刮 + 模拟器启动工具**，仅面向 Android。
 
-[GitHub 仓库](https://github.com/BanBrick-zhang/RetroEngine) · [问题反馈](https://github.com/BanBrick-zhang/RetroEngine/issues) · 当前版本：`0.1.4`
+[GitHub 仓库](https://github.com/BanBrick-zhang/RetroEngine) · [问题反馈](https://github.com/BanBrick-zhang/RetroEngine/issues) · 当前版本：`0.1.5`
 
 RetroEngine（pubspec 包名 `retroengine`）直接读写设备共享存储中的游戏库目录，识别各平台 ROM 与 `savedeck.toml`，并从 ScreenScraper.fr 拉取封面（box-2D）、视频、简介、开发商、发售日期及 wheel、box-texture、box-3D、support-2D、fanart、mixrbv 等资源，写回配置与 `media/` 目录；同时可以按平台或单个游戏指定模拟器并直接拉起游戏，配套云存档与游玩统计。
 
@@ -253,6 +253,20 @@ mixrbv = "media/示例游戏/mixrbv-7ca294ab-8018-45cd-9fc7-481d6b504bb3.png"
   目录已自动保存，会自动重新扫描，无需重新选择。
 
 ## 八、版本记录
+
+### 0.1.5
+
+- 云存档：页面重构，WebDAV 服务器配置默认折叠，只在需要修改账号时展开，首屏不再被
+  输入框占满；同步进度卡片改用固定 key，列表子项增删时不会把展开状态错位到别的卡片。
+- 云存档：新增「云端存档文件」浏览，递归列出 WebDAV 上的文件与目录，支持二次确认后
+  手动删除单个文件或整个目录。
+- 账号：新增「删除账号云端数据」，退出登录后可清理远端残留数据；云端统计改为标题在上、
+  数值在下，长标题不再把数值挤到不同位置或造成溢出。
+- 设置：新增「存储分析」分区入口，可直接跳转存储分析页；设置导航补齐分组说明，
+  配置导出 / 导入与恢复默认设置的提示统一。
+- 侧边菜单：支持固定在底部的入口（关于 / 设置），左右等宽排列，不随列表滚动。
+- 游戏库：收敛视图切换的图标判断逻辑；主题配色微调。
+- 版本号升至 `0.1.5+15`。
 
 ### 0.1.4
 

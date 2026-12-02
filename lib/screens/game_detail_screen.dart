@@ -946,7 +946,7 @@ class _GameDetailScreenState extends State<GameDetailScreen>
           Transform.scale(
             scale: 1.2,
             child: ImageFiltered(
-              imageFilter: ImageFilter.blur(sigmaX: 26, sigmaY: 26),
+              imageFilter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
               // 高斯模糊会抹掉细节，按半分辨率解码即可，省下大量内存。
               child: DecodedFileImage(
                 path,

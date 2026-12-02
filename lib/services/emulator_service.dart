@@ -326,7 +326,7 @@ class EmulatorService {
     if (installed.isNotEmpty &&
         !installed.any((a) => a.packageName == config.packageName)) {
       throw EmulatorException(
-        '「${config.label}」未安装，请在游戏库管理中重新选择',
+        '「${config.label}」未安装，请在设置的「游戏库」中重新选择',
         reason: 'not_installed',
       );
     }

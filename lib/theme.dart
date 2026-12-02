@@ -580,8 +580,8 @@ class _ImageBackdrop extends StatelessWidget {
           child: RepaintBoundary(
             child: ImageFiltered(
               imageFilter: ImageFilter.blur(
-                sigmaX: 26,
-                sigmaY: 26,
+                sigmaX: 18,
+                sigmaY: 18,
                 tileMode: TileMode.clamp,
               ),
               child: Image.file(
@@ -600,7 +600,7 @@ class _ImageBackdrop extends StatelessWidget {
         Positioned.fill(
           child: DecoratedBox(
             decoration: BoxDecoration(
-              color: AppTheme.background.withValues(alpha: 0.62),
+              color: AppTheme.background.withValues(alpha: 0.5),
             ),
           ),
         ),

@@ -33,7 +33,6 @@ import 'file_browser_screen.dart';
 import 'game_detail_screen.dart';
 import 'library_edit_screen.dart';
 import 'settings_screen.dart';
-import 'storage_analysis_screen.dart';
 import 'task_center_screen.dart';
 
 /// 筛选面板里的游玩状态选项（与 [GamePlayedFilter] 一一对应）。
@@ -335,8 +334,7 @@ class _LibraryScreenState extends State<LibraryScreen>
     await PreferencesService.setLibraryViewMode(mode);
   }
 
-  IconData get _viewModeIcon =>
-      _viewMode == 'carousel'
+  IconData get _viewModeIcon => _viewMode == 'carousel'
           ? Icons.view_carousel_outlined
           : Icons.grid_view_outlined;
 
@@ -423,7 +421,8 @@ class _LibraryScreenState extends State<LibraryScreen>
                         setState(() => _query = value);
                         setDialogState(() {});
                       },
-                      onSubmitted: (_) => Navigator.of(dialogContext).maybePop(),
+                      onSubmitted: (_) =>
+                          Navigator.of(dialogContext).maybePop(),
                       decoration: InputDecoration(
                         isDense: true,
                         hintText: '名称 / 文件名 / 开发商 / 平台',
@@ -440,10 +439,7 @@ class _LibraryScreenState extends State<LibraryScreen>
                             ? null
                             : IconButton(
                                 tooltip: '清除搜索',
-                                icon: const Icon(
-                                  Icons.close_rounded,
-                                  size: 16,
-                                ),
+                                icon: const Icon(Icons.close_rounded, size: 16),
                                 constraints: const BoxConstraints(
                                   minWidth: kMinTouchTarget,
                                   minHeight: kMinTouchTarget,
@@ -522,9 +518,7 @@ class _LibraryScreenState extends State<LibraryScreen>
   int _matchCount(String query) {
     final terms = splitQueryTerms(query);
     return _visibleGames()
-        .where(
-          (item) => matchesQuery(item.game, item.platform.platform, terms),
-        )
+        .where((item) => matchesQuery(item.game, item.platform.platform, terms))
         .length;
   }
 
@@ -1117,8 +1111,9 @@ class _LibraryScreenState extends State<LibraryScreen>
     _platforms = List<PlatformLibrary>.of(platforms);
 
     if (selectedDirectory != null) {
-      final index =
-          _platforms.indexWhere((p) => p.directory == selectedDirectory);
+      final index = _platforms.indexWhere(
+        (p) => p.directory == selectedDirectory,
+      );
       if (index >= 0) _selected = index;
     }
     if (_selected >= _platforms.length) _selected = 0;
@@ -1138,7 +1133,8 @@ class _LibraryScreenState extends State<LibraryScreen>
         if (platform.directory != focused.platform.directory) continue;
         for (final game in platform.games) {
           final focusId = focused.game.id;
-          final sameId = game.id != null &&
+          final sameId =
+              game.id != null &&
               game.id!.isNotEmpty &&
               focusId != null &&
               focusId.isNotEmpty &&
@@ -1438,68 +1434,56 @@ class _LibraryScreenState extends State<LibraryScreen>
     );
   }
 
-  /// 左上角「选项」菜单：按「库工具 / 同步 / 设置 / 关于」分组，
-  /// 账号、云存档不再淹没在扁平列表里。
+  /// 左上角「选项」菜单：账号、游戏生涯、云存档、游戏库、任务中心按序排列，
+  /// 「关于」与「设置」固定在弹窗底部左右两侧。
   Future<void> _openSideMenu() async {
     final selected = await showSideMenu(
       context,
       subtitle: null,
       actions: const <SideMenuAction>[
         SideMenuAction(
-          id: 'library',
-          group: '库工具',
-          label: '游戏库管理',
-          subtitle: '目录、平台与列表顺序',
-          icon: Icons.folder_special_outlined,
+          id: 'account',
+          label: '账号',
+          subtitle: '登录、设置同步、设备与冲突记录',
+          icon: Icons.person_outline,
         ),
         SideMenuAction(
           id: 'career',
-          group: '库工具',
           label: '游戏生涯',
           subtitle: '游玩时长与通关统计',
           icon: Icons.emoji_events_outlined,
         ),
         SideMenuAction(
-          id: 'tasks',
-          group: '库工具',
-          label: '任务中心',
-          subtitle: '后台搜刮进度、失败原因与重试',
-          icon: Icons.task_alt_outlined,
-        ),
-        SideMenuAction(
-          id: 'storage',
-          group: '库工具',
-          label: '存储分析',
-          subtitle: 'ROM、媒体、存档占用与缓存清理',
-          icon: Icons.pie_chart_outline_rounded,
-        ),
-        SideMenuAction(
           id: 'cloud',
-          group: '同步',
           label: '云存档',
           subtitle: 'WebDAV 跨设备同步存档',
           icon: Icons.cloud_outlined,
         ),
         SideMenuAction(
-          id: 'account',
-          group: '同步',
-          label: '账号与多设备',
-          subtitle: '登录、设置同步、设备与冲突记录',
-          icon: Icons.person_outline,
+          id: 'library',
+          label: '游戏库',
+          subtitle: '目录、平台与列表顺序',
+          icon: Icons.folder_special_outlined,
+        ),
+        SideMenuAction(
+          id: 'tasks',
+          label: '任务中心',
+          subtitle: '后台搜刮进度、失败原因与重试',
+          icon: Icons.task_alt_outlined,
+        ),
+      ],
+      footerActions: const <SideMenuAction>[
+        SideMenuAction(
+          id: 'about',
+          label: '关于',
+          subtitle: '版本信息与开源说明',
+          icon: Icons.info_outline,
         ),
         SideMenuAction(
           id: 'settings',
-          group: '设置',
           label: '设置',
           subtitle: '目录、搜刮与界面偏好',
           icon: Icons.settings_outlined,
-        ),
-        SideMenuAction(
-          id: 'about',
-          group: '关于',
-          label: '关于本应用',
-          subtitle: '版本信息与开源说明',
-          icon: Icons.info_outline,
         ),
       ],
     );
@@ -1531,9 +1515,6 @@ class _LibraryScreenState extends State<LibraryScreen>
         break;
       case 'tasks':
         await TaskCenterScreen.open(context);
-        break;
-      case 'storage':
-        await _openStorageAnalysis();
         break;
       case 'cloud':
         await Navigator.of(context).push<void>(
@@ -1603,20 +1584,6 @@ class _LibraryScreenState extends State<LibraryScreen>
             child: const Text('关闭'),
           ),
         ],
-      ),
-    );
-  }
-
-  /// 打开存储分析页：复用当前已加载的平台数据，避免重复扫描。
-  Future<void> _openStorageAnalysis() async {
-    if (_platforms.isEmpty) {
-      _showMessage('请先绑定游戏库');
-      return;
-    }
-    await Navigator.of(context).push<void>(
-      AppPageRoute<void>(
-        settings: const RouteSettings(name: 'storage-analysis'),
-        builder: (_) => StorageAnalysisScreen(libraries: _platforms),
       ),
     );
   }
@@ -1795,7 +1762,7 @@ class _LibraryScreenState extends State<LibraryScreen>
     return Column(
       children: [
         SizedBox(height: compact ? 2 : 6),
-        // 平台名称与排序统一在设置的「游戏库管理」中维护，这里只保留状态提示。
+        // 平台名称与排序统一在设置的「游戏库」中维护，这里只保留状态提示。
         if (platform.loadError != null)
           _statusBanner(
             icon: Icons.error_outline,
@@ -1986,9 +1953,8 @@ class _LibraryScreenState extends State<LibraryScreen>
     );
 
     // 轮播是单平台组件，无法承载过滤结果；有搜索或筛选时回退为网格。
-    final canUseCarousel = _viewMode == 'carousel' &&
-        _query.trim().isEmpty &&
-        !_filter.isActive;
+    final canUseCarousel =
+        _viewMode == 'carousel' && _query.trim().isEmpty && !_filter.isActive;
 
     if (canUseCarousel) {
       return LibraryCarousel(
@@ -2261,4 +2227,3 @@ class _CategoryGame {
 
   const _CategoryGame(this.platform, this.game);
 }
-

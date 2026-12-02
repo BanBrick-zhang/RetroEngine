@@ -21,7 +21,7 @@ const List<String> _romExtensions = <String>[
   'sms', 'gg', 'pce', 'gcm', 'rvz', 'a26', 'vpk', 'wbfs', 'gdi', 'fds',
 ];
 
-/// 游戏库管理：对已扫描平台进行重命名、排序、新增平台与导入 ROM。
+/// 游戏库：对已扫描平台进行重命名、排序、新增平台与导入 ROM。
 class LibraryEditScreen extends StatefulWidget {
   final ValueChanged<String>? onChanged;
 
@@ -120,7 +120,7 @@ class _LibraryEditScreenState extends State<LibraryEditScreen> {
     return Scaffold(
       backgroundColor: AppTheme.background,
       appBar: AppBar(
-        title: const Text('游戏库管理'),
+        title: const Text('游戏库'),
         actions: [
           IconButton(
             tooltip: '刷新',

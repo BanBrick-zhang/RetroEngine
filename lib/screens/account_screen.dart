@@ -110,8 +110,12 @@ class _AccountScreenState extends State<AccountScreen> {
       });
     } on WebDavException catch (e) {
       if (!silent && mounted) {
-        AppToast.show(context, e.message,
-            icon: Icons.error_outline, color: AppTheme.danger);
+        AppToast.show(
+          context,
+          e.message,
+          icon: Icons.error_outline,
+          color: AppTheme.danger,
+        );
       }
     } catch (_) {
       // 离线时保留已有数据。
@@ -123,22 +127,27 @@ class _AccountScreenState extends State<AccountScreen> {
     FocusScope.of(context).unfocus();
     setState(() => _busy = true);
     try {
-      await AccountService.signIn(
-        _usernameCtrl.text,
-        _passwordCtrl.text,
-      );
+      await AccountService.signIn(_usernameCtrl.text, _passwordCtrl.text);
       if (!mounted) return;
       AppToast.show(context, '登录成功', icon: Icons.check_circle_outline);
       await _load();
     } on WebDavException catch (e) {
       if (mounted) {
-        AppToast.show(context, e.message, icon: Icons.error_outline,
-            color: AppTheme.danger);
+        AppToast.show(
+          context,
+          e.message,
+          icon: Icons.error_outline,
+          color: AppTheme.danger,
+        );
       }
     } catch (e) {
       if (mounted) {
-        AppToast.show(context, '登录失败：$e',
-            icon: Icons.error_outline, color: AppTheme.danger);
+        AppToast.show(
+          context,
+          '登录失败：$e',
+          icon: Icons.error_outline,
+          color: AppTheme.danger,
+        );
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -152,8 +161,12 @@ class _AccountScreenState extends State<AccountScreen> {
       setState(() => _cloud = snapshot);
     } on WebDavException catch (e) {
       if (!silent && mounted) {
-        AppToast.show(context, e.message,
-            icon: Icons.error_outline, color: AppTheme.danger);
+        AppToast.show(
+          context,
+          e.message,
+          icon: Icons.error_outline,
+          color: AppTheme.danger,
+        );
       }
     } catch (_) {
       // 离线时静默失败，保留本地状态。
@@ -177,13 +190,21 @@ class _AccountScreenState extends State<AccountScreen> {
       );
     } on WebDavException catch (e) {
       if (mounted) {
-        AppToast.show(context, e.message,
-            icon: Icons.error_outline, color: AppTheme.danger);
+        AppToast.show(
+          context,
+          e.message,
+          icon: Icons.error_outline,
+          color: AppTheme.danger,
+        );
       }
     } catch (e) {
       if (mounted) {
-        AppToast.show(context, '备份失败：$e',
-            icon: Icons.error_outline, color: AppTheme.danger);
+        AppToast.show(
+          context,
+          '备份失败：$e',
+          icon: Icons.error_outline,
+          color: AppTheme.danger,
+        );
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -228,13 +249,21 @@ class _AccountScreenState extends State<AccountScreen> {
       );
     } on WebDavException catch (e) {
       if (mounted) {
-        AppToast.show(context, e.message,
-            icon: Icons.error_outline, color: AppTheme.danger);
+        AppToast.show(
+          context,
+          e.message,
+          icon: Icons.error_outline,
+          color: AppTheme.danger,
+        );
       }
     } catch (e) {
       if (mounted) {
-        AppToast.show(context, '恢复失败：$e',
-            icon: Icons.error_outline, color: AppTheme.danger);
+        AppToast.show(
+          context,
+          '恢复失败：$e',
+          icon: Icons.error_outline,
+          color: AppTheme.danger,
+        );
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -260,6 +289,109 @@ class _AccountScreenState extends State<AccountScreen> {
       _busy = false;
     });
     AppToast.show(context, '已退出账号，云存档配置仍保留', icon: Icons.logout);
+  }
+
+  /// 手动删除云端账号数据：两次确认后清空 accounts/<用户名>/ 目录。
+  Future<void> _deleteCloudData() async {
+    if (_busy) return;
+    final folder = AccountService.folderFor(_username ?? '');
+    final first = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('删除账号云端数据？'),
+        content: Text(
+          '将删除云端「$folder」目录下的全部数据，包括账户备份与设备列表，'
+          '所有设备都将无法再读取这些内容。\n\n'
+          '本地游玩记录不会被删除；如需保留，请先执行一次「备份」。',
+          style: TextStyle(
+            color: AppTheme.textSecondary,
+            fontSize: 12.5,
+            height: 1.6,
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text('继续', style: TextStyle(color: AppTheme.danger)),
+          ),
+        ],
+      ),
+    );
+    if (first != true || !mounted) return;
+
+    final second = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('再次确认删除？'),
+        content: Text(
+          '此操作无法撤销。删除后云端账号数据将为空，可重新执行「备份」上传。',
+          style: TextStyle(
+            color: AppTheme.textSecondary,
+            fontSize: 12.5,
+            height: 1.6,
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text(
+              '删除',
+              style: TextStyle(
+                color: AppTheme.danger,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (second != true || !mounted) return;
+
+    setState(() => _busy = true);
+    try {
+      await AccountService.deleteCloudData();
+      if (!mounted) return;
+      setState(() {
+        _cloud = null;
+        _lastBackupMs = null;
+        _devices = const <DeviceRecord>[];
+        _conflicts = const <ProfileConflict>[];
+      });
+      AppToast.show(
+        context,
+        '已删除账号云端数据',
+        icon: Icons.delete_forever_outlined,
+        color: AppTheme.danger,
+      );
+    } on WebDavException catch (e) {
+      if (mounted) {
+        AppToast.show(
+          context,
+          e.message,
+          icon: Icons.error_outline,
+          color: AppTheme.danger,
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        AppToast.show(
+          context,
+          '删除失败：$e',
+          icon: Icons.error_outline,
+          color: AppTheme.danger,
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -329,13 +461,21 @@ class _AccountScreenState extends State<AccountScreen> {
       await _refreshCloud(silent: true);
     } on WebDavException catch (e) {
       if (mounted) {
-        AppToast.show(context, e.message,
-            icon: Icons.error_outline, color: AppTheme.danger);
+        AppToast.show(
+          context,
+          e.message,
+          icon: Icons.error_outline,
+          color: AppTheme.danger,
+        );
       }
     } catch (e) {
       if (mounted) {
-        AppToast.show(context, '同步失败：$e',
-            icon: Icons.error_outline, color: AppTheme.danger);
+        AppToast.show(
+          context,
+          '同步失败：$e',
+          icon: Icons.error_outline,
+          color: AppTheme.danger,
+        );
       }
     } finally {
       if (mounted) setState(() => _syncBusy = false);
@@ -362,8 +502,7 @@ class _AccountScreenState extends State<AccountScreen> {
             child: const Text('取消'),
           ),
           ElevatedButton(
-            onPressed: () =>
-                Navigator.of(context).pop(controller.text.trim()),
+            onPressed: () => Navigator.of(context).pop(controller.text.trim()),
             child: const Text('保存'),
           ),
         ],
@@ -403,7 +542,7 @@ class _AccountScreenState extends State<AccountScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('账号与多设备'),
+        title: const Text('账号'),
         actions: [
           IconButton(
             tooltip: '刷新云端状态',
@@ -456,11 +595,14 @@ class _AccountScreenState extends State<AccountScreen> {
             children: [
               Icon(Icons.person_outline, size: 20, color: AppTheme.accent),
               SizedBox(width: 8),
-              Text('登录账号',
+              Text(
+                '登录账号',
                   style: TextStyle(
                       color: AppTheme.textPrimary,
                       fontSize: 16,
-                      fontWeight: FontWeight.w700)),
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
             ],
           ),
           const SizedBox(height: 6),
@@ -468,7 +610,10 @@ class _AccountScreenState extends State<AccountScreen> {
             '使用 WebDAV 账号密码登录，账户数据保存在云端 RetroEngine/accounts 文件夹。\n'
             '账号凭据与云存档同步的 WebDAV 账号相互独立：登录或退出账号不会修改云存档配置。',
             style: TextStyle(
-                color: AppTheme.textSecondary, fontSize: 11.5, height: 1.5),
+              color: AppTheme.textSecondary,
+              fontSize: 11.5,
+              height: 1.5,
+            ),
           ),
           const SizedBox(height: 16),
           TextField(
@@ -498,19 +643,25 @@ class _AccountScreenState extends State<AccountScreen> {
               decoration: BoxDecoration(
                 color: AppTheme.warning.withValues(alpha: 0.08),
                 borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: AppTheme.warning.withValues(alpha: 0.3)),
+                border: Border.all(
+                  color: AppTheme.warning.withValues(alpha: 0.3),
+                ),
               ),
               child: Text(
                 '尚未配置 WebDAV 服务器地址，请先在「云存档」页填写服务器地址。',
                 style: TextStyle(
-                    color: AppTheme.warning, fontSize: 11.5, height: 1.5),
+                  color: AppTheme.warning,
+                  fontSize: 11.5,
+                  height: 1.5,
+                ),
               ),
             ),
           ] else ...[
             const SizedBox(height: 10),
-            Text('服务器：$_serverHost',
-                style: TextStyle(
-                    color: AppTheme.textSecondary, fontSize: 11)),
+            Text(
+              '服务器：$_serverHost',
+              style: TextStyle(color: AppTheme.textSecondary, fontSize: 11),
+            ),
           ],
           const SizedBox(height: 18),
           ElevatedButton.icon(
@@ -520,7 +671,9 @@ class _AccountScreenState extends State<AccountScreen> {
                     width: 16,
                     height: 16,
                     child: CircularProgressIndicator(
-                        strokeWidth: 2, color: Colors.white),
+                      strokeWidth: 2,
+                      color: Colors.white,
+                    ),
                   )
                 : const Icon(Icons.login, size: 18),
             label: Text(_busy ? '正在登录…' : '登录'),
@@ -547,8 +700,11 @@ class _AccountScreenState extends State<AccountScreen> {
                   color: AppTheme.accent.withValues(alpha: 0.1),
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: Icon(Icons.person_rounded,
-                    size: 22, color: AppTheme.accent),
+                child: Icon(
+                  Icons.person_rounded,
+                  size: 22,
+                  color: AppTheme.accent,
+                ),
               ),
               const SizedBox(width: 12),
               Expanded(
@@ -556,20 +712,25 @@ class _AccountScreenState extends State<AccountScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text(_username ?? '',
+                    Text(
+                      _username ?? '',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                             color: AppTheme.textPrimary,
                             fontSize: 15,
-                            fontWeight: FontWeight.w700)),
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
                     const SizedBox(height: 2),
                     Text(
                       _lastBackupMs == null
                           ? '尚未备份到云端'
                           : '最近备份：${_formatTime(DateTime.fromMillisecondsSinceEpoch(_lastBackupMs!))}',
                       style: TextStyle(
-                          color: AppTheme.textSecondary, fontSize: 11),
+                        color: AppTheme.textSecondary,
+                        fontSize: 11,
+                      ),
                     ),
                   ],
                 ),
@@ -579,21 +740,26 @@ class _AccountScreenState extends State<AccountScreen> {
           const SizedBox(height: 14),
           Divider(height: 1, color: AppTheme.border),
           const SizedBox(height: 12),
-          _cloudRow('云端游戏', cloud == null ? '—' : '${cloud.gameCount} 款'),
-          const SizedBox(height: 7),
-          _cloudRow(
-              '已通关', cloud == null ? '—' : '${cloud.completedCount} 款'),
-          const SizedBox(height: 7),
-          _cloudRow(
-            '云端总时长',
-            cloud == null
-                ? '—'
-                : PlayTimeFormat.format(cloud.totalSeconds),
+          Wrap(
+            spacing: 26,
+            runSpacing: 10,
+            children: [
+              _cloudStat(
+                '云端游戏',
+                cloud == null ? '—' : '${cloud.gameCount} 款',
+              ),
+              _cloudStat(
+                '已通关',
+                cloud == null ? '—' : '${cloud.completedCount} 款',
+              ),
+              _cloudStat(
+                '云端总时长',
+                cloud == null ? '—' : PlayTimeFormat.format(cloud.totalSeconds),
+              ),
+              if (cloud?.updatedAt != null)
+                _cloudStat('云端更新', _formatTime(cloud!.updatedAt!)),
+            ],
           ),
-          if (cloud?.updatedAt != null) ...[
-            const SizedBox(height: 7),
-            _cloudRow('云端更新', _formatTime(cloud!.updatedAt!)),
-          ],
           const SizedBox(height: 10),
           Container(
             padding: const EdgeInsets.all(10),
@@ -660,32 +826,55 @@ class _AccountScreenState extends State<AccountScreen> {
               const Spacer(),
               TextButton(
                 onPressed: _busy ? null : _signOut,
-                child: Text('退出登录',
-                    style: TextStyle(color: AppTheme.danger)),
+                child: Text('退出登录', style: TextStyle(color: AppTheme.danger)),
               ),
             ],
+          ),
+          const SizedBox(height: 4),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              onPressed: _busy ? null : _deleteCloudData,
+              icon: Icon(
+                Icons.delete_forever_outlined,
+                size: 16,
+                color: AppTheme.danger,
+              ),
+              label: Text(
+                '删除账号云端数据',
+                style: TextStyle(color: AppTheme.danger, fontSize: 12),
+              ),
+            ),
           ),
         ],
       ),
     );
   }
 
-  Widget _cloudRow(String label, String value) {
-    return Row(
+  /// 统计项：标题在上、数值在下，两者左对齐。
+  ///
+  /// 之前标题与数值同一行，标题字数不同（「已通关」对「云端总时长」）会把
+  /// 后面的数值挤到不同位置；改成上下两行后既对齐，也不会随字号放大而溢出。
+  Widget _cloudStat(String label, String value) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(label,
-            style: TextStyle(
-                color: AppTheme.textSecondary, fontSize: 12)),
-        const Spacer(),
-        Flexible(
-          child: Text(
-            value,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-                color: AppTheme.textPrimary,
-                fontSize: 12,
-                fontWeight: FontWeight.w600),
+        Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(color: AppTheme.textSecondary, fontSize: 11),
+        ),
+        const SizedBox(height: 3),
+        Text(
+          value,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            color: AppTheme.textPrimary,
+            fontSize: 14,
+            fontWeight: FontWeight.w600,
           ),
         ),
       ],
@@ -720,10 +909,7 @@ class _AccountScreenState extends State<AccountScreen> {
                 _lastSyncAt == null
                     ? '尚未同步'
                     : '上次 ${_formatTime(_lastSyncAt!)}',
-                style: TextStyle(
-                  color: AppTheme.textSecondary,
-                  fontSize: 11,
-                ),
+                style: TextStyle(color: AppTheme.textSecondary, fontSize: 11),
               ),
             ],
           ),
@@ -741,10 +927,7 @@ class _AccountScreenState extends State<AccountScreen> {
           Wrap(
             spacing: 8,
             runSpacing: 6,
-            children: [
-              for (final scope in SyncScope.values)
-                _scopeChip(scope),
-            ],
+            children: [for (final scope in SyncScope.values) _scopeChip(scope)],
           ),
           const SizedBox(height: 14),
           _directionTile(
@@ -780,7 +963,9 @@ class _AccountScreenState extends State<AccountScreen> {
           Row(
             children: [
               TextButton.icon(
-                onPressed: _syncBusy ? null : () => _runSync(SyncDirection.merge),
+                onPressed: _syncBusy
+                    ? null
+                    : () => _runSync(SyncDirection.merge),
                 icon: const Icon(Icons.merge_type, size: 16),
                 label: const Text('智能合并'),
               ),
@@ -809,9 +994,7 @@ class _AccountScreenState extends State<AccountScreen> {
     final selected = _scopes.contains(scope);
     return FilterChip(
       selected: selected,
-      onSelected: _syncBusy
-          ? null
-          : (value) => _toggleScope(scope, value),
+      onSelected: _syncBusy ? null : (value) => _toggleScope(scope, value),
       label: Text(
         scope.label,
         style: TextStyle(
@@ -821,9 +1004,7 @@ class _AccountScreenState extends State<AccountScreen> {
       ),
       selectedColor: AppTheme.accent,
       backgroundColor: AppTheme.subtleFill,
-      side: BorderSide(
-        color: selected ? AppTheme.accent : AppTheme.border,
-      ),
+      side: BorderSide(color: selected ? AppTheme.accent : AppTheme.border),
       visualDensity: VisualDensity.compact,
       showCheckmark: false,
     );
@@ -846,8 +1027,7 @@ class _AccountScreenState extends State<AccountScreen> {
         : differs
         ? AppTheme.accent
         : AppTheme.success;
-    final scopes = _scopes.toList()
-      ..sort((a, b) => a.index.compareTo(b.index));
+    final scopes = _scopes.toList()..sort((a, b) => a.index.compareTo(b.index));
     return Container(
       padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
       decoration: BoxDecoration(
@@ -1098,7 +1278,11 @@ class _AccountScreenState extends State<AccountScreen> {
         children: [
           Row(
             children: [
-              Icon(Icons.rule_folder_outlined, size: 18, color: AppTheme.warning),
+              Icon(
+                Icons.rule_folder_outlined,
+                size: 18,
+                color: AppTheme.warning,
+              ),
               const SizedBox(width: 8),
               Text(
                 '冲突合并记录',
@@ -1168,10 +1352,7 @@ class _AccountScreenState extends State<AccountScreen> {
                     ),
                     child: Text(
                       conflict.resolutionLabel,
-                      style: TextStyle(
-                        color: AppTheme.accent,
-                        fontSize: 10,
-                      ),
+                      style: TextStyle(color: AppTheme.accent, fontSize: 10),
                     ),
                   ),
                 ],
@@ -1181,10 +1362,7 @@ class _AccountScreenState extends State<AccountScreen> {
             const SizedBox(height: 6),
             Text(
               '另有 ${_conflicts.length - 8} 条更早的记录',
-              style: TextStyle(
-                color: AppTheme.textSecondary,
-                fontSize: 10.5,
-              ),
+              style: TextStyle(color: AppTheme.textSecondary, fontSize: 10.5),
             ),
           ],
         ],
@@ -1201,11 +1379,14 @@ class _AccountScreenState extends State<AccountScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('账户数据包含',
+          Text(
+            '账户数据包含',
               style: TextStyle(
                   color: AppTheme.textPrimary,
                   fontSize: 13,
-                  fontWeight: FontWeight.w600)),
+              fontWeight: FontWeight.w600,
+            ),
+          ),
           SizedBox(height: 8),
           Text(
             '· 所有游戏的游玩历史与累计游玩时长\n'
@@ -1216,7 +1397,10 @@ class _AccountScreenState extends State<AccountScreen> {
             '设置保存在同一目录的 profile.json，设备列表保存在 devices.json。\n'
             '这些数据与云存档（WebDAV 同步目录）互相独立，退出账号不会清空云存档密码。',
             style: TextStyle(
-                color: AppTheme.textSecondary, fontSize: 11.5, height: 1.7),
+              color: AppTheme.textSecondary,
+              fontSize: 11.5,
+              height: 1.7,
+            ),
           ),
         ],
       ),

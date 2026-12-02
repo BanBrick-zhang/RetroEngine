@@ -31,10 +31,12 @@ class SideMenuAction {
 
 /// 从左侧滑出的「选项」菜单，点击返回所选项的 [SideMenuAction.id]。
 ///
+/// [footerActions] 固定在菜单底部（例如「关于」「设置」），不随列表滚动。
 /// 横屏覆盖约 1/4 屏宽，竖屏按约 1/4 屏面积取宽度，保证菜单项可点击。
 Future<String?> showSideMenu(
   BuildContext context, {
   required List<SideMenuAction> actions,
+  List<SideMenuAction> footerActions = const <SideMenuAction>[],
   String title = 'RetroEngine',
   String? subtitle,
 }) {
@@ -46,6 +48,7 @@ Future<String?> showSideMenu(
     transitionDuration: const Duration(milliseconds: 240),
     pageBuilder: (context, animation, secondary) => _SideMenu(
       actions: actions,
+      footerActions: footerActions,
       title: title,
       subtitle: subtitle ?? '',
     ),
@@ -71,11 +74,13 @@ Future<String?> showSideMenu(
 
 class _SideMenu extends StatefulWidget {
   final List<SideMenuAction> actions;
+  final List<SideMenuAction> footerActions;
   final String title;
   final String subtitle;
 
   const _SideMenu({
     required this.actions,
+    required this.footerActions,
     required this.title,
     required this.subtitle,
   });
@@ -109,8 +114,10 @@ class _SideMenuState extends State<_SideMenu>
     final size = MediaQuery.of(context).size;
     // 按可用宽度取断点，而不是只看方向：宽屏占 1/4，窄屏占一半左右。
     final wide = size.width >= 600;
-    final width = (wide ? size.width * 0.25 : size.width * 0.52)
-        .clamp(wide ? 230.0 : 200.0, 340.0);
+    final width = (wide ? size.width * 0.25 : size.width * 0.52).clamp(
+      wide ? 230.0 : 200.0,
+      340.0,
+    );
 
     return Align(
       alignment: Alignment.centerLeft,
@@ -153,6 +160,7 @@ class _SideMenuState extends State<_SideMenu>
                         itemBuilder: (context, index) => _item(index),
                       ),
                     ),
+                    if (widget.footerActions.isNotEmpty) _footer(),
                   ],
                 ),
               ),
@@ -209,13 +217,73 @@ class _SideMenuState extends State<_SideMenu>
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                        color: AppTheme.textSecondary, fontSize: 11),
+                      color: AppTheme.textSecondary,
+                      fontSize: 11,
+                    ),
                   ),
                 ],
               ],
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  /// 固定在底部的入口（关于 / 设置），左右等宽排列。
+  Widget _footer() {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const Divider(height: 1),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
+          child: Row(
+            children: [
+              for (var i = 0; i < widget.footerActions.length; i++) ...[
+                if (i > 0) const SizedBox(width: 8),
+                Expanded(child: _footerItem(widget.footerActions[i])),
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _footerItem(SideMenuAction action) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: () => Navigator.of(context).pop(action.id),
+        child: Ink(
+          decoration: BoxDecoration(
+            color: AppTheme.accent.withValues(alpha: 0.08),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: AppTheme.border.withValues(alpha: 0.6)),
+          ),
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(action.icon, size: 16, color: AppTheme.accent),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
+                  action.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: AppTheme.textPrimary,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -227,7 +295,8 @@ class _SideMenuState extends State<_SideMenu>
       parent: _controller,
       curve: Interval(start, 1, curve: Curves.easeOutCubic),
     );
-    final showGroupHeader = action.group != null &&
+    final showGroupHeader =
+        action.group != null &&
         (index == 0 || widget.actions[index - 1].group != action.group);
     return FadeTransition(
       opacity: animation,
@@ -265,7 +334,9 @@ class _SideMenuState extends State<_SideMenu>
                       borderRadius: BorderRadius.circular(14),
                     ),
                     padding: const EdgeInsets.symmetric(
-                        horizontal: 12, vertical: 11),
+                      horizontal: 12,
+                      vertical: 11,
+                    ),
                     child: Row(
                       children: [
                         Container(
@@ -275,8 +346,11 @@ class _SideMenuState extends State<_SideMenu>
                             color: AppTheme.accent.withValues(alpha: 0.1),
                             borderRadius: BorderRadius.circular(10),
                           ),
-                          child:
-                              Icon(action.icon, size: 18, color: AppTheme.accent),
+                          child: Icon(
+                            action.icon,
+                            size: 18,
+                            color: AppTheme.accent,
+                          ),
                         ),
                         const SizedBox(width: 12),
                         Expanded(
@@ -301,13 +375,17 @@ class _SideMenuState extends State<_SideMenu>
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
                                     color: AppTheme.textSecondary,
-                                    fontSize: 11),
+                                  fontSize: 11,
+                                ),
                               ),
                             ],
                           ),
                         ),
-                        Icon(Icons.chevron_right,
-                            size: 18, color: AppTheme.textSecondary),
+                        Icon(
+                          Icons.chevron_right,
+                          size: 18,
+                          color: AppTheme.textSecondary,
+                        ),
                       ],
                     ),
                   ),

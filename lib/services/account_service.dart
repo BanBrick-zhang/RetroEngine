@@ -24,8 +24,7 @@ class AccountSnapshot {
   Map<String, dynamic> toJson() => <String, dynamic>{
         'version': 1,
         'username': username,
-        'updated_at':
-            (updatedAt ?? DateTime.now()).toIso8601String(),
+    'updated_at': (updatedAt ?? DateTime.now()).toIso8601String(),
         'stats': stats,
       };
 
@@ -175,8 +174,10 @@ class AccountService {
       final path = _remotePath(client, username);
       await client.ensureDirectory(p.posix.dirname(path));
       final temp = File(
-        p.join(Directory.systemTemp.path,
-            'retroengine_account_${DateTime.now().microsecondsSinceEpoch}.json'),
+        p.join(
+          Directory.systemTemp.path,
+          'retroengine_account_${DateTime.now().microsecondsSinceEpoch}.json',
+        ),
       );
       await temp.writeAsString(
         const JsonEncoder.withIndent('  ').convert(snapshot.toJson()),
@@ -209,9 +210,7 @@ class AccountService {
       if (decoded is! Map) {
         throw const WebDavException('云端账户数据格式不正确');
       }
-      return AccountSnapshot.fromJson(
-        Map<String, dynamic>.from(decoded),
-      );
+      return AccountSnapshot.fromJson(Map<String, dynamic>.from(decoded));
     } on WebDavException catch (e) {
       if (e.message.contains('404') || e.message.contains('不存在')) {
         return null;
@@ -230,5 +229,44 @@ class AccountService {
       throw const WebDavException('云端暂无该账号的备份数据');
     }
     return PlaytimeService.instance.importStats(snapshot.stats);
+  }
+
+  /// 手动删除该账号在云端的全部数据（`accounts/<用户名>/` 目录及其中文件）。
+  ///
+  /// 只影响云端，本地游玩记录与账号会话保持不变。
+  static Future<void> deleteCloudData() async {
+    final username = await PreferencesService.accountUsername;
+    if (username == null || username.isEmpty) {
+      throw const WebDavException('尚未登录账号');
+    }
+    final client = await accountClient();
+    final root = client.remoteRoot;
+    final relative = folderFor(username);
+    final path = root.isEmpty ? relative : '$root/$relative';
+    try {
+      await _deleteTree(client, path);
+      await client.delete(path);
+      await PreferencesService.setAccountLastBackupMs(null);
+    } finally {
+      client.close();
+    }
+  }
+
+  /// 递归删除目录内容；目录不存在时直接返回，交给上层 DELETE 忽略 404。
+  static Future<void> _deleteTree(WebDavService client, String path) async {
+    List<WebDavEntry> entries;
+    try {
+      entries = await client.list(path);
+    } catch (_) {
+      return;
+    }
+    for (final entry in entries) {
+      final child = <String>[
+        ...path.split('/'),
+        ...entry.relativePath.split('/'),
+      ].where((s) => s.isNotEmpty).join('/');
+      if (entry.isDirectory) await _deleteTree(client, child);
+      await client.delete(child);
+    }
   }
 }
