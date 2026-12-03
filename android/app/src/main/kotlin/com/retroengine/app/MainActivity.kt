@@ -1,7 +1,10 @@
 package com.retroengine.app
 
+import android.app.AppOpsManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.usage.UsageEvents
+import android.app.usage.UsageStatsManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -14,6 +17,8 @@ import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.Process
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Base64
 import androidx.core.app.NotificationCompat
@@ -30,6 +35,10 @@ class MainActivity : FlutterActivity() {
     companion object {
         private const val CHANNEL = "com.retroengine.app/permission"
         private const val LAUNCHER_CHANNEL = "com.retroengine.app/launcher"
+        // 单调时钟：SystemClock.elapsedRealtime() + 开机周期标识。
+        private const val TIME_CHANNEL = "com.retroengine.app/time"
+        // 使用情况访问权限与前台应用查询。
+        private const val USAGE_CHANNEL = "com.retroengine.app/usage"
         private const val SYNC_CHANNEL_ID = "save_sync"
         private const val SYNC_NOTIFICATION_ID = 1001
         private const val RETROARCH_ACTIVITY =
@@ -124,6 +133,110 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, TIME_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    // elapsedRealtime 包含深度休眠时间，且不受用户改时间 /
+                    // NTP 校时 / 时区切换影响，是游玩计时最可靠的时钟源。
+                    "sample" -> result.success(
+                        mapOf(
+                            "elapsed_ms" to SystemClock.elapsedRealtime(),
+                            "boot_id" to bootId()
+                        )
+                    )
+                    else -> result.notImplemented()
+                }
+            }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, USAGE_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "hasAccess" -> result.success(hasUsageAccess())
+                    "openSettings" -> result.success(openUsageAccessSettings())
+                    "foregroundPackage" -> {
+                        val windowMs = call.argument<Number>("windowMs")?.toLong() ?: 40_000L
+                        result.success(foregroundPackage(windowMs))
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    /** 开机周期标识：重启后变化，用于判断旧的 elapsed 记录是否仍然有效。 */
+    private fun bootId(): String? {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                Settings.Global.getInt(contentResolver, Settings.Global.BOOT_COUNT).toString()
+            } else {
+                null
+            }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** 是否已获得「使用情况访问」权限（特殊权限，只能由用户在系统设置里授予）。 */
+    private fun hasUsageAccess(): Boolean {
+        return try {
+            val appOps = getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                appOps.unsafeCheckOpNoThrow(
+                    AppOpsManager.OPSTR_GET_USAGE_STATS,
+                    Process.myUid(),
+                    packageName
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                appOps.checkOpNoThrow(
+                    AppOpsManager.OPSTR_GET_USAGE_STATS,
+                    Process.myUid(),
+                    packageName
+                )
+            }
+            mode == AppOpsManager.MODE_ALLOWED
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    private fun openUsageAccessSettings(): Boolean {
+        return try {
+            val intent = Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(intent)
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /**
+     * 查询窗口内最后一次进入前台的包名。
+     *
+     * 只能用 UsageStatsManager：Android 5.1+ 的 getRunningAppProcesses 已经
+     * 只返回本应用自己的进程。返回 null 表示未授权 / 窗口内无事件。
+     */
+    private fun foregroundPackage(windowMs: Long): String? {
+        return try {
+            val usm = getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
+                ?: return null
+            val end = System.currentTimeMillis()
+            val events = usm.queryEvents(end - windowMs, end) ?: return null
+            var pkg: String? = null
+            val event = UsageEvents.Event()
+            while (events.hasNextEvent()) {
+                events.getNextEvent(event)
+                // MOVE_TO_FOREGROUND 与 API 29 的 ACTIVITY_RESUMED 取值相同。
+                @Suppress("DEPRECATION")
+                if (event.eventType == UsageEvents.Event.MOVE_TO_FOREGROUND) {
+                    pkg = event.packageName
+                }
+            }
+            pkg
+        } catch (e: Exception) {
+            null
+        }
     }
 
     /** 当前网络是否通过 Wi-Fi 连接（旧系统退化为 NetworkInfo 判断）。 */

@@ -198,20 +198,25 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
     }
     // 内容真正变化（换平台 / 分类增删）时才重置页码与字母条滚动位置，
     // 父级普通的重建（统计刷新）不应该把用户翻到的页打回第一页。
+    //
+    // 父级复用同一个列表实例时内容必然没变：直接跳过 O(n) 的签名计算。
+    if (identical(widget.entries, oldWidget.entries)) return;
     final signature = _signatureOf(widget.entries);
-    if (signature != _signature) {
-      _signature = signature;
-      _index = 0;
-      _centeredMarker = -1;
-      if (_letterScroll.hasClients) _letterScroll.jumpTo(0);
-      // 换成另一个平台的列表时，PageView 会沿用旧的滚动偏移，必须显式回到
-      // 第一页，否则「切到新平台却停在该平台第 N 款」的错位会一直存在。
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || !_controller.hasClients) return;
-        _controller.jumpToPage(0);
-        _precacheAround(0);
-      });
-    }
+    if (signature == _signature) return;
+    _signature = signature;
+    _index = 0;
+    _centeredMarker = -1;
+    // 列表内容变了：首字母条与封面存在性都要重新计算。
+    _markerEntries = null;
+    _existsCache.clear();
+    if (_letterScroll.hasClients) _letterScroll.jumpTo(0);
+    // 换成另一个平台的列表时，PageView 会沿用旧的滚动偏移，必须显式回到
+    // 第一页，否则「切到新平台却停在该平台第 N 款」的错位会一直存在。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_controller.hasClients) return;
+      _controller.jumpToPage(0);
+      _precacheAround(0);
+    });
   }
 
   @override
@@ -233,7 +238,7 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
       final target = index + offset;
       if (target < 0 || target >= entries.length) continue;
       final file = _coverFile(entries[target]);
-      if (file == null || !file.existsSync()) continue;
+      if (file == null || !_exists(file)) continue;
       precacheImage(
         DecodedFileImage.providerFor(
           file.path,
@@ -417,6 +422,8 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
       if (developer != null && developer.isNotEmpty) developer,
       if (releaseDate != null && releaseDate.isNotEmpty) releaseDate,
     ].join(' · ');
+    // 时长角标与显示条件共用一次计算，避免重复拼统计键。
+    final playSeconds = _playSeconds(entry);
 
     return GlassCard(
       padding: const EdgeInsets.all(8),
@@ -516,13 +523,13 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
             ),
             // 游玩时长固定在封面右上角；其余角标（待搜刮 / 视频 / 缺 ROM /
             // 页码）不再显示，卡片只保留这四项信息。
-            if (_playSeconds(entry) > 0)
+            if (playSeconds > 0)
               Positioned(
                 right: 12,
                 top: 12,
                 child: _Pill(
                   icon: Icons.schedule_rounded,
-                  text: PlayTimeFormat.compact(_playSeconds(entry)),
+                  text: PlayTimeFormat.compact(playSeconds),
                 ),
               ),
           ],
@@ -541,7 +548,7 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
   /// 拖动查看；点按或拖动字母即可跳到该首字母的第一个游戏，当前字母会自动
   /// 滚动到窗口中央。手柄左右切换游戏时同样会跟随居中。
   Widget _letterStrip(List<CarouselEntry> entries, int index) {
-    final markers = _buildMarkers(entries);
+    final markers = _markersFor(entries);
     if (markers.isEmpty) return const SizedBox(height: 24);
     final current = PinyinInitials.of(_nameOf(entries[index].game));
     final currentMarker = markers
@@ -663,6 +670,33 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
     return widget.stats[key]?.playSeconds ?? 0;
   }
 
+  /// 首字母条缓存。
+  ///
+  /// 每次 build 都对整库做一次拼音首字母提取，在千级列表上足够卡掉一帧；
+  /// 父级已保证 entries 列表实例稳定，这里按对象标识直接复用。
+  List<CarouselEntry>? _markerEntries;
+  List<_InitialMarker> _markerCache = const <_InitialMarker>[];
+
+  List<_InitialMarker> _markersFor(List<CarouselEntry> entries) {
+    if (identical(entries, _markerEntries)) return _markerCache;
+    _markerEntries = entries;
+    _markerCache = _buildMarkers(entries);
+    return _markerCache;
+  }
+
+  /// 封面 / 同人图存在性缓存：拖动时每帧都会重建 3 页卡片，
+  /// 每页一次 `existsSync` 会持续占用同步 I/O。
+  final Map<String, bool> _existsCache = <String, bool>{};
+
+  bool _exists(File file) {
+    final cached = _existsCache[file.path];
+    if (cached != null) return cached;
+    if (_existsCache.length > 1024) _existsCache.clear();
+    final exists = file.existsSync();
+    _existsCache[file.path] = exists;
+    return exists;
+  }
+
   /// 封面文件；应用分类的封面本身就是原生写好的绝对路径。
   File? _coverFile(CarouselEntry entry) {
     final cover = entry.game.cover;
@@ -674,7 +708,7 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
 
   Widget _cover(CarouselEntry entry, double side) {
     final file = _coverFile(entry);
-    if (file == null || !file.existsSync()) return _coverPlaceholder();
+    if (file == null || !_exists(file)) return _coverPlaceholder();
 
     return DecodedFileImage(
       file.path,

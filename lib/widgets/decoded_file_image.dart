@@ -100,6 +100,9 @@ class _DecodedFileImageState extends State<DecodedFileImage> {
   /// 已命中的磁盘缩略图路径；为空时回退到原图 + 就地解码。
   String? _thumbPath;
 
+  /// 上次解析时 [ThumbnailCache.revision]，用于感知源图被替换。
+  int? _resolvedRevision;
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
@@ -111,7 +114,8 @@ class _DecodedFileImageState extends State<DecodedFileImage> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.path != widget.path ||
         oldWidget.displayWidth != widget.displayWidth ||
-        oldWidget.displayHeight != widget.displayHeight) {
+        oldWidget.displayHeight != widget.displayHeight ||
+        _resolvedRevision != ThumbnailCache.instance.revision) {
       _thumbPath = null;
       _resolveThumbnail();
     }
@@ -134,6 +138,7 @@ class _DecodedFileImageState extends State<DecodedFileImage> {
     );
     // 两个方向都未知时无法确定缩略图尺寸，直接用原图的按需解码。
     if (width == null || height == null) return;
+    _resolvedRevision = ThumbnailCache.instance.revision;
 
     final cached = ThumbnailCache.instance.cachedPathFor(
       widget.path,

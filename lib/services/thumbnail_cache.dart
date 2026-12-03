@@ -31,8 +31,24 @@ class ThumbnailCache {
   String? _root;
   bool _trimmed = false;
 
+  /// 内存缓存条目上限：每条只是一小段字符串，超限后整体清空即可。
+  static const int _maxResolvedEntries = 512;
+
   /// 内存中的「原图 → 缩略图」映射，避免滚动时反复查盘。
+  ///
+  /// key 含源文件修改时间与目标尺寸：封面被搜刮替换后不会继续命中旧缩略图。
   final Map<String, String> _resolved = <String, String>{};
+
+  int _revision = 0;
+
+  /// 缓存版本号。`DecodedFileImage` 据此判断已挂载的图片是否需要重查缓存。
+  int get revision => _revision;
+
+  /// 原图可能被改写（搜刮 / 编辑封面）后调用：清空内存映射并推进版本号。
+  void invalidateAll() {
+    _revision++;
+    _resolved.clear();
+  }
 
   /// 正在生成中的任务，避免同一张图被并发解码。
   final Map<String, Future<String?>> _pending = <String, Future<String?>>{};
@@ -59,15 +75,15 @@ class ThumbnailCache {
     return digest.toString();
   }
 
+  String _memoryKey(String path, int width, int height, int modifiedMs) =>
+      '$path|$width|$height|$modifiedMs';
+
   /// 同步读取已缓存的缩略图路径（未命中返回 null），用于首帧直接命中。
   String? cachedPathFor(
     String path, {
     required int width,
     required int height,
   }) {
-    final key = '$path|$width|$height';
-    final hit = _resolved[key];
-    if (hit != null) return hit;
     final root = _root;
     if (root == null) {
       // 首次访问时异步预热目录，让后续 ensure 能直接落盘。
@@ -76,12 +92,11 @@ class ThumbnailCache {
     }
     try {
       final stat = File(path).statSync();
-      final name = _keyOf(
-        path,
-        width,
-        height,
-        stat.modified.millisecondsSinceEpoch,
-      );
+      final modifiedMs = stat.modified.millisecondsSinceEpoch;
+      final key = _memoryKey(path, width, height, modifiedMs);
+      final hit = _resolved[key];
+      if (hit != null) return hit;
+      final name = _keyOf(path, width, height, modifiedMs);
       final file = File(p.join(root, name.substring(0, 2), '$name.png'));
       if (file.existsSync()) {
         final thumb = file.path;
@@ -99,13 +114,24 @@ class ThumbnailCache {
     String path, {
     required int width,
     required int height,
-  }) {
-    if (width <= 0 || height <= 0) return Future<String?>.value();
-    final key = '$path|$width|$height';
+  }) async {
+    if (width <= 0 || height <= 0) return null;
+    FileStat stat;
+    try {
+      stat = await File(path).stat();
+    } catch (_) {
+      return null;
+    }
+    if (stat.type == FileSystemEntityType.notFound) return null;
+    final modifiedMs = stat.modified.millisecondsSinceEpoch;
+    // 与磁盘键保持一致：源文件被替换后旧缩略图不再命中。
+    final key = _memoryKey(path, width, height, modifiedMs);
     final hit = _resolved[key];
-    if (hit != null) return Future<String?>.value(hit);
+    if (hit != null) return hit;
     return _pending.putIfAbsent(key, () {
-      final task = _queue.then((_) => _generate(path, width, height, key));
+      final task = _queue.then(
+        (_) => _generate(path, width, height, key, modifiedMs, stat.size),
+      );
       _queue = task.then<void>((_) {}, onError: (Object _) {});
       return task;
     });
@@ -116,18 +142,13 @@ class ThumbnailCache {
     int width,
     int height,
     String key,
+    int modifiedMs,
+    int sourceBytes,
   ) async {
     try {
-      final source = File(path);
-      final stat = await source.stat();
-      if (stat.size < _minSourceBytes) return null;
+      if (sourceBytes < _minSourceBytes) return null;
       final root = await _rootDir();
-      final name = _keyOf(
-        path,
-        width,
-        height,
-        stat.modified.millisecondsSinceEpoch,
-      );
+      final name = _keyOf(path, width, height, modifiedMs);
       final target = File(p.join(root, name.substring(0, 2), '$name.png'));
       if (!await target.exists()) {
         final data = await _renderPng(path, width, height);
@@ -138,6 +159,7 @@ class ThumbnailCache {
         await tmp.rename(target.path);
         _trimIfNeeded(root);
       }
+      if (_resolved.length >= _maxResolvedEntries) _resolved.clear();
       _resolved[key] = target.path;
       return target.path;
     } catch (_) {
@@ -240,7 +262,8 @@ class ThumbnailCache {
     _trimmed = true;
     try {
       final root = Directory(rootPath);
-      final files = <File>[];
+      // 一次遍历同时记录大小与修改时间，避免排序比较器里反复 statSync。
+      final files = <({File file, int size, int modified})>[];
       var total = 0;
       await for (final entity in root.list(
         recursive: true,
@@ -248,19 +271,21 @@ class ThumbnailCache {
       )) {
         if (entity is File) {
           final stat = await entity.stat();
-          files.add(entity);
+          files.add((
+            file: entity,
+            size: stat.size,
+            modified: stat.modified.millisecondsSinceEpoch,
+          ));
           total += stat.size;
         }
       }
       if (total <= maxTotalBytes) return;
-      files.sort(
-        (a, b) => a.statSync().modified.compareTo(b.statSync().modified),
-      );
-      for (final file in files) {
+      files.sort((a, b) => a.modified.compareTo(b.modified));
+      for (final entry in files) {
         if (total <= maxTotalBytes ~/ 2) break;
         try {
-          total -= await file.length();
-          await file.delete();
+          total -= entry.size;
+          await entry.file.delete();
           _resolved.clear();
         } catch (_) {}
       }

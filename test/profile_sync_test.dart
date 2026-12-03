@@ -109,6 +109,137 @@ void main() {
     });
   });
 
+  group('差异预览', () {
+    test('逐条列出收藏、界面与游玩统计的差异', () {
+      final compare = ProfileCompare(
+        local: payload(
+          favorites: <String>['a', 'b'],
+          ui: const UiPrefs(themeMode: 'dark', fontScale: 1.2),
+          stats: <String, dynamic>{
+            'psp/ff': <String, dynamic>{
+              'play_seconds': 3600,
+              'play_count': 2,
+              'game_name': '最终幻想',
+            },
+          },
+        ),
+        remote: payload(
+          deviceId: 'b',
+          favorites: <String>['b', 'c'],
+          ui: const UiPrefs(themeMode: 'light', fontScale: 1.2),
+          stats: <String, dynamic>{
+            'psp/ff': <String, dynamic>{
+              'play_seconds': 1800,
+              'play_count': 1,
+              'game_name': '最终幻想',
+            },
+          },
+        ),
+      );
+
+      final items = compare.diffItems();
+      final keys = items.map((item) => item.key).toList();
+      expect(keys, contains('收藏清单'));
+      expect(keys, contains('明暗模式'));
+      // 字号一致，不应出现在差异里。
+      expect(keys, isNot(contains('字号')));
+      expect(keys, contains('最终幻想'));
+
+      final mode = items.firstWhere((item) => item.key == '明暗模式');
+      expect(mode.localValue, 'dark');
+      expect(mode.remoteValue, 'light');
+      expect(mode.line, contains('dark'));
+
+      final stats = items.firstWhere((item) => item.key == '最终幻想');
+      expect(stats.localValue, contains('1 小时'));
+      expect(stats.remoteValue, contains('30 分钟'));
+    });
+
+    test('只预览选中的范围', () {
+      final compare = ProfileCompare(
+        local: payload(ui: const UiPrefs(themeMode: 'dark')),
+        remote: payload(deviceId: 'b', ui: const UiPrefs(themeMode: 'light')),
+      );
+      expect(compare.diffItems(<SyncScope>{SyncScope.favorites}), isEmpty);
+      expect(compare.diffItems(<SyncScope>{SyncScope.ui}), hasLength(1));
+    });
+
+    test('云端缺失时没有可预览的差异', () {
+      final compare = ProfileCompare(local: payload());
+      expect(compare.diffItems(), isEmpty);
+    });
+
+    test('差异条目可持久化', () {
+      const item = ProfileDiffItem(
+        scope: SyncScope.playStats,
+        key: '最终幻想',
+        localValue: '2 小时',
+        remoteValue: '1 小时',
+      );
+      final restored = ProfileDiffItem.fromJson(item.toJson());
+      expect(restored.scope, SyncScope.playStats);
+      expect(restored.key, '最终幻想');
+      expect(restored.localValue, '2 小时');
+      expect(restored.compactLine, '最终幻想：2 小时 → 1 小时');
+    });
+  });
+
+  group('同步报告', () {
+    test('JSON 往返保留改动、冲突与文案', () {
+      final report = ProfileSyncReport(
+        atMs: 1700000000000,
+        direction: '智能合并',
+        reason: 'auto',
+        username: 'neo',
+        scopeCount: 6,
+        changes: const <ProfileDiffItem>[
+          ProfileDiffItem(
+            scope: SyncScope.favorites,
+            key: '收藏清单',
+            localValue: '3 个（独有 1）',
+            remoteValue: '2 个（独有 0）',
+          ),
+        ],
+        conflicts: const <ProfileConflict>[
+          ProfileConflict(
+            scope: 'ui',
+            key: '明暗模式',
+            localValue: 'dark',
+            remoteValue: 'light',
+            resolution: 'kept_local',
+            atMs: 1,
+          ),
+        ],
+        message: '已合并 6 项设置',
+      );
+
+      final restored = ProfileSyncReport.fromJson(report.toJson());
+      expect(restored.atMs, 1700000000000);
+      expect(restored.reasonLabel, '自动同步');
+      expect(restored.changes.single.key, '收藏清单');
+      expect(restored.conflicts.single.resolutionLabel, '保留本机');
+      expect(restored.summary, contains('1 处差异'));
+      expect(restored.summary, contains('1 处冲突已解决'));
+    });
+
+    test('失败报告以错误信息作为摘要', () {
+      final report = ProfileSyncReport(
+        atMs: 1,
+        direction: '智能合并',
+        reason: 'sign_in',
+        username: 'neo',
+        message: '网络不可用',
+        success: false,
+      );
+      expect(report.summary, '网络不可用');
+      expect(report.reasonLabel, '登录后同步');
+      expect(
+        ProfileSyncReport.fromJson(report.toJson()).success,
+        isFalse,
+      );
+    });
+  });
+
   group('冲突记录', () {
     test('JSON 往返与处理方式文案', () {
       const conflict = ProfileConflict(

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../models/device_info.dart';
@@ -38,6 +40,12 @@ class _AccountScreenState extends State<AccountScreen> {
   DeviceRecord? _localDevice;
   DateTime? _lastSyncAt;
   bool _syncBusy = false;
+  bool _autoSync = true;
+  bool _wifiOnly = false;
+  bool _hasLocalChanges = false;
+  bool _showDiff = false;
+  bool _showReport = false;
+  ProfileSyncReport? _report;
   bool _cloudSavePasswordKept = false;
 
   @override
@@ -61,6 +69,10 @@ class _AccountScreenState extends State<AccountScreen> {
     final lastSync = await ProfileSyncService.instance.lastSyncAt();
     final conflicts = await ProfileSyncService.instance.conflicts();
     final localDevice = await DeviceService.instance.current();
+    final autoSync = await PreferencesService.profileAutoSync;
+    final wifiOnly = await PreferencesService.profileWifiOnly;
+    final report = await ProfileSyncService.instance.loadLastReport();
+    final dirty = await ProfileSyncService.instance.isDirty(scopes: scopes);
     // 账号会话与 WebDAV 传输配置解耦：这里只读取状态，不做任何写操作。
     final cloudSavePassword = (await PreferencesService.webdavPassword).trim();
     var host = url;
@@ -75,6 +87,10 @@ class _AccountScreenState extends State<AccountScreen> {
       _lastSyncAt = lastSync;
       _conflicts = conflicts;
       _localDevice = localDevice;
+      _autoSync = autoSync;
+      _wifiOnly = wifiOnly;
+      _report = report;
+      _hasLocalChanges = dirty;
       _cloudSavePasswordKept = cloudSavePassword.isNotEmpty;
       _loading = false;
       if (username != null) _usernameCtrl.text = username;
@@ -101,12 +117,16 @@ class _AccountScreenState extends State<AccountScreen> {
       }
       final conflicts = await ProfileSyncService.instance.conflicts();
       final lastSync = await ProfileSyncService.instance.lastSyncAt();
+      final report = await ProfileSyncService.instance.loadLastReport();
+      final dirty = await ProfileSyncService.instance.isDirty(scopes: _scopes);
       if (!mounted) return;
       setState(() {
         _compare = compare;
         _devices = devices;
         _conflicts = conflicts;
         _lastSyncAt = lastSync;
+        _report = report;
+        _hasLocalChanges = dirty;
       });
     } on WebDavException catch (e) {
       if (!silent && mounted) {
@@ -130,6 +150,9 @@ class _AccountScreenState extends State<AccountScreen> {
       await AccountService.signIn(_usernameCtrl.text, _passwordCtrl.text);
       if (!mounted) return;
       AppToast.show(context, '登录成功', icon: Icons.check_circle_outline);
+      // 登录后先拉取云端并合并一次，保证两端收敛；
+      // 失败不阻塞登录（离线时仍可继续使用本机设置）。
+      await ProfileSyncService.instance.syncAfterSignIn();
       await _load();
     } on WebDavException catch (e) {
       if (mounted) {
@@ -530,6 +553,20 @@ class _AccountScreenState extends State<AccountScreen> {
     }
   }
 
+  Future<void> _setAutoSync(bool value) async {
+    setState(() => _autoSync = value);
+    await PreferencesService.setProfileAutoSync(value);
+    if (value) {
+      // 打开后立刻补一次，避免之前关掉自动同步时留下的改动一直挂着。
+      unawaited(ProfileSyncService.instance.flush(reason: 'auto'));
+    }
+  }
+
+  Future<void> _setWifiOnly(bool value) async {
+    setState(() => _wifiOnly = value);
+    await PreferencesService.setProfileWifiOnly(value);
+  }
+
   Future<void> _clearConflicts() async {
     await ProfileSyncService.instance.clearConflicts();
     if (!mounted) return;
@@ -928,7 +965,10 @@ class _AccountScreenState extends State<AccountScreen> {
             runSpacing: 6,
             children: [for (final scope in SyncScope.values) _scopeChip(scope)],
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 8),
+          _autoSyncOptions(),
+          _diffPreview(compare),
+          const SizedBox(height: 10),
           _directionTile(
             title: '本机',
             icon: Icons.phone_android,
@@ -976,6 +1016,7 @@ class _AccountScreenState extends State<AccountScreen> {
               ),
             ],
           ),
+          _reportSection(),
           if (_syncBusy) ...[
             const SizedBox(height: 6),
             LinearProgressIndicator(
@@ -987,6 +1028,207 @@ class _AccountScreenState extends State<AccountScreen> {
         ],
       ),
     );
+  }
+
+  /// 自动同步开关：改动后自动合并，避免每台设备都靠手动点同步。
+  Widget _autoSyncOptions() {
+    return Column(
+      children: [
+        SwitchListTile.adaptive(
+          value: _autoSync,
+          onChanged: _syncBusy ? null : _setAutoSync,
+          contentPadding: EdgeInsets.zero,
+          dense: true,
+          title: Text(
+            '自动同步',
+            style: TextStyle(
+              color: AppTheme.textPrimary,
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          subtitle: Text(
+            _hasLocalChanges ? '存在尚未上传的本机改动' : '改动后约 4 秒自动合并到云端',
+            style: TextStyle(
+              color: _hasLocalChanges ? AppTheme.warning : AppTheme.textSecondary,
+              fontSize: 10.5,
+            ),
+          ),
+        ),
+        if (_autoSync)
+          SwitchListTile.adaptive(
+            value: _wifiOnly,
+            onChanged: _syncBusy ? null : _setWifiOnly,
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            title: Text(
+              '仅在 Wi-Fi 下自动同步',
+              style: TextStyle(
+                color: AppTheme.textPrimary,
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            subtitle: Text(
+              '关闭后使用蜂窝网络也会自动同步',
+              style: TextStyle(
+                color: AppTheme.textSecondary,
+                fontSize: 10.5,
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  /// 合并前差异预览：让「智能合并」不再是黑盒。
+  Widget _diffPreview(ProfileCompare? compare) {
+    if (compare == null || compare.remote == null) {
+      return const SizedBox.shrink();
+    }
+    final items = compare.diffItems(_scopes);
+    if (items.isEmpty) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 2, bottom: 2),
+        child: Row(
+          children: [
+            Icon(Icons.check_circle_outline, size: 14, color: AppTheme.success),
+            const SizedBox(width: 6),
+            Text(
+              '已选范围内本机与云端一致',
+              style: TextStyle(color: AppTheme.textSecondary, fontSize: 11),
+            ),
+          ],
+        ),
+      );
+    }
+    final visible = _showDiff ? items : items.take(3).toList();
+    return Padding(
+      padding: const EdgeInsets.only(top: 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          InkWell(
+            onTap: () => setState(() => _showDiff = !_showDiff),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Row(
+                children: [
+                  Icon(Icons.difference_outlined, size: 14, color: AppTheme.accent),
+                  const SizedBox(width: 6),
+                  Text(
+                    '合并前有 ${items.length} 处差异',
+                    style: TextStyle(
+                      color: AppTheme.accent,
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  Icon(
+                    _showDiff ? Icons.expand_less : Icons.expand_more,
+                    size: 16,
+                    color: AppTheme.accent,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          for (final item in visible)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 3),
+              child: Text(
+                '· ${item.line}',
+                style: TextStyle(
+                  color: AppTheme.textSecondary,
+                  fontSize: 10.5,
+                  height: 1.4,
+                ),
+              ),
+            ),
+          if (!_showDiff && items.length > 3)
+            Text(
+              '还有 ${items.length - 3} 处，点击展开',
+              style: TextStyle(color: AppTheme.textSecondary, fontSize: 10.5),
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// 上次同步报告：谁触发、改了哪些内容、冲突如何解决。
+  Widget _reportSection() {
+    final report = _report;
+    if (report == null) return const SizedBox.shrink();
+    final details = <String>[
+      ...report.changes.map((item) => item.compactLine),
+      ...report.conflicts.map(
+        (item) => '${item.key}：${item.localValue} / ${item.remoteValue}（${_resolutionLabel(item.resolution)}）',
+      ),
+    ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Divider(height: 18, color: AppTheme.border),
+        Row(
+          children: [
+            Icon(Icons.history, size: 14, color: AppTheme.textSecondary),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                '上次同步 ${_formatTime(report.at)} · ${report.reasonLabel}',
+                style: TextStyle(
+                  color: AppTheme.textSecondary,
+                  fontSize: 11,
+                ),
+              ),
+            ),
+            if (details.isNotEmpty)
+              GestureDetector(
+                onTap: () => setState(() => _showReport = !_showReport),
+                child: Text(
+                  _showReport ? '收起' : '详情',
+                  style: TextStyle(color: AppTheme.accent, fontSize: 11),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 2),
+        Text(
+          report.summary,
+          style: TextStyle(
+            color: report.success ? AppTheme.textSecondary : AppTheme.danger,
+            fontSize: 10.5,
+            height: 1.4,
+          ),
+        ),
+        if (_showReport)
+          for (final line in details)
+            Padding(
+              padding: const EdgeInsets.only(top: 3),
+              child: Text(
+                '· $line',
+                style: TextStyle(
+                  color: AppTheme.textSecondary,
+                  fontSize: 10.5,
+                  height: 1.4,
+                ),
+              ),
+            ),
+      ],
+    );
+  }
+
+  String _resolutionLabel(String resolution) {
+    switch (resolution) {
+      case 'union':
+        return '两端合并';
+      case 'kept_local':
+        return '保留本机';
+      case 'kept_remote':
+        return '保留云端';
+      default:
+        return resolution;
+    }
   }
 
   Widget _scopeChip(SyncScope scope) {
@@ -1261,12 +1503,130 @@ class _AccountScreenState extends State<AccountScreen> {
                         ],
                       ),
                     ),
+                    if (device.id != local?.id)
+                      PopupMenuButton<String>(
+                        tooltip: '设备操作',
+                        icon: Icon(
+                          Icons.more_vert,
+                          size: 16,
+                          color: AppTheme.textSecondary,
+                        ),
+                        onSelected: (value) {
+                          if (value == 'rename') {
+                            unawaited(_renameRemoteDevice(device));
+                          } else if (value == 'remove') {
+                            unawaited(_removeRemoteDevice(device));
+                          }
+                        },
+                        itemBuilder: (context) => const [
+                          PopupMenuItem(value: 'rename', child: Text('重命名')),
+                          PopupMenuItem(value: 'remove', child: Text('移除设备')),
+                        ],
+                      ),
                   ],
                 ),
               ),
         ],
       ),
     );
+  }
+
+  /// 重命名云端设备记录（任意设备）。
+  Future<void> _renameRemoteDevice(DeviceRecord device) async {
+    final controller = TextEditingController(text: device.name);
+    final name = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('重命名设备'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          maxLength: 24,
+          decoration: const InputDecoration(labelText: '设备名称'),
+          onSubmitted: (value) => Navigator.of(dialogContext).pop(value),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(controller.text),
+            child: const Text('保存'),
+          ),
+        ],
+      ),
+    );
+    final trimmed = name?.trim() ?? '';
+    if (trimmed.isEmpty || trimmed == device.name) return;
+    final client = await AccountService.accountClient();
+    try {
+      final registry = await DeviceService.instance.renameRemote(
+        client,
+        _username ?? '',
+        device.id,
+        trimmed,
+      );
+      if (!mounted) return;
+      setState(() => _devices = registry.sorted);
+      AppToast.show(
+        context,
+        '设备名称已更新',
+        icon: Icons.drive_file_rename_outline,
+      );
+    } on WebDavException catch (e) {
+      if (!mounted) return;
+      AppToast.show(context, e.message, icon: Icons.error_outline);
+    } catch (_) {
+      if (!mounted) return;
+      AppToast.show(context, '重命名失败，请检查网络', icon: Icons.error_outline);
+    } finally {
+      client.close();
+    }
+  }
+
+  /// 移除一台旧设备，并清理它贡献的游玩时长。
+  Future<void> _removeRemoteDevice(DeviceRecord device) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('移除设备'),
+        content: Text(
+          '移除「${device.name}」后，它会从设备列表消失，'
+          '该设备贡献的游玩时长也会从统计中扣除。此操作不可撤销。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('移除'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    final scopesBefore = _syncBusy;
+    setState(() => _syncBusy = true);
+    try {
+      final dropped = await ProfileSyncService.instance.forgetDevice(
+        device.id,
+      );
+      if (!mounted) return;
+      AppToast.show(
+        context,
+        dropped > 0 ? '已移除设备并清理 $dropped 条统计' : '已移除设备',
+        icon: Icons.delete_outline,
+      );
+      await _refreshSync();
+    } catch (e) {
+      if (!mounted) return;
+      AppToast.show(context, '移除失败：$e', icon: Icons.error_outline);
+    } finally {
+      if (mounted) setState(() => _syncBusy = scopesBefore);
+    }
   }
 
   Widget _conflictsCard() {

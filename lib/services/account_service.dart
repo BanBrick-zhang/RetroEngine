@@ -50,13 +50,20 @@ class AccountSnapshot {
   }
 
   int get totalSeconds {
-    var seconds = 0;
+    var ms = 0;
     for (final value in stats.values) {
-      if (value is Map) {
-        seconds += int.tryParse(value['play_seconds']?.toString() ?? '') ?? 0;
+      if (value is! Map) continue;
+      // 新数据以毫秒为准，旧数据只有 play_seconds。
+      final rawMs = value['play_ms'];
+      if (rawMs != null) {
+        ms += int.tryParse(rawMs.toString()) ?? 0;
+      } else {
+        ms +=
+            (int.tryParse(value['play_seconds']?.toString() ?? '') ?? 0) *
+            1000;
       }
     }
-    return seconds;
+    return ms ~/ 1000;
   }
 }
 
@@ -205,7 +212,7 @@ class AccountService {
     }
     final client = await accountClient();
     try {
-      final bytes = await client.download(_remotePath(client, username));
+      final bytes = (await client.download(_remotePath(client, username))).bytes;
       final decoded = jsonDecode(utf8.decode(bytes));
       if (decoded is! Map) {
         throw const WebDavException('云端账户数据格式不正确');

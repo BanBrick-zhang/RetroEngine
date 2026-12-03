@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart' as crypto;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
@@ -86,17 +87,25 @@ class SnapshotService {
           ...relative.split('/'),
         ]));
         await target.parent.create(recursive: true);
-        await sourceFile.copy(target.path);
-        final stat = await sourceFile.stat();
-        size += stat.size;
+        // 边复制边算 MD5：只读一遍源文件，不再复制完再整份读一次。
+        final copied = await copyWithHash(sourceFile, target);
+        if (copied == null) continue;
+        size += copied.$1;
+        checksums[relative] = copied.$2;
         count++;
-        final hash = await AtomicFile.md5OfFile(sourceFile.path);
-        if (hash != null) checksums[relative] = hash;
       }
       if (count == 0) {
         // 没有任何文件写入，删除空目录，避免时间线里出现空快照。
         await dir.delete(recursive: true);
         return null;
+      }
+
+      final signature = signatureOf(checksums);
+      // 内容完全一致的快照不重复占用空间：直接复用已有那份。
+      final duplicate = await _findDuplicate(folder.id, signature);
+      if (duplicate != null) {
+        await dir.delete(recursive: true);
+        return duplicate;
       }
 
       final snapshot = SaveSnapshot(
@@ -111,7 +120,7 @@ class SnapshotService {
         note: note,
         path: dir.path,
       );
-      await _writeMeta(dir, snapshot, checksums);
+      await _writeMeta(dir, snapshot, checksums, signature);
       return snapshot;
     } catch (_) {
       try {
@@ -147,6 +156,14 @@ class SnapshotService {
       final hash = await AtomicFile.md5OfFile(entry.$2.path);
       if (hash != null) checksums[entry.$1] = hash;
     }
+    final signature = signatureOf(checksums);
+    final duplicate = await _findDuplicate(folder.id, signature);
+    if (duplicate != null) {
+      try {
+        await dir.delete(recursive: true);
+      } catch (_) {}
+      return duplicate;
+    }
     final snapshot = SaveSnapshot(
       id: p.basename(dir.path),
       folderId: folder.id,
@@ -159,7 +176,7 @@ class SnapshotService {
       note: note,
       path: dir.path,
     );
-    await _writeMeta(dir, snapshot, checksums);
+    await _writeMeta(dir, snapshot, checksums, signature);
     return snapshot;
   }
 
@@ -233,13 +250,33 @@ class SnapshotService {
     } catch (_) {}
   }
 
-  /// 按保留份数清理旧快照（仅清理自动快照，手动快照始终保留）。
-  Future<void> prune(String folderId, {required int keepAuto}) async {
+  /// 自动快照占用的磁盘预算上限（默认 512MB）。
+  ///
+  /// 只按「份数」保留时，几十个每份几百 MB 的快照仍可能吃掉数 GB 空间，
+  /// 因此额外按总量回收，且始终保留最新一份自动快照。
+  static const int defaultTotalBudgetBytes = 512 * 1024 * 1024;
+
+  /// 清理旧快照（仅清理自动快照，手动快照始终保留）。
+  ///
+  /// 先按份数清理，再按 [maxTotalBytes] 从最旧的自动快照开始回收。
+  Future<void> prune(
+    String folderId, {
+    required int keepAuto,
+    int? maxTotalBytes,
+  }) async {
     if (keepAuto < 0) return;
+    final budget = maxTotalBytes ?? defaultTotalBudgetBytes;
     final snapshots = await list(folderId);
     final autos = snapshots.where((s) => s.isAuto).toList();
     for (var i = keepAuto; i < autos.length; i++) {
       await delete(autos[i]);
+    }
+    final kept = autos.take(keepAuto).toList();
+    var total = kept.fold<int>(0, (sum, s) => sum + s.sizeBytes);
+    while (total > budget && kept.length > 1) {
+      final oldest = kept.removeLast();
+      await delete(oldest);
+      total -= oldest.sizeBytes;
     }
   }
 
@@ -345,6 +382,7 @@ class SnapshotService {
     Directory dir,
     SaveSnapshot snapshot,
     Map<String, String> checksums,
+    String signature,
   ) async {
     final meta = <String, dynamic>{
       ...snapshot.toJson(),
@@ -352,12 +390,82 @@ class SnapshotService {
         for (final entry in checksums.entries)
           entry.key: <String, dynamic>{'md5': entry.value},
       },
-      'version': 1,
+      // 整份快照的内容指纹，用于识别重复快照。
+      'signature': signature,
+      'version': 2,
     };
     await AtomicFile.writeString(
       p.join(dir.path, kSnapshotMetaName),
       jsonEncode(meta),
     );
+  }
+
+  /// 复制文件并同时计算 MD5，返回 (字节数, md5)；失败返回 null。
+  ///
+  /// 相比 `File.copy` + 再整份读取算 hash，这里只读一遍源文件。
+  static Future<(int, String)?> copyWithHash(File source, File target) async {
+    final digestSink = _DigestSink();
+    final hasher = crypto.md5.startChunkedConversion(digestSink);
+    final sink = target.openWrite();
+    var size = 0;
+    try {
+      await for (final chunk in source.openRead()) {
+        sink.add(chunk);
+        hasher.add(chunk);
+        size += chunk.length;
+      }
+      await sink.flush();
+    } catch (_) {
+      try {
+        await sink.close();
+      } catch (_) {}
+      return null;
+    }
+    try {
+      await sink.close();
+    } catch (_) {}
+    hasher.close();
+    final digest = digestSink.value;
+    if (digest == null) return null;
+    return (size, digest.toString());
+  }
+
+  /// 由「相对路径 → MD5」计算整份快照的指纹（顺序无关）。
+  static String signatureOf(Map<String, String> checksums) {
+    final keys = checksums.keys.toList()..sort();
+    final buffer = StringBuffer();
+    for (final key in keys) {
+      buffer
+        ..write(key)
+        ..write(':')
+        ..write(checksums[key])
+        ..write('\n');
+    }
+    return crypto.md5.convert(utf8.encode(buffer.toString())).toString();
+  }
+
+  Future<SaveSnapshot?> _findDuplicate(String folderId, String signature) async {
+    if (signature.isEmpty) return null;
+    final snapshots = await list(folderId);
+    for (final snapshot in snapshots) {
+      if (await _readSignature(Directory(snapshot.path)) == signature) {
+        return snapshot;
+      }
+    }
+    return null;
+  }
+
+  Future<String?> _readSignature(Directory dir) async {
+    final metaFile = File(p.join(dir.path, kSnapshotMetaName));
+    if (!await metaFile.exists()) return null;
+    try {
+      final decoded = jsonDecode(await metaFile.readAsString());
+      if (decoded is! Map) return null;
+      final value = decoded['signature']?.toString();
+      return (value == null || value.isEmpty) ? null : value;
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<Map<String, String>> _readChecksums(Directory dir) async {
@@ -393,6 +501,17 @@ class SnapshotService {
     _seq = (_seq + 1) % 1000;
     return '$date-$time-${_seq.toString().padLeft(3, '0')}';
   }
+}
+
+/// 收集 `md5.startChunkedConversion` 产出的摘要。
+class _DigestSink implements Sink<crypto.Digest> {
+  crypto.Digest? value;
+
+  @override
+  void add(crypto.Digest data) => value = data;
+
+  @override
+  void close() {}
 }
 
 /// 回滚结果。

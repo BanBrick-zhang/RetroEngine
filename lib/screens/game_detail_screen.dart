@@ -21,6 +21,7 @@ import '../services/game_emulator_service.dart';
 import '../services/library_controller.dart';
 import '../services/playtime_service.dart';
 import '../services/preferences_service.dart';
+import '../services/usage_access_service.dart';
 import '../theme.dart';
 import '../widgets/app_toast.dart';
 import '../widgets/detail/save_times_card.dart';
@@ -435,10 +436,16 @@ class _GameDetailScreenState extends State<GameDetailScreen>
         }
         _awaitingReturn = true;
         // 成功拉起模拟器后开始计时；仅打开主界面（未加载 ROM）也计入，
-        // 因为用户确实进入了该游戏对应的模拟器。
-        await PlaytimeService.instance.startSession(_platform, _game);
+        // 因为用户确实进入了该游戏对应的模拟器。把模拟器包名传下去，
+        // 拿到「使用情况访问」权限后即可在用户切走时立即结算。
+        await PlaytimeService.instance.startSession(
+          _platform,
+          _game,
+          emulatorPackage: outcome.config.packageName,
+        );
         _sessionStartedHere = true;
         if (!mounted) return;
+        unawaited(_maybePromptUsageAccess());
         AppToast.show(
           context,
           outcome.direct
@@ -458,6 +465,46 @@ class _GameDetailScreenState extends State<GameDetailScreen>
       }
     } finally {
       if (mounted) setState(() => _launching = false);
+    }
+  }
+
+  /// 首次启动游戏时提示授予「使用情况访问」权限。
+  ///
+  /// 有了该权限，模拟器退到后台（回桌面 / 切其它应用）时可以立即结算时长，
+  /// 而不是等到用户回到详情页；没有权限则退回原来的结算方式。
+  Future<void> _maybePromptUsageAccess() async {
+    if (!mounted || !Platform.isAndroid) return;
+    if (await PreferencesService.playtimeUsagePrompted) return;
+    if (await UsageAccessService.hasAccess()) {
+      await PreferencesService.setPlaytimeUsagePrompted(true);
+      return;
+    }
+    await PreferencesService.setPlaytimeUsagePrompted(true);
+    if (!mounted) return;
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: AppTheme.surface,
+        title: const Text('让时长统计更准确'),
+        content: const Text(
+          '开启「使用情况访问」权限后，切到桌面或其它应用时会立即停止计时，'
+          '避免游玩时长被多算。\n\n'
+          '该权限仅用于判断前台应用是否为模拟器，不会读取或上传你的使用记录。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('暂不开启'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('去开启'),
+          ),
+        ],
+      ),
+    );
+    if (go == true) {
+      await UsageAccessService.openSettings();
     }
   }
 

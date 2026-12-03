@@ -1,10 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:uuid/uuid.dart';
-
 import '../models/device_info.dart';
 import 'account_service.dart';
+import 'device_identity.dart';
 import 'emulator_service.dart';
 import 'preferences_service.dart';
 import 'version_service.dart';
@@ -28,8 +27,9 @@ class DeviceService {
 
     var id = await PreferencesService.deviceId;
     if (id == null || id.isEmpty) {
-      id = const Uuid().v4();
-      await PreferencesService.setDeviceId(id);
+      id = await DeviceIdentity.ensureId();
+    } else {
+      DeviceIdentity.prime(id);
     }
     final customName = await PreferencesService.deviceName;
     final name = (customName == null || customName.trim().isEmpty)
@@ -79,7 +79,7 @@ class DeviceService {
   Future<DeviceRegistry> load(WebDavService client, String username) async {
     final path = _absolute(client, registryRelativePath(username));
     try {
-      final bytes = await client.download(path);
+      final bytes = (await client.download(path)).bytes;
       final decoded = jsonDecode(utf8.decode(bytes));
       if (decoded is! Map) return const DeviceRegistry();
       return DeviceRegistry.fromJson(Map<String, dynamic>.from(decoded));
@@ -107,6 +107,53 @@ class DeviceService {
     final merged = remote.upsert(local);
     await _upload(client, username, merged);
     return merged;
+  }
+
+  /// 重命名云端设备列表里的任意设备。
+  ///
+  /// 重命名本机时同时写回本地偏好，避免下次启动又变回默认名。
+  Future<DeviceRegistry> renameRemote(
+    WebDavService client,
+    String username,
+    String id,
+    String name,
+  ) async {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) {
+      throw const FormatException('设备名不能为空');
+    }
+    final registry = await load(client, username);
+    final existing = registry.byId(id);
+    if (existing == null) return registry;
+    final next = registry.upsert(existing.copyWith(name: trimmed));
+    await _upload(client, username, next);
+    final self = await current();
+    if (id == self.id) {
+      _cached = self.copyWith(name: trimmed);
+      await PreferencesService.setDeviceName(trimmed);
+    }
+    return next;
+  }
+
+  /// 从云端设备列表移除一台旧设备；本机不允许移除。
+  ///
+  /// 设备移除后，云端 profile.json 里该设备的游玩时长归属与本地统计
+  /// 由 [ProfileSyncService.forgetDevice] 一并清理。
+  Future<DeviceRegistry> removeRemote(
+    WebDavService client,
+    String username,
+    String id,
+  ) async {
+    final self = await current();
+    if (id == self.id) {
+      throw const FormatException('不能移除当前正在使用的设备');
+    }
+    final registry = await load(client, username);
+    final next = DeviceRegistry(
+      devices: registry.devices.where((device) => device.id != id).toList(),
+    );
+    await _upload(client, username, next);
+    return next;
   }
 
   Future<void> _upload(

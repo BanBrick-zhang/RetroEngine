@@ -1,13 +1,12 @@
-import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
 import '../models/library.dart';
 import 'app_log.dart';
-import 'library_metrics_service.dart';
 import 'library_service.dart';
 import 'preferences_service.dart';
+import 'thumbnail_cache.dart';
 
 /// 游戏库的不可变快照。
 ///
@@ -209,10 +208,9 @@ class LibraryController extends ChangeNotifier {
       );
       final published = _publish(next);
       await PreferencesService.setLastScanMs(now.millisecondsSinceEpoch);
-      // 扫描完成即批量算好统计 / 存档时间 / 媒体存在性，页面直接读指标。
-      unawaited(
-        LibraryMetricsService.instance.refresh(published.platforms, force: true),
-      );
+      // 媒体文件可能被搜刮改写，通知缩略图缓存重新校验源文件时间戳。
+      // 指标（存档时间 / 媒体存在性）改为按需计算，扫描流程不再触发全库遍历。
+      ThumbnailCache.instance.invalidateAll();
       return published;
     } catch (e, stack) {
       AppLogService.instance.error('游戏库', e, stackTrace: stack);
@@ -243,7 +241,8 @@ class LibraryController extends ChangeNotifier {
   /// 不重新扫描磁盘：调用方已经拿到最新数据，只需要一次 revision 递增。
   void markChanged() {
     _publish(_snapshot.copyWith());
-    unawaited(LibraryMetricsService.instance.refresh(_snapshot.platforms));
+    // 元数据 / 封面可能刚被搜刮或编辑工具改写，让缩略图缓存重新比对 mtime。
+    ThumbnailCache.instance.invalidateAll();
   }
 
   /// 清空快照（切换账号 / 解除绑定时使用）。

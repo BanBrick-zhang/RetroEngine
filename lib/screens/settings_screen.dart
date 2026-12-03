@@ -10,9 +10,11 @@ import '../models/resource_fields.dart';
 import '../services/gamepad_binding_service.dart';
 import '../services/library_controller.dart';
 import '../services/library_service.dart';
+import '../services/playtime_service.dart';
 import '../services/preferences_service.dart';
 import '../services/screenscraper_service.dart';
 import '../services/settings_backup_service.dart';
+import '../services/usage_access_service.dart';
 import '../theme.dart';
 import '../theme_controller.dart';
 import '../widgets/accent_color_picker.dart';
@@ -85,6 +87,15 @@ class _SettingsScreenState extends State<SettingsScreen>
   /// 配置备份的手动导出目录；null 表示使用应用默认目录。
   String? _exportDir;
 
+  /// 短于该秒数的会话不计入统计（0 表示全部计入）。
+  int _playtimeMinSeconds = PlaytimeService.defaultMinSessionSeconds;
+
+  /// 单次会话的计时上限（分钟）。
+  int _playtimeMaxMinutes = PlaytimeService.defaultMaxSessionSeconds ~/ 60;
+
+  /// 是否已获得「使用情况访问」权限（用于切走时立即结算时长）。
+  bool _usageAccess = false;
+
   /// 当前分组，默认落在「游戏库」——首次配置完向导后回来最常看的状态。
   SettingsGroup _group = SettingsGroup.library;
 
@@ -120,6 +131,8 @@ class _SettingsScreenState extends State<SettingsScreen>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state != AppLifecycleState.resumed) return;
+    // 从系统「使用情况访问」页面返回时刷新授权状态。
+    _refreshUsageAccess();
     if (_pendingPick) {
       _pendingPick = false;
       _resumePickLibrary();
@@ -139,6 +152,21 @@ class _SettingsScreenState extends State<SettingsScreen>
       return;
     }
     if (mounted) await _pickLibrary();
+  }
+
+  /// 刷新「使用情况访问」授权状态（从系统设置返回后调用）。
+  Future<void> _refreshUsageAccess() async {
+    final granted = await UsageAccessService.hasAccess();
+    if (!mounted || granted == _usageAccess) return;
+    setState(() => _usageAccess = granted);
+  }
+
+  /// 跳转系统「使用情况访问」授权页。
+  Future<void> _openUsageAccessSettings() async {
+    final opened = await UsageAccessService.openSettings();
+    if (!opened && mounted) {
+      _showMessage('无法打开系统设置，请手动进入「设置 - 应用 - 特殊权限」');
+    }
   }
 
   Future<void> _load() async {
@@ -169,6 +197,9 @@ class _SettingsScreenState extends State<SettingsScreen>
     final detailFanart = await PreferencesService.gameDetailFanartBackdrop;
     final carouselFollow = await PreferencesService.carouselFollowBackdrop;
     final exportDir = await PreferencesService.backupExportDir;
+    final playtimeMin = await PreferencesService.playtimeMinSessionSeconds;
+    final playtimeMax = await PreferencesService.playtimeMaxSessionMinutes;
+    final usageAccess = await UsageAccessService.hasAccess();
     if (!mounted) return;
     // 偏好是权威值：以它为准，避免全局状态与设置页展示不一致。
     ThemeController.instance.motionLevel = motion;
@@ -203,6 +234,9 @@ class _SettingsScreenState extends State<SettingsScreen>
       _detailFanartBackdrop = detailFanart;
       _carouselFollowBackdrop = carouselFollow;
       _exportDir = exportDir;
+      _playtimeMinSeconds = playtimeMin;
+      _playtimeMaxMinutes = playtimeMax;
+      _usageAccess = usageAccess;
     });
     // 背景图与模糊度是全局状态，由主界面 / 详情页背景直接监听，改完立即生效。
     AppTheme.backgroundImage.value = backgroundImage;
@@ -320,7 +354,7 @@ class _SettingsScreenState extends State<SettingsScreen>
   List<Widget> _groupCards() {
     switch (_group) {
       case SettingsGroup.library:
-        return <Widget>[_libraryCard(), _storageCard()];
+        return <Widget>[_libraryCard(), _storageCard(), _playtimeCard()];
       case SettingsGroup.appearance:
         return <Widget>[
           _themeModeCard(),
@@ -435,6 +469,150 @@ class _SettingsScreenState extends State<SettingsScreen>
                 ],
               ),
             ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// 游玩统计：最短计入时长、单次计时上限与「使用情况访问」授权。
+  ///
+  /// 计时以模拟器实际前台时间为准：阈值决定多短的会话算误启动、
+  /// 多长的会话视为忘记退出；授权后切到桌面 / 其它应用会立即结算。
+  Widget _playtimeCard() {
+    const minOptions = <int, String>{
+      0: '全部计入',
+      3: '3 秒',
+      5: '5 秒',
+      10: '10 秒',
+      30: '30 秒',
+    };
+    const maxOptions = <int, String>{
+      120: '2 小时',
+      240: '4 小时',
+      480: '8 小时',
+      720: '12 小时',
+      1440: '24 小时',
+    };
+    final maxLabel = maxOptions[_playtimeMaxMinutes] ??
+        '${(_playtimeMaxMinutes / 60).toStringAsFixed(1)} 小时';
+    return GlassExpansionCard(
+      key: const ValueKey('settings-playtime'),
+      title: '游玩统计',
+      icon: Icons.timer_outlined,
+      summary: '最短 $_playtimeMinSeconds 秒 · 上限 $maxLabel',
+      children: [
+        Text(
+          '最短计入时长',
+          style: TextStyle(
+            color: AppTheme.textPrimary,
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final option in minOptions.entries)
+              GlassChip(
+                label: option.value,
+                selected: _playtimeMinSeconds == option.key,
+                onTap: () {
+                  setState(() => _playtimeMinSeconds = option.key);
+                  PreferencesService.setPlaytimeMinSessionSeconds(option.key);
+                  PlaytimeService.instance.reloadLimits();
+                },
+              ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        Text(
+          '短于该时长的会话视为误启动，不计入游玩时长',
+          style: TextStyle(color: AppTheme.textSecondary, fontSize: 11),
+        ),
+        const SizedBox(height: 14),
+        Text(
+          '单次计时上限',
+          style: TextStyle(
+            color: AppTheme.textPrimary,
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final option in maxOptions.entries)
+              GlassChip(
+                label: option.value,
+                selected: _playtimeMaxMinutes == option.key,
+                onTap: () {
+                  setState(() => _playtimeMaxMinutes = option.key);
+                  PreferencesService.setPlaytimeMaxSessionMinutes(option.key);
+                  PlaytimeService.instance.reloadLimits();
+                },
+              ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        Text(
+          '超过上限自动结算，避免忘记退出导致时长虚高',
+          style: TextStyle(color: AppTheme.textSecondary, fontSize: 11),
+        ),
+        const SizedBox(height: 14),
+        Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: AppTheme.subtleFill,
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Row(
+            children: [
+              Icon(
+                _usageAccess
+                    ? Icons.verified_outlined
+                    : Icons.info_outline_rounded,
+                size: 16,
+                color: _usageAccess ? AppTheme.accent : AppTheme.textSecondary,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      '使用情况访问',
+                      style: TextStyle(
+                        color: AppTheme.textPrimary,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      _usageAccess
+                          ? '已授权：切到桌面或其它应用时立即停止计时'
+                          : '未授权：需回到应用后才结算，切走后可能多算',
+                      style: TextStyle(
+                        color: AppTheme.textSecondary,
+                        fontSize: 11,
+                        height: 1.4,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              TextButton(
+                onPressed: _usageAccess ? null : _openUsageAccessSettings,
+                child: Text(_usageAccess ? '已开启' : '去开启'),
+              ),
+            ],
           ),
         ),
       ],

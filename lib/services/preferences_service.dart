@@ -1,8 +1,12 @@
+import 'dart:convert';
+
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/cloud_save.dart';
+import '../models/profile_sync.dart';
 import '../models/resource_fields.dart';
 import 'emulator_save_service.dart';
+import 'profile_change_bus.dart';
 import 'secure_store.dart';
 
 /// 应用设置持久化。
@@ -150,6 +154,8 @@ class PreferencesService {
     _cloudSaveWifiOnly,
     _cloudSaveOnlyWhenChanged,
     _cloudSaveNotify,
+    _playtimeMinSessionSeconds,
+    _playtimeMaxSessionMinutes,
   ];
 
   /// 全部游戏的游玩统计（JSON）：游戏稳定 ID -> 统计对象。
@@ -157,6 +163,18 @@ class PreferencesService {
 
   /// 当前进行中的会话快照（JSON），用于应用被系统杀死后的时长恢复。
   static const _activePlaySession = 'active_play_session';
+
+  /// 按日游玩活动（JSON）：日期 -> 游戏键 -> 毫秒数，供生涯页图表使用。
+  static const _playDailyActivity = 'play_daily_activity';
+
+  /// 短于该秒数的会话视为误启动，不计入统计。
+  static const _playtimeMinSessionSeconds = 'playtime_min_session_seconds';
+
+  /// 单次会话的计时上限（分钟），防止忘记退出 / 挂机导致时长虚高。
+  static const _playtimeMaxSessionMinutes = 'playtime_max_session_minutes';
+
+  /// 是否已经提示过「使用情况访问」权限（只提示一次）。
+  static const _playtimeUsagePrompted = 'playtime_usage_prompted';
 
   /// 应用账号用户名（基于 WebDAV 登录）。
   static const _accountUsername = 'account_username';
@@ -179,6 +197,28 @@ class PreferencesService {
 
   /// 设置同步的冲突合并记录（JSON）。
   static const _profileConflicts = 'profile_conflicts';
+
+  /// 是否在设置变更后自动同步（默认开启）。
+  static const _profileAutoSync = 'profile_auto_sync';
+
+  /// 自动同步是否只在 Wi-Fi 下进行（默认关闭）。
+  static const _profileWifiOnly = 'profile_wifi_only';
+
+  /// 各账号最近一次同步成功时的内容哈希（JSON：username -> hash）。
+  ///
+  /// 用哈希而不是时间戳判断脏数据：时间戳无法区分「真的改了」和
+  /// 「应用了远端值后又写回同样内容」。
+  static const _profileSyncedHashes = 'profile_synced_hashes';
+
+  /// 最近一次同步报告（JSON）。
+  static const _profileLastReport = 'profile_last_report';
+
+  /// 上次退出时还有未 push 的改动，启动后补同步。
+  static const _profilePendingAuto = 'profile_pending_auto';
+
+  /// 已被用户移除的设备 ID：导入云端统计时跳过它们的归属，
+  /// 避免「删了又回来」。
+  static const _profileForgottenDevices = 'profile_forgotten_devices';
 
   /// 游戏级模拟器覆盖（JSON）：gameKey -> {emulator, core, args}。
   static const _gameEmulatorOverrides = 'game_emulator_overrides';
@@ -306,20 +346,26 @@ class PreferencesService {
   /// 视频小窗自动播放延迟（秒）：0 表示不自动播放。
   static Future<int> get videoAutoPlayDelay async =>
       _intOf(await _prefs, _videoAutoPlayDelay) ?? 2;
-  static Future<void> setVideoAutoPlayDelay(int seconds) async =>
-      (await _prefs).setInt(_videoAutoPlayDelay, seconds);
+  static Future<void> setVideoAutoPlayDelay(int seconds) async {
+    await (await _prefs).setInt(_videoAutoPlayDelay, seconds);
+    ProfileChangeBus.instance.mark(SyncScope.ui);
+  }
 
   /// 游戏库首页的展示模式：`list` / `grid` / `carousel`。
   static Future<String> get libraryViewMode async =>
       (await _prefs).getString(_libraryViewMode) ?? 'grid';
-  static Future<void> setLibraryViewMode(String value) async =>
-      (await _prefs).setString(_libraryViewMode, value);
+  static Future<void> setLibraryViewMode(String value) async {
+    await (await _prefs).setString(_libraryViewMode, value);
+    ProfileChangeBus.instance.mark(SyncScope.ui);
+  }
 
   /// 游戏详情页的展示模式：`list` / `carousel`。
   static Future<String> get detailViewMode async =>
       (await _prefs).getString(_detailViewMode) ?? 'list';
-  static Future<void> setDetailViewMode(String value) async =>
-      (await _prefs).setString(_detailViewMode, value);
+  static Future<void> setDetailViewMode(String value) async {
+    await (await _prefs).setString(_detailViewMode, value);
+    ProfileChangeBus.instance.mark(SyncScope.ui);
+  }
 
   /// 翻译服务 API Key（加密存储）。
   static Future<String> get translateKey async =>
@@ -502,8 +548,10 @@ class PreferencesService {
   /// 各平台默认模拟器配置（JSON）：平台名 -> 配置对象。
   static Future<String?> get emulatorConfigs async =>
       (await _prefs).getString(_emulatorConfigs);
-  static Future<void> setEmulatorConfigs(String value) async =>
-      (await _prefs).setString(_emulatorConfigs, value);
+  static Future<void> setEmulatorConfigs(String value) async {
+    await (await _prefs).setString(_emulatorConfigs, value);
+    ProfileChangeBus.instance.mark(SyncScope.emulators);
+  }
 
   // ---------------------------------------------------------------------------
   // 收藏与首页分类
@@ -513,20 +561,26 @@ class PreferencesService {
   static Future<List<String>> get favorites async =>
       (await _prefs).getStringList(_favorites) ?? <String>[];
 
-  static Future<void> setFavorites(List<String> keys) async =>
-      (await _prefs).setStringList(_favorites, keys);
+  static Future<void> setFavorites(List<String> keys) async {
+    await (await _prefs).setStringList(_favorites, keys);
+    ProfileChangeBus.instance.mark(SyncScope.favorites);
+  }
 
   /// 顶部「最近游玩」分类是否显示（默认显示）。
   static Future<bool> get showRecentCategory async =>
       _boolOf(await _prefs, _showRecentCategory, true);
-  static Future<void> setShowRecentCategory(bool value) async =>
-      (await _prefs).setBool(_showRecentCategory, value);
+  static Future<void> setShowRecentCategory(bool value) async {
+    await (await _prefs).setBool(_showRecentCategory, value);
+    ProfileChangeBus.instance.mark(SyncScope.categories);
+  }
 
   /// 顶部「收藏」分类是否显示（默认显示）。
   static Future<bool> get showFavoriteCategory async =>
       _boolOf(await _prefs, _showFavoriteCategory, true);
-  static Future<void> setShowFavoriteCategory(bool value) async =>
-      (await _prefs).setBool(_showFavoriteCategory, value);
+  static Future<void> setShowFavoriteCategory(bool value) async {
+    await (await _prefs).setBool(_showFavoriteCategory, value);
+    ProfileChangeBus.instance.mark(SyncScope.categories);
+  }
 
   /// 顶部「已安装应用」分类是否显示（默认显示）。
   static Future<bool> get showAppsCategory async =>
@@ -563,32 +617,42 @@ class PreferencesService {
   /// 明暗模式：`system`（默认，跟随系统）/ `light` / `dark`。
   static Future<String> get themeMode async =>
       (await _prefs).getString(_themeMode) ?? 'system';
-  static Future<void> setThemeMode(String value) async =>
-      (await _prefs).setString(_themeMode, value);
+  static Future<void> setThemeMode(String value) async {
+    await (await _prefs).setString(_themeMode, value);
+    ProfileChangeBus.instance.mark(SyncScope.ui);
+  }
 
   /// 主题色（ARGB 整数），默认石墨 #5B6B85。
   static Future<int> get accentColor async =>
       _intOf(await _prefs, _accentColor) ?? 0xFF5B6B85;
-  static Future<void> setAccentColor(int value) async =>
-      (await _prefs).setInt(_accentColor, value);
+  static Future<void> setAccentColor(int value) async {
+    await (await _prefs).setInt(_accentColor, value);
+    ProfileChangeBus.instance.mark(SyncScope.ui);
+  }
 
   /// 应用内字号倍率（1.0 为标准），与系统字号相乘后生效。
   static Future<double> get fontScale async =>
       _doubleOf(await _prefs, _fontScale, 1.0);
-  static Future<void> setFontScale(double value) async =>
-      (await _prefs).setDouble(_fontScale, value);
+  static Future<void> setFontScale(double value) async {
+    await (await _prefs).setDouble(_fontScale, value);
+    ProfileChangeBus.instance.mark(SyncScope.ui);
+  }
 
   /// 手柄按键提示：`auto`（检测到手柄后显示，默认）/ `always` / `off`。
   static Future<String> get gamepadHint async =>
       (await _prefs).getString(_gamepadHint) ?? 'auto';
-  static Future<void> setGamepadHint(String value) async =>
-      (await _prefs).setString(_gamepadHint, value);
+  static Future<void> setGamepadHint(String value) async {
+    await (await _prefs).setString(_gamepadHint, value);
+    ProfileChangeBus.instance.mark(SyncScope.ui);
+  }
 
   /// 是否播放背景光斑动画（默认开启；关闭后背景静止）。
   static Future<bool> get backgroundMotion async =>
       _boolOf(await _prefs, _backgroundMotion, true);
-  static Future<void> setBackgroundMotion(bool value) async =>
-      (await _prefs).setBool(_backgroundMotion, value);
+  static Future<void> setBackgroundMotion(bool value) async {
+    await (await _prefs).setBool(_backgroundMotion, value);
+    ProfileChangeBus.instance.mark(SyncScope.ui);
+  }
 
   /// 主界面自定义背景图路径，null 表示使用默认渐变背景。
   ///
@@ -655,14 +719,18 @@ class PreferencesService {
   /// 是否减少动态效果（默认关闭；开启后转场/加载/背景动画全部静止）。
   static Future<bool> get reduceMotion async =>
       _boolOf(await _prefs, _reduceMotion, false);
-  static Future<void> setReduceMotion(bool value) async =>
-      (await _prefs).setBool(_reduceMotion, value);
+  static Future<void> setReduceMotion(bool value) async {
+    await (await _prefs).setBool(_reduceMotion, value);
+    ProfileChangeBus.instance.mark(SyncScope.ui);
+  }
 
   /// 全部游戏的游玩统计（JSON 字符串）。
   static Future<String?> get playStats async =>
       (await _prefs).getString(_playStats);
-  static Future<void> setPlayStats(String value) async =>
-      (await _prefs).setString(_playStats, value);
+  static Future<void> setPlayStats(String value) async {
+    await (await _prefs).setString(_playStats, value);
+    ProfileChangeBus.instance.mark(SyncScope.playStats);
+  }
 
   /// 当前进行中的会话快照（JSON 字符串），无会话时为 null。
   static Future<String?> get activePlaySession async =>
@@ -675,6 +743,39 @@ class PreferencesService {
       await prefs.setString(_activePlaySession, value);
     }
   }
+
+  /// 按日的游玩活动（JSON 字符串）：日期 -> 游戏键 -> 毫秒数。
+  ///
+  /// 只用于本机生涯页的柱状图 / 热力图，不参与账号同步，避免把每天的
+  /// 明细塞进云端载荷。
+  static Future<String?> get playDailyActivity async =>
+      (await _prefs).getString(_playDailyActivity);
+  static Future<void> setPlayDailyActivity(String value) async =>
+      (await _prefs).setString(_playDailyActivity, value);
+
+  /// 短于该秒数的会话计入统计的下限（默认 5 秒，0 表示全部计数）。
+  static Future<int> get playtimeMinSessionSeconds async =>
+      _intOf(await _prefs, _playtimeMinSessionSeconds) ?? 5;
+  static Future<void> setPlaytimeMinSessionSeconds(int value) async =>
+      (await _prefs).setInt(
+        _playtimeMinSessionSeconds,
+        value.clamp(0, 600),
+      );
+
+  /// 单次会话的计时上限（分钟，默认 8 小时）。
+  static Future<int> get playtimeMaxSessionMinutes async =>
+      _intOf(await _prefs, _playtimeMaxSessionMinutes) ?? 8 * 60;
+  static Future<void> setPlaytimeMaxSessionMinutes(int value) async =>
+      (await _prefs).setInt(
+        _playtimeMaxSessionMinutes,
+        value.clamp(1, 24 * 60),
+      );
+
+  /// 是否已经提示过「使用情况访问」权限。
+  static Future<bool> get playtimeUsagePrompted async =>
+      _boolOf(await _prefs, _playtimeUsagePrompted, false);
+  static Future<void> setPlaytimeUsagePrompted(bool value) async =>
+      (await _prefs).setBool(_playtimeUsagePrompted, value);
 
   static Future<void> clearAccount() async {
     final prefs = await _prefs;
@@ -769,6 +870,79 @@ class PreferencesService {
     }
   }
 
+  /// 设置变更后是否自动同步（默认开启）。
+  static Future<bool> get profileAutoSync async =>
+      _boolOf(await _prefs, _profileAutoSync, true);
+  static Future<void> setProfileAutoSync(bool value) async =>
+      (await _prefs).setBool(_profileAutoSync, value);
+
+  /// 自动同步是否仅限 Wi-Fi（默认关闭，允许蜂窝网络下同步）。
+  static Future<bool> get profileWifiOnly async =>
+      _boolOf(await _prefs, _profileWifiOnly, false);
+  static Future<void> setProfileWifiOnly(bool value) async =>
+      (await _prefs).setBool(_profileWifiOnly, value);
+
+  /// 各账号最近一次同步成功时的内容哈希。
+  static Future<Map<String, String>> get profileSyncedHashes async {
+    final raw = (await _prefs).getString(_profileSyncedHashes);
+    if (raw == null || raw.isEmpty) return <String, String>{};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return <String, String>{};
+      final result = <String, String>{};
+      decoded.forEach((key, value) {
+        final text = value?.toString() ?? '';
+        if (text.isNotEmpty) result[key.toString()] = text;
+      });
+      return result;
+    } catch (_) {
+      return <String, String>{};
+    }
+  }
+
+  static Future<void> setProfileSyncedHashes(Map<String, String> value) async {
+    final prefs = await _prefs;
+    if (value.isEmpty) {
+      await prefs.remove(_profileSyncedHashes);
+    } else {
+      await prefs.setString(_profileSyncedHashes, jsonEncode(value));
+    }
+  }
+
+  /// 最近一次同步报告（JSON），无记录时为 null。
+  static Future<String?> get profileLastReport async =>
+      (await _prefs).getString(_profileLastReport);
+  static Future<void> setProfileLastReport(String? value) async {
+    final prefs = await _prefs;
+    if (value == null || value.isEmpty) {
+      await prefs.remove(_profileLastReport);
+    } else {
+      await prefs.setString(_profileLastReport, value);
+    }
+  }
+
+  /// 退出应用时是否仍有未 push 的设置改动。
+  static Future<bool> get profilePendingAuto async =>
+      _boolOf(await _prefs, _profilePendingAuto, false);
+
+  /// 已被移除的设备 ID 黑名单。
+  static Future<List<String>> get profileForgottenDevices async =>
+      (await _prefs).getStringList(_profileForgottenDevices) ??
+      const <String>[];
+
+  static Future<void> addProfileForgottenDevice(String deviceId) async {
+    final prefs = await _prefs;
+    final current =
+        prefs.getStringList(_profileForgottenDevices) ?? <String>[];
+    if (current.contains(deviceId)) return;
+    await prefs.setStringList(_profileForgottenDevices, <String>[
+      ...current,
+      deviceId,
+    ]);
+  }
+  static Future<void> setProfilePendingAuto(bool value) async =>
+      (await _prefs).setBool(_profilePendingAuto, value);
+
   /// 游戏级模拟器覆盖（JSON）：gameKey -> {emulator, core, args}。
   static Future<String?> get gameEmulatorOverrides async =>
       (await _prefs).getString(_gameEmulatorOverrides);
@@ -779,6 +953,7 @@ class PreferencesService {
     } else {
       await prefs.setString(_gameEmulatorOverrides, value);
     }
+    ProfileChangeBus.instance.mark(SyncScope.gameOverrides);
   }
 
   // ---------------------------------------------------------------------------
@@ -821,6 +996,7 @@ class PreferencesService {
     final reduced = value == 'reduced' || value == 'off';
     await prefs.setBool(_reduceMotion, reduced);
     await prefs.setBool(_backgroundMotion, value == 'full');
+    ProfileChangeBus.instance.mark(SyncScope.ui);
   }
 
   /// 手柄按键映射（JSON）：动作名 -> Flutter 逻辑键名。

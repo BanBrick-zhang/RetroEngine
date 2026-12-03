@@ -25,6 +25,7 @@ import '../widgets/app_toast.dart';
 import '../widgets/log_viewer.dart';
 import '../widgets/library/game_card.dart';
 import '../widgets/library_carousel.dart';
+import '../widgets/library_skeleton.dart';
 import '../widgets/permission_dialog.dart';
 import '../widgets/side_menu.dart';
 import 'account_screen.dart';
@@ -139,6 +140,44 @@ class _LibraryScreenState extends State<LibraryScreen>
 
   /// 统计加载序号，快速连续触发时只应用最新一次结果。
   int _statsEpoch = 0;
+
+  /// 派生列表缓存：轮播切页 / 背景同步 / 搜索计数会反复读取同一批结果。
+  ///
+  /// 每次都对整库重新拼 gameKey、匹配搜索词并构造对象，在千级游戏库上
+  /// 会直接掉帧；这里按「快照 revision + 收藏 / 统计版本 + 筛选条件」缓存。
+  final Map<String, List<_CategoryGame>> _derivedCache =
+      <String, List<_CategoryGame>>{};
+
+  /// 收藏 / 统计 / 已安装应用变化时自增，使全部派生缓存失效。
+  int _derivedEpoch = 0;
+
+  void _invalidateDerived() {
+    _derivedEpoch++;
+    _derivedCache.clear();
+  }
+
+  String _derivedKey(String kind, [String extra = '']) =>
+      '$kind|${LibraryController.instance.snapshot.revision}|'
+      '$_derivedEpoch|$extra';
+
+  /// 「当前视图可见游戏」的缓存键：随分类 / 平台 / 搜索 / 筛选变化。
+  String _visibleKey() => _derivedKey(
+    'visible',
+    '$_category|$_selected|$_query|${identityHashCode(_filter)}',
+  );
+
+  List<_CategoryGame> _cachedGames(
+    String key,
+    List<_CategoryGame> Function() build,
+  ) {
+    final hit = _derivedCache[key];
+    if (hit != null) return hit;
+    // 状态变化频率远低于构建频率：超限时整体清空即可，无需 LRU。
+    if (_derivedCache.length > 32) _derivedCache.clear();
+    final value = List<_CategoryGame>.unmodifiable(build());
+    _derivedCache[key] = value;
+    return value;
+  }
 
   /// 当前搜索词（由顶部搜索按钮的弹窗写入，实时过滤当前平台 / 分类）。
   String _query = '';
@@ -280,6 +319,7 @@ class _LibraryScreenState extends State<LibraryScreen>
   Future<void> _loadInstalledApps({bool refresh = false}) async {
     final apps = await InstalledAppsService.instance.load(refresh: refresh);
     if (!mounted) return;
+    _invalidateDerived();
     setState(() {
       _installedApps = apps;
       _appsLoaded = true;
@@ -289,25 +329,29 @@ class _LibraryScreenState extends State<LibraryScreen>
   /// 把已安装应用包装成一个虚拟平台，复用网格 / 轮播的展示逻辑。
   List<_CategoryGame> _appsGames() {
     if (_installedApps.isEmpty) return const <_CategoryGame>[];
-    final platform = PlatformLibrary(
-      directory: _appsDirectory,
-      platform: '已安装应用',
-      games: <GameEntry>[
-        for (final app in _installedApps)
-          GameEntry(
-            name: app.label,
-            file: app.packageName,
-            cover: app.iconPath,
-            developer: app.packageName,
-          ),
-      ],
-    );
-    return <_CategoryGame>[
-      for (final game in platform.games) _CategoryGame(platform, game),
-    ];
+    return _cachedGames(_derivedKey('apps'), () {
+      final platform = PlatformLibrary(
+        directory: _appsDirectory,
+        platform: '已安装应用',
+        games: <GameEntry>[
+          for (final app in _installedApps)
+            GameEntry(
+              name: app.label,
+              file: app.packageName,
+              cover: app.iconPath,
+              developer: app.packageName,
+            ),
+        ],
+      );
+      return <_CategoryGame>[
+        for (final game in platform.games) _CategoryGame(platform, game),
+      ];
+    });
   }
 
   void _onFavoritesChanged() {
+    // 收藏变化会影响「收藏」分类与搜索 / 筛选结果的收藏标记。
+    _invalidateDerived();
     if (mounted) setState(() {});
   }
 
@@ -322,12 +366,15 @@ class _LibraryScreenState extends State<LibraryScreen>
     ];
     if (keys.isEmpty) {
       if (!mounted || _statsCache.isEmpty) return;
+      _invalidateDerived();
       setState(_statsCache.clear);
       return;
     }
     final epoch = ++_statsEpoch;
     final updated = await PlaytimeService.instance.statsForKeys(keys);
     if (!mounted || epoch != _statsEpoch) return;
+    // 统计变化会影响「最近游玩」、通关筛选与卡片时长角标。
+    _invalidateDerived();
     setState(
       () => _statsCache
         ..clear()
@@ -342,43 +389,41 @@ class _LibraryScreenState extends State<LibraryScreen>
 
   /// 收藏分类：聚合所有平台中被收藏的游戏。
   List<_CategoryGame> _favoriteGames() {
-    final result = <_CategoryGame>[];
-    final keys = FavoritesService.instance.keys;
-    for (final platform in _platforms) {
-      for (final game in platform.games) {
-        final key = FavoritesService.gameKeyOf(platform, game);
-        if (keys.contains(key)) result.add(_CategoryGame(platform, game));
+    return _cachedGames(_derivedKey('favorite'), () {
+      final result = <_CategoryGame>[];
+      final keys = FavoritesService.instance.keys;
+      for (final platform in _platforms) {
+        for (final game in platform.games) {
+          if (keys.contains(FavoritesService.gameKeyOf(platform, game))) {
+            result.add(_CategoryGame(platform, game));
+          }
+        }
       }
-    }
-    return result;
+      return result;
+    });
   }
 
   /// 最近游玩分类：取有游玩记录的游戏，按最近游玩时间倒序，最多 30 款。
   List<_CategoryGame> _recentGames() {
-    final entries = <_CategoryGame>[];
-    for (final platform in _platforms) {
-      for (final game in platform.games) {
-        final key = PlaytimeService.gameKeyOf(platform, game);
-        final stats = _statsCache[key];
-        if (stats != null && stats.playCount > 0) {
-          entries.add(_CategoryGame(platform, game));
+    return _cachedGames(_derivedKey('recent'), () {
+      final entries = <_CategoryGame>[];
+      for (final platform in _platforms) {
+        for (final game in platform.games) {
+          final stats = _statsCache[PlaytimeService.gameKeyOf(platform, game)];
+          if (stats != null && stats.playCount > 0) {
+            entries.add(_CategoryGame(platform, game));
+          }
         }
       }
-    }
-    entries.sort((a, b) {
-      final ta =
-          _statsCache[PlaytimeService.gameKeyOf(a.platform, a.game)]
-              ?.lastPlayedAt
-              ?.millisecondsSinceEpoch ??
-          0;
-      final tb =
-          _statsCache[PlaytimeService.gameKeyOf(b.platform, b.game)]
-              ?.lastPlayedAt
-              ?.millisecondsSinceEpoch ??
-          0;
-      return tb.compareTo(ta);
+      entries.sort((a, b) {
+        final ta =
+            _statsCache[a.key]?.lastPlayedAt?.millisecondsSinceEpoch ?? 0;
+        final tb =
+            _statsCache[b.key]?.lastPlayedAt?.millisecondsSinceEpoch ?? 0;
+        return tb.compareTo(ta);
+      });
+      return entries.take(30).toList();
     });
-    return entries.take(30).toList();
   }
 
   /// 读取网格每行卡片数（0 为自动）。
@@ -425,7 +470,7 @@ class _LibraryScreenState extends State<LibraryScreen>
       final game = entry.game;
       if (!matchesQuery(game, entry.platform.platform, terms)) continue;
 
-      final key = PlaytimeService.gameKeyOf(entry.platform, game);
+      final key = entry.key;
       final stats = _statsCache[key];
       final item = GameQueryItem(
         game: game,
@@ -934,20 +979,25 @@ class _LibraryScreenState extends State<LibraryScreen>
       _viewMode == 'carousel' && _query.trim().isEmpty && !_filter.isActive;
 
   /// 当前视图（平台或虚拟分类）经搜索 / 筛选后的游戏。
+  ///
+  /// 轮播翻页 / 背景同步 / 搜索计数都会调用这里，结果按当前状态缓存，
+  /// 避免一次翻页就把整库重新过滤一遍。
   List<_CategoryGame> _visibleGames() {
-    if (_category == null) {
-      if (_platforms.isEmpty) return <_CategoryGame>[];
-      final platform = _platforms[_selected];
-      return _decorateGames(
-        platform.games.map((game) => _CategoryGame(platform, game)),
-      );
-    }
-    final source = switch (_category) {
-      'favorite' => _favoriteGames(),
-      'apps' => _appsGames(),
-      _ => _recentGames(),
-    };
-    return _decorateGames(source);
+    return _cachedGames(_visibleKey(), () {
+      if (_category == null) {
+        if (_platforms.isEmpty) return <_CategoryGame>[];
+        final platform = _platforms[_selected];
+        return _decorateGames(
+          platform.games.map((game) => _CategoryGame(platform, game)),
+        );
+      }
+      final source = switch (_category) {
+        'favorite' => _favoriteGames(),
+        'apps' => _appsGames(),
+        _ => _recentGames(),
+      };
+      return _decorateGames(source);
+    });
   }
 
   @override
@@ -1314,6 +1364,8 @@ class _LibraryScreenState extends State<LibraryScreen>
     if (snapshot.revision == _appliedRevision) return;
     _appliedRevision = snapshot.revision;
     if (!mounted) return;
+    // 重新扫描后封面 / 同人图可能被新增或删除，路径缓存需要整体失效。
+    _fileExistsCache.clear();
     final wasLoading = _status == _LibraryStatus.loading;
     setState(() {
       _boundPath = snapshot.rootPath;
@@ -1423,7 +1475,23 @@ class _LibraryScreenState extends State<LibraryScreen>
     final relative = game.fanart;
     if (relative == null || relative.isEmpty) return null;
     final path = p.join(platform.directory, relative);
-    return File(path).existsSync() ? path : null;
+    return _fileExists(path) ? path : null;
+  }
+
+  /// 封面 / 同人图存在性缓存。
+  ///
+  /// 网格每帧都会为可见卡片解析路径，每张都 `existsSync` 一遍在
+  /// 存储卡上会产生明显的同步 I/O；路径级缓存让重复帧只剩 map 查找。
+  final Map<String, bool> _fileExistsCache = <String, bool>{};
+
+  bool _fileExists(String path) {
+    final cached = _fileExistsCache[path];
+    if (cached != null) return cached;
+    // 条目数远小于图片数量上限，超限时整体清空即可，无需 LRU。
+    if (_fileExistsCache.length > 4096) _fileExistsCache.clear();
+    final exists = File(path).existsSync();
+    _fileExistsCache[path] = exists;
+    return exists;
   }
 
   bool _backdropSyncScheduled = false;
@@ -1481,7 +1549,7 @@ class _LibraryScreenState extends State<LibraryScreen>
           children: [
             Expanded(
               child: _status == _LibraryStatus.loading
-                  ? const Center(child: GlassLoader(message: '正在扫描游戏库…'))
+                  ? const LibrarySkeleton()
                   : _status == _LibraryStatus.error
                   ? _errorView()
                   : _platforms.isEmpty
@@ -2226,7 +2294,8 @@ class _LibraryScreenState extends State<LibraryScreen>
     // 提示条高度不固定，会把轮播卡片挤小，导致切标签时卡片大小跳变。
     // 平台状态改由标签条图标 + 首次选中时的轻提示表达（见 [_hintPlatformOnce]）。
     return KeyedSubtree(
-      // 切换平台时重置滚动位置，避免沿用上一个平台的偏移。
+      // 切换平台时换一棵子树（轮播从头开始）；网格的滚动位置由
+      // 各自的 PageStorageKey 记录，回到该平台时仍停在原处。
       key: ValueKey('platform-body-${platform.directory}'),
       child: platform.games.isEmpty
           ? Center(
@@ -2386,6 +2455,8 @@ class _LibraryScreenState extends State<LibraryScreen>
     if (_canUseCarousel) return _carouselView(games);
 
     return GridView.builder(
+      // 滚动位置按分类分别记住：从详情页 / 设置页返回时不会被重置到顶部。
+      key: PageStorageKey<String>('grid-category-$category'),
       padding: EdgeInsets.fromLTRB(12, 6, 12, AppTheme.bottomNavClearance + 12),
       gridDelegate: _gridDelegate(context),
       itemCount: games.length,
@@ -2401,9 +2472,14 @@ class _LibraryScreenState extends State<LibraryScreen>
   }
 
   /// 按当前视图模式渲染游戏列表（搜索 / 筛选 / 排序在此统一生效）。
+  ///
+  /// 与 [_visibleGames] 共用同一份缓存：同一状态下反复 build 不再重算整库。
   Widget _gamesView(PlatformLibrary platform) {
-    final games = _decorateGames(
-      platform.games.map((game) => _CategoryGame(platform, game)),
+    final games = _cachedGames(
+      _visibleKey(),
+      () => _decorateGames(
+        platform.games.map((game) => _CategoryGame(platform, game)),
+      ),
     );
     if (games.isEmpty) return _noMatchView();
 
@@ -2411,6 +2487,9 @@ class _LibraryScreenState extends State<LibraryScreen>
     if (_canUseCarousel) return _carouselView(games);
 
     return GridView.builder(
+      // 每个平台各自记住滚动位置：从详情页返回、或本页因数据刷新重建时，
+      // 仍停留在原来的位置，不会跳回顶部。
+      key: PageStorageKey<String>('grid-platform-${platform.directory}'),
       padding: EdgeInsets.fromLTRB(12, 0, 12, AppTheme.bottomNavClearance + 12),
       gridDelegate: _gridDelegate(context),
       itemCount: games.length,
@@ -2425,12 +2504,26 @@ class _LibraryScreenState extends State<LibraryScreen>
     );
   }
 
-  /// 用轮播渲染当前列表：平台视图与「最近游玩 / 收藏」共用，保证观感一致。
-  Widget _carouselView(List<_CategoryGame> games) {
-    final entries = <CarouselEntry>[
+  /// 上次构建轮播条目时使用的游戏列表，用于复用同一份 entries。
+  ///
+  /// 轮播内部按「列表是否是同一个对象」缓存首字母条等派生数据，
+  /// 每次 build 都新建列表会让这些缓存全部失效。
+  List<_CategoryGame>? _carouselGames;
+  List<CarouselEntry> _carouselEntries = const <CarouselEntry>[];
+
+  List<CarouselEntry> _carouselEntriesFor(List<_CategoryGame> games) {
+    if (identical(_carouselGames, games)) return _carouselEntries;
+    _carouselGames = games;
+    _carouselEntries = <CarouselEntry>[
       for (final item in games)
         CarouselEntry(platform: item.platform, game: item.game),
     ];
+    return _carouselEntries;
+  }
+
+  /// 用轮播渲染当前列表：平台视图与「最近游玩 / 收藏」共用，保证观感一致。
+  Widget _carouselView(List<_CategoryGame> games) {
+    final entries = _carouselEntriesFor(games);
     final viewKey = _category == null
         ? 'platform-${_platforms[_selected].directory}'
         : 'category-$_category';
@@ -2509,10 +2602,10 @@ class _LibraryScreenState extends State<LibraryScreen>
     if (relative == null || relative.isEmpty) return null;
     // 应用分类的封面是原生侧写好的图标绝对路径，不需要拼平台目录。
     if (platform.directory == _appsDirectory) {
-      return File(relative).existsSync() ? relative : null;
+      return _fileExists(relative) ? relative : null;
     }
     final path = p.join(platform.directory, relative);
-    return File(path).existsSync() ? path : null;
+    return _fileExists(path) ? path : null;
   }
 
   Widget _gameCard(
@@ -2697,5 +2790,10 @@ class _CategoryGame {
   final PlatformLibrary platform;
   final GameEntry game;
 
-  const _CategoryGame(this.platform, this.game);
+  /// 与 [PlaytimeService] 一致的统计键，只算一次。
+  ///
+  /// 过滤、排序、卡片角标都会反复用到它，避免每次重新拼字符串。
+  late final String key = PlaytimeService.gameKeyOf(platform, game);
+
+  _CategoryGame(this.platform, this.game);
 }

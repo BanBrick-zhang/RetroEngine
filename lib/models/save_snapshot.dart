@@ -132,6 +132,12 @@ class SaveConflict {
   final int remoteSize;
   final int detectedAtMs;
 
+  /// 冲突时两端的文件内容 MD5（拿不到时为 null）。
+  ///
+  /// 时间戳跨设备不可靠，用户判断「到底哪边是真改动」时以 hash 为准。
+  final String? localHash;
+  final String? remoteHash;
+
   /// 已处理时记录用户选择；为空表示待处理。
   final ConflictResolution? resolution;
   final int? resolvedAtMs;
@@ -146,6 +152,8 @@ class SaveConflict {
     required this.localSize,
     required this.remoteSize,
     required this.detectedAtMs,
+    this.localHash,
+    this.remoteHash,
     this.resolution,
     this.resolvedAtMs,
   });
@@ -164,6 +172,8 @@ class SaveConflict {
         localSize: localSize,
         remoteSize: remoteSize,
         detectedAtMs: detectedAtMs,
+        localHash: localHash,
+        remoteHash: remoteHash,
         resolution: choice,
         resolvedAtMs: DateTime.now().millisecondsSinceEpoch,
       );
@@ -178,6 +188,8 @@ class SaveConflict {
         'localSize': localSize,
         'remoteSize': remoteSize,
         'detectedAtMs': detectedAtMs,
+        if (localHash != null) 'localHash': localHash,
+        if (remoteHash != null) 'remoteHash': remoteHash,
         'resolution': resolution?.name,
         'resolvedAtMs': resolvedAtMs,
       };
@@ -198,9 +210,16 @@ class SaveConflict {
       localSize: int.tryParse(json['localSize']?.toString() ?? '') ?? 0,
       remoteSize: int.tryParse(json['remoteSize']?.toString() ?? '') ?? 0,
       detectedAtMs: int.tryParse(json['detectedAtMs']?.toString() ?? '') ?? 0,
+      localHash: _nonEmpty(json['localHash']),
+      remoteHash: _nonEmpty(json['remoteHash']),
       resolution: ConflictResolution.fromId(json['resolution']?.toString()),
       resolvedAtMs: int.tryParse(json['resolvedAtMs']?.toString() ?? ''),
     );
+  }
+
+  static String? _nonEmpty(Object? value) {
+    final text = value?.toString();
+    return (text == null || text.isEmpty) ? null : text;
   }
 }
 

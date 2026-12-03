@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../theme.dart';
 import '../theme_controller.dart';
 import 'gamepad_binding_service.dart';
+import 'playtime_service.dart';
 import 'preferences_service.dart';
 import 'version_service.dart';
 
@@ -156,6 +157,8 @@ class SettingsBackupService {
     // 轮播背景跟随开关同样是全局状态，导入 / 恢复默认后立即生效。
     AppTheme.carouselBackdropFollow.value =
         await PreferencesService.carouselFollowBackdrop;
+    // 游玩统计阈值（最短计入 / 单次上限）也随配置导入变化。
+    await PlaytimeService.instance.reloadLimits();
   }
 
   /// 应用私有文档目录：Android 上形如

@@ -1,6 +1,8 @@
 /// 账号设置同步：范围、载荷、比较结果与冲突记录。
 library;
 
+import 'play_stats.dart';
+
 /// 可随账号同步的设置范围。
 enum SyncScope {
   /// 收藏的游戏。
@@ -350,6 +352,171 @@ class ProfileCompare {
   Set<SyncScope> get differingScopes =>
       SyncScope.values.where(differs).toSet();
 
+  /// 合并前的差异预览：把「本机会被云端覆盖什么 / 云端会被本机改什么」
+  /// 逐条列出来，避免用户只能盲选「合并」。
+  ///
+  /// [scopes] 为空时预览全部范围。
+  List<ProfileDiffItem> diffItems([Set<SyncScope>? scopes]) {
+    final other = remote;
+    if (other == null) return const <ProfileDiffItem>[];
+    final selected = scopes == null || scopes.isEmpty
+        ? SyncScope.values.toSet()
+        : scopes;
+    final items = <ProfileDiffItem>[];
+    for (final scope in SyncScope.values) {
+      if (!selected.contains(scope) || !differs(scope)) continue;
+      switch (scope) {
+        case SyncScope.favorites:
+          final onlyLocal = local.favorites
+              .where((key) => !other.favorites.contains(key))
+              .length;
+          final onlyRemote = other.favorites
+              .where((key) => !local.favorites.contains(key))
+              .length;
+          items.add(
+            ProfileDiffItem(
+              scope: scope,
+              key: '收藏清单',
+              localValue: '${local.favorites.length} 个（独有 $onlyLocal）',
+              remoteValue: '${other.favorites.length} 个（独有 $onlyRemote）',
+            ),
+          );
+        case SyncScope.categories:
+          if (local.categories.showRecent != other.categories.showRecent) {
+            items.add(
+              ProfileDiffItem(
+                scope: scope,
+                key: '最近游玩分类',
+                localValue: local.categories.showRecent ? '显示' : '隐藏',
+                remoteValue: other.categories.showRecent ? '显示' : '隐藏',
+              ),
+            );
+          }
+          if (local.categories.showFavorite != other.categories.showFavorite) {
+            items.add(
+              ProfileDiffItem(
+                scope: scope,
+                key: '收藏分类',
+                localValue: local.categories.showFavorite ? '显示' : '隐藏',
+                remoteValue: other.categories.showFavorite ? '显示' : '隐藏',
+              ),
+            );
+          }
+        case SyncScope.ui:
+          items.addAll(_uiDiffItems(local.ui, other.ui));
+        case SyncScope.emulators:
+          items.addAll(
+            _mapDiffItems(
+              scope,
+              local.emulators,
+              other.emulators,
+              (key) => '平台 $key 的模拟器配置',
+            ),
+          );
+        case SyncScope.gameOverrides:
+          items.addAll(
+            _mapDiffItems(
+              scope,
+              local.gameOverrides,
+              other.gameOverrides,
+              (key) => '$key 的覆盖配置',
+            ),
+          );
+        case SyncScope.playStats:
+          items.addAll(_playStatsDiffItems(local.playStats, other.playStats));
+      }
+    }
+    return items;
+  }
+
+  static List<ProfileDiffItem> _uiDiffItems(UiPrefs a, UiPrefs b) {
+    final items = <ProfileDiffItem>[];
+    void add(String key, String localValue, String remoteValue) {
+      if (localValue == remoteValue) return;
+      items.add(
+        ProfileDiffItem(
+          scope: SyncScope.ui,
+          key: key,
+          localValue: localValue,
+          remoteValue: remoteValue,
+        ),
+      );
+    }
+
+    add('明暗模式', a.themeMode, b.themeMode);
+    add(
+      '主题色',
+      '#${(a.accentColor & 0xFFFFFF).toRadixString(16).padLeft(6, '0')}',
+      '#${(b.accentColor & 0xFFFFFF).toRadixString(16).padLeft(6, '0')}',
+    );
+    add('字号', '${(a.fontScale * 100).round()}%', '${(b.fontScale * 100).round()}%');
+    add('游戏库视图', a.libraryViewMode, b.libraryViewMode);
+    add('详情视图', a.detailViewMode, b.detailViewMode);
+    add('手柄提示', a.gamepadHint, b.gamepadHint);
+    add('动态背景', a.backgroundMotion ? '开' : '关', b.backgroundMotion ? '开' : '关');
+    add('减少动效', a.reduceMotion ? '开' : '关', b.reduceMotion ? '开' : '关');
+    add(
+      '视频自动播放延迟',
+      '${a.videoAutoPlayDelay}s',
+      '${b.videoAutoPlayDelay}s',
+    );
+    return items;
+  }
+
+  static List<ProfileDiffItem> _mapDiffItems(
+    SyncScope scope,
+    Map<String, dynamic> local,
+    Map<String, dynamic> remote,
+    String Function(String key) labelOf,
+  ) {
+    final keys = <String>{...local.keys, ...remote.keys}.toList()..sort();
+    final items = <ProfileDiffItem>[];
+    for (final key in keys) {
+      final a = local[key];
+      final b = remote[key];
+      final left = a == null ? '未配置' : _compactJson(a);
+      final right = b == null ? '未配置' : _compactJson(b);
+      if (left == right) continue;
+      items.add(
+        ProfileDiffItem(
+          scope: scope,
+          key: labelOf(key),
+          localValue: left,
+          remoteValue: right,
+        ),
+      );
+    }
+    return items;
+  }
+
+  static List<ProfileDiffItem> _playStatsDiffItems(
+    Map<String, dynamic> local,
+    Map<String, dynamic> remote,
+  ) {
+    final keys = <String>{...local.keys, ...remote.keys}.toList()..sort();
+    final items = <ProfileDiffItem>[];
+    for (final key in keys) {
+      final left = _PlayStatView.of(local[key]);
+      final right = _PlayStatView.of(remote[key]);
+      if (left.seconds == right.seconds && left.count == right.count) continue;
+      final name = left.name ?? right.name ?? key;
+      items.add(
+        ProfileDiffItem(
+          scope: SyncScope.playStats,
+          key: name,
+          localValue: left.describe(),
+          remoteValue: right.describe(),
+        ),
+      );
+    }
+    return items;
+  }
+
+  static String _compactJson(dynamic value) {
+    final text = value.toString();
+    return text.length <= 60 ? text : '${text.substring(0, 57)}…';
+  }
+
   static bool _sameSet(List<String> a, List<String> b) {
     if (a.length != b.length) return false;
     final setA = a.toSet();
@@ -466,4 +633,174 @@ class ProfileSyncResult {
   });
 
   bool get hasConflicts => conflicts.isNotEmpty;
+}
+
+/// 一条「本机值 / 云端值」差异，用于合并前的预览。
+class ProfileDiffItem {
+  final SyncScope scope;
+
+  /// 差异对象（字段名、游戏名或平台名）。
+  final String key;
+  final String localValue;
+  final String remoteValue;
+
+  const ProfileDiffItem({
+    required this.scope,
+    required this.key,
+    required this.localValue,
+    required this.remoteValue,
+  });
+
+  String get line => '$key：本机 $localValue / 云端 $remoteValue';
+
+  String get compactLine => '$key：$localValue → $remoteValue';
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'scope': scope.id,
+    'key': key,
+    'local': localValue,
+    'remote': remoteValue,
+  };
+
+  factory ProfileDiffItem.fromJson(Map<String, dynamic> json) => ProfileDiffItem(
+    scope: syncScopeFromId(json['scope']?.toString()) ?? SyncScope.ui,
+    key: (json['key'] ?? '').toString(),
+    localValue: (json['local'] ?? '').toString(),
+    remoteValue: (json['remote'] ?? '').toString(),
+  );
+}
+
+/// 把云端 play_stats 的原始 JSON 解析成可比较的视图。
+class _PlayStatView {
+  final int seconds;
+  final int count;
+  final String? name;
+
+  const _PlayStatView(this.seconds, this.count, this.name);
+
+  factory _PlayStatView.of(dynamic raw) {
+    if (raw is! Map) return const _PlayStatView(0, 0, null);
+    final map = Map<String, dynamic>.from(raw);
+    final devices = map['per_device'];
+    if (devices is Map && devices.isNotEmpty) {
+      var seconds = 0;
+      var count = 0;
+      devices.forEach((_, value) {
+        if (value is! Map) return;
+        seconds += int.tryParse('${value['seconds']}') ?? 0;
+        count += int.tryParse('${value['count']}') ?? 0;
+      });
+      return _PlayStatView(
+        seconds,
+        count,
+        map['game_name']?.toString(),
+      );
+    }
+    return _PlayStatView(
+      int.tryParse(map['play_seconds']?.toString() ?? '') ?? 0,
+      int.tryParse(map['play_count']?.toString() ?? '') ?? 0,
+      map['game_name']?.toString(),
+    );
+  }
+
+  String describe() {
+    if (seconds <= 0 && count <= 0) return '无记录';
+    final time = PlayTimeFormat.format(seconds);
+    return count > 0 ? '$time · $count 次' : time;
+  }
+}
+
+/// 一次同步的报告（持久化，供账号页「上次同步」详情与明细分页展示）。
+class ProfileSyncReport {
+  final int atMs;
+
+  /// 同步方向文案，例如「智能合并」。
+  final String direction;
+
+  /// 触发原因：`manual` / `auto` / `sign_in` / `resume`。
+  final String reason;
+  final String username;
+  final int scopeCount;
+
+  /// 本次实际发生变化的差异条目（最多保留 60 条，避免报告无限增长）。
+  final List<ProfileDiffItem> changes;
+  final List<ProfileConflict> conflicts;
+  final String message;
+  final bool success;
+
+  const ProfileSyncReport({
+    required this.atMs,
+    required this.direction,
+    required this.reason,
+    required this.username,
+    this.scopeCount = 0,
+    this.changes = const <ProfileDiffItem>[],
+    this.conflicts = const <ProfileConflict>[],
+    this.message = '',
+    this.success = true,
+  });
+
+  DateTime get at => DateTime.fromMillisecondsSinceEpoch(atMs);
+
+  String get reasonLabel {
+    switch (reason) {
+      case 'auto':
+        return '自动同步';
+      case 'sign_in':
+        return '登录后同步';
+      case 'resume':
+        return '回到前台补同步';
+      default:
+        return '手动同步';
+    }
+  }
+
+  String get summary {
+    if (!success) return message.isEmpty ? '同步失败' : message;
+    final parts = <String>[
+      '$direction · ${scopeCount} 项范围',
+      if (changes.isNotEmpty) '${changes.length} 处差异',
+      if (conflicts.isNotEmpty) '${conflicts.length} 处冲突已解决',
+    ];
+    return parts.join('，');
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'at': atMs,
+    'direction': direction,
+    'reason': reason,
+    'username': username,
+    'scope_count': scopeCount,
+    'changes': changes.map((item) => item.toJson()).toList(),
+    'conflicts': conflicts.map((item) => item.toJson()).toList(),
+    'message': message,
+    'success': success,
+  };
+
+  factory ProfileSyncReport.fromJson(Map<String, dynamic> json) {
+    List<T> parseList<T>(
+      dynamic raw,
+      T Function(Map<String, dynamic>) build,
+    ) {
+      final result = <T>[];
+      if (raw is List) {
+        for (final item in raw) {
+          if (item is Map) result.add(build(Map<String, dynamic>.from(item)));
+        }
+      }
+      return result;
+    }
+
+    return ProfileSyncReport(
+      atMs: int.tryParse(json['at']?.toString() ?? '') ?? 0,
+      direction: (json['direction'] ?? '').toString(),
+      reason: (json['reason'] ?? 'manual').toString(),
+      username: (json['username'] ?? '').toString(),
+      scopeCount: int.tryParse(json['scope_count']?.toString() ?? '') ?? 0,
+      changes: parseList(json['changes'], ProfileDiffItem.fromJson),
+      conflicts: parseList(json['conflicts'], ProfileConflict.fromJson),
+      message: (json['message'] ?? '').toString(),
+      success: json['success'] != false,
+    );
+  }
 }

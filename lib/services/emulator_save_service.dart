@@ -403,6 +403,26 @@ class EmulatorSaveService {
     return name;
   }
 
+  /// 归一化扩展名缓存。
+  ///
+  /// 扫描 / 同步时会对同一目录下的每个文件调用 [matchFile]，若每次都
+  /// `map + toLowerCase` 重建列表，几千个文件就会产生大量临时对象。
+  static final Map<String, Set<String>> _extensionCache = <String, Set<String>>{};
+
+  static Set<String> _extensionsOf(CloudSaveFolder folder) {
+    final key = '${folder.includeAll}|${folder.extensions.join(',')}';
+    final cached = _extensionCache[key];
+    if (cached != null) return cached;
+    // 目录配置种类有限，超过上限时整体清空即可。
+    if (_extensionCache.length > 64) _extensionCache.clear();
+    final set = <String>{
+      for (final extension in folder.extensions)
+        extension.toLowerCase().replaceFirst('.', ''),
+    };
+    _extensionCache[key] = set;
+    return set;
+  }
+
   /// 判断文件是否属于需要同步的存档。
   static bool matchFile(CloudSaveFolder folder, String fileName) {
     final lower = fileName.toLowerCase();
@@ -422,18 +442,14 @@ class EmulatorSaveService {
     final dot = lower.lastIndexOf('.');
     if (dot < 0 || dot == lower.length - 1) return false;
     final ext = lower.substring(dot + 1);
-    return folder.extensions
-        .map((e) => e.toLowerCase().replaceFirst('.', ''))
-        .contains(ext);
+    return _extensionsOf(folder).contains(ext);
   }
 
   static bool _hasSyncedExtension(CloudSaveFolder folder, String lowerName) {
     final dot = lowerName.lastIndexOf('.');
     if (dot < 0) return false;
     final ext = lowerName.substring(dot + 1);
-    return folder.extensions
-        .map((e) => e.toLowerCase().replaceFirst('.', ''))
-        .contains(ext);
+    return _extensionsOf(folder).contains(ext);
   }
 
   /// 递归统计目录内待同步文件数量，供 UI 展示；超过 [limit] 时提前结束。

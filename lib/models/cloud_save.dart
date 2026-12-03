@@ -157,27 +157,86 @@ class CloudSaveFolder {
 }
 
 /// 某次同步中单个文件在两端的时间戳快照。
+///
+/// [hash] 是「上次同步完成时两端一致的 MD5」：判断是否变化时优先用它，
+/// 时间戳只作为缺 hash 时的兜底，跨设备时钟漂移不会再造成误判。
+/// [etag] 是服务端返回的 ETag，用于条件 PUT（If-Match）与远端变化判定；
+/// [ver] 是这条基线的版本号，每成功同步一次自增，便于排查与迁移。
 class CloudFileSnapshot {
   final int localMs;
   final int remoteMs;
   final int size;
+  final String? hash;
+  final String? etag;
+  final int ver;
 
   const CloudFileSnapshot({
     required this.localMs,
     required this.remoteMs,
     this.size = 0,
+    this.hash,
+    this.etag,
+    this.ver = 0,
   });
 
-  Map<String, dynamic> toJson() =>
-      <String, dynamic>{'l': localMs, 'r': remoteMs, 's': size};
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'l': localMs,
+        'r': remoteMs,
+        's': size,
+        if (hash != null) 'h': hash,
+        if (etag != null) 'e': etag,
+        if (ver > 0) 'v': ver,
+      };
 
   static CloudFileSnapshot fromJson(Map<String, dynamic> json) {
     return CloudFileSnapshot(
       localMs: int.tryParse(json['l']?.toString() ?? '') ?? 0,
       remoteMs: int.tryParse(json['r']?.toString() ?? '') ?? 0,
       size: int.tryParse(json['s']?.toString() ?? '') ?? 0,
+      hash: _nil(json['h']),
+      etag: _nil(json['e']),
+      ver: int.tryParse(json['v']?.toString() ?? '') ?? 0,
     );
   }
+
+  static String? _nil(Object? value) {
+    final text = value?.toString();
+    return (text == null || text.isEmpty) ? null : text;
+  }
+}
+
+/// 一次同步请求的终态。
+///
+/// 之前只有 `running` 一个布尔值：忙碌时直接返回正在变化的 status，
+/// 调用方无法区分「已在同步」与「本次同步刚完成」。这里用显式枚举，
+/// 调用方可以据此给出准确提示。
+enum CloudSyncState {
+  /// 尚未执行过同步。
+  idle,
+
+  /// 正在同步。
+  running,
+
+  /// 本次同步正常结束。
+  completed,
+
+  /// 本次同步出错（配置错误、网络失败等）。
+  failed,
+
+  /// 用户取消了本次同步。
+  cancelled,
+
+  /// 已有同步在进行，本次请求被拒绝（未做任何改动）。
+  busy;
+
+  String get label => switch (this) {
+        CloudSyncState.idle => '未同步',
+        CloudSyncState.running => '同步中',
+        CloudSyncState.completed => '同步完成',
+        CloudSyncState.failed => '同步失败',
+        CloudSyncState.cancelled => '已取消',
+        CloudSyncState.busy => '正在同步中',
+      };
 }
 
 /// 一条同步日志。
@@ -200,7 +259,7 @@ class CloudSyncLog {
 
 /// 同步进度快照。
 class CloudSyncStatus {
-  final bool running;
+  final CloudSyncState state;
   final int total;
   final int completed;
   final int uploaded;
@@ -216,8 +275,11 @@ class CloudSyncStatus {
   /// 单游戏同步时用于判断「是否有匹配到该游戏的存档」。
   final int matched;
 
+  /// 因单目录文件数上限被跳过的文件数；大于 0 时应在界面上明确提示。
+  final int truncated;
+
   const CloudSyncStatus({
-    this.running = false,
+    this.state = CloudSyncState.idle,
     this.total = 0,
     this.completed = 0,
     this.uploaded = 0,
@@ -228,7 +290,17 @@ class CloudSyncStatus {
     this.currentFile = '',
     this.logs = const <CloudSyncLog>[],
     this.matched = 0,
+    this.truncated = 0,
   });
+
+  bool get running => state == CloudSyncState.running;
+
+  /// 本次请求因「已有同步在进行」被拒绝，调用方应提示用户稍候。
+  bool get busy => state == CloudSyncState.busy;
+
+  bool get cancelled => state == CloudSyncState.cancelled;
+
+  bool get hasTruncation => truncated > 0;
 
   double get progress => total == 0 ? 0 : completed / total;
 

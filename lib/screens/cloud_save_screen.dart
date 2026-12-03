@@ -495,8 +495,15 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
   Future<void> _syncFolder(CloudSaveFolder folder) async {
     final result = await _service.syncFolder(folder);
     if (!mounted) return;
-    AppToast.show(context, result.message);
+    AppToast.show(context, _syncFeedback(result));
     await _reloadFolders();
+  }
+
+  /// 同步结果提示：忙碌 / 取消 / 完成要能区分开，避免「点了没反应」。
+  String _syncFeedback(CloudSyncStatus result) {
+    if (result.busy) return '正在同步中，请稍候再试';
+    if (result.message.isNotEmpty) return result.message;
+    return result.state.label;
   }
 
   Future<void> _syncAll() async {
@@ -513,7 +520,7 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
     if (!confirmed || !mounted) return;
     final result = await _service.syncAll();
     if (!mounted) return;
-    AppToast.show(context, result.message);
+    AppToast.show(context, _syncFeedback(result));
     await _reloadFolders();
   }
 
@@ -1417,6 +1424,38 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
             ),
           ),
         ),
+        // 明文 HTTP 会让账号与存档在网络上裸奔，实时提示而不是等到同步才发现。
+        ValueListenableBuilder<TextEditingValue>(
+          valueListenable: _urlController,
+          builder: (context, value, _) {
+            final warning = WebDavService.insecureWarning(value.text);
+            if (warning == null) return const SizedBox.shrink();
+            return Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(
+                    Icons.lock_open_outlined,
+                    size: 14,
+                    color: AppTheme.warning,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      warning,
+                      style: TextStyle(
+                        color: AppTheme.warning,
+                        fontSize: 11.5,
+                        height: 1.3,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
+        ),
         const SizedBox(height: 10),
         TextField(
           controller: _userController,
@@ -2013,6 +2052,41 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
     final running = status.running;
     final logs = status.logs;
 
+    // 图标 / 标题跟随真实终态：失败或取消不能继续用「同步完成」的
+    // 对勾与成功色，否则用户会以为云端已经是最新状态。
+    final (icon, iconColor, title) = switch (status.state) {
+      CloudSyncState.running => (
+          Icons.cloud_sync_outlined,
+          AppTheme.accent,
+          '正在同步…',
+        ),
+      CloudSyncState.completed => (
+          Icons.cloud_done_outlined,
+          AppTheme.success,
+          '同步完成',
+        ),
+      CloudSyncState.failed => (
+          Icons.cloud_off_outlined,
+          AppTheme.danger,
+          '同步失败',
+        ),
+      CloudSyncState.cancelled => (
+          Icons.cloud_off_outlined,
+          AppTheme.warning,
+          '同步已取消',
+        ),
+      CloudSyncState.busy => (
+          Icons.cloud_sync_outlined,
+          AppTheme.warning,
+          '正在同步中',
+        ),
+      CloudSyncState.idle => (
+          Icons.cloud_queue_outlined,
+          AppTheme.textSecondary,
+          '尚未同步',
+        ),
+    };
+
     return GlassCard(
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
       radius: 18,
@@ -2021,17 +2095,11 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
         children: [
           Row(
             children: [
-              Icon(
-                running ? Icons.cloud_sync_outlined : Icons.cloud_done_outlined,
-                size: 18,
-                color: running ? AppTheme.accent : AppTheme.success,
-              ),
+              Icon(icon, size: 18, color: iconColor),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  status.message.isEmpty
-                      ? (running ? '正在同步…' : '同步完成')
-                      : status.message,
+                  status.message.isEmpty ? title : status.message,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -2041,6 +2109,16 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
                   ),
                 ),
               ),
+              if (running)
+                TextButton(
+                  onPressed: _service.cancelSync,
+                  style: TextButton.styleFrom(
+                    minimumSize: const Size(0, 30),
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    foregroundColor: AppTheme.warning,
+                  ),
+                  child: const Text('取消', style: TextStyle(fontSize: 12)),
+                ),
               if (status.total > 0)
                 Text(
                   '${status.completed}/${status.total}',
@@ -2100,6 +2178,29 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
               ),
             ],
           ),
+          if (status.hasTruncation) ...[
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Icon(
+                  Icons.warning_amber_rounded,
+                  size: 14,
+                  color: AppTheme.warning,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    '有 ${status.truncated} 个目录的文件数超过上限，'
+                    '本次只同步了前 2000 个文件',
+                    style: TextStyle(
+                      color: AppTheme.warning,
+                      fontSize: 11.5,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
           if (logs.isNotEmpty) ...[
             Divider(height: 18, color: AppTheme.border),
             ...logs.reversed

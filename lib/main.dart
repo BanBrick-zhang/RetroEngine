@@ -14,6 +14,8 @@ import 'services/library_controller.dart';
 import 'services/library_service.dart';
 import 'services/playtime_service.dart';
 import 'services/preferences_service.dart';
+import 'services/profile_sync_service.dart';
+import 'services/system_service.dart';
 import 'theme.dart';
 import 'theme_controller.dart';
 import 'widgets/app_toast.dart';
@@ -41,36 +43,51 @@ void main() async {
   PaintingBinding.instance.imageCache
     ..maximumSize = 480
     ..maximumSizeBytes = 160 << 20;
-  // 预加载 ScreenScraper 平台 systemeid 表（assets 生成文件）。
-  await ScreenscraperSystems.load();
-  // 恢复上次被系统杀死而未结算的游玩会话，并预加载统计缓存。
-  await PlaytimeService.instance.recoverInterruptedSession();
-  await PlaytimeService.instance.load();
-  // 预加载收藏列表，供首页「收藏」分类与详情页爱心按钮使用。
-  await FavoritesService.instance.load();
-  // 背景动画开关需要在首帧前生效，避免启动时先跑一段再定格。
-  AppTheme.backgroundMotion.value = await PreferencesService.backgroundMotion;
-  // 「减少动态效果」同样在首帧前生效：开启时启动阶段就不做转场与光斑动画。
-  AppTheme.reduceMotion.value = await PreferencesService.reduceMotion;
-  // 主界面自定义背景图：首帧前就绪，避免先闪一下默认背景。
-  AppTheme.backgroundImage.value = await PreferencesService.backgroundImage;
-  AppTheme.backgroundBlur.value = await PreferencesService.backgroundImageBlur;
-  // 详情页同人图背景的模糊度同样在首帧前就绪，进入详情页不再闪一下。
-  AppTheme.detailBlur.value = await PreferencesService.gameDetailBlur;
-  // 详情页是否用同人图铺底：首帧前就绪，关闭时不会先进页面再消失。
-  AppTheme.detailFanartBackdrop.value =
-      await PreferencesService.gameDetailFanartBackdrop;
-  // 轮播背景是否跟随同人图：首帧前就绪，关闭时启动后不会先跟随再回退。
-  AppTheme.carouselBackdropFollow.value =
-      await PreferencesService.carouselFollowBackdrop;
-  // 右侧后台任务进度条是否显示，首帧前就绪，避免开局闪一下。
-  AppTheme.scrapeRail.value = await PreferencesService.scrapeRailVisible;
-  // 明暗模式 / 主题色同样要在首帧前应用，避免启动时闪一帧浅色。
-  await ThemeController.instance.load(
+
+  // 首帧只等「外观 / 主题」这类必须提前就绪的数据，避免启动闪一帧默认样式。
+  // 这些读取互不依赖：先把 Future 全部发出去再逐个 await，等价于并行执行，
+  // 不再像以前那样十几次串行往返。
+  final backgroundMotion = PreferencesService.backgroundMotion;
+  final reduceMotion = PreferencesService.reduceMotion;
+  final backgroundImage = PreferencesService.backgroundImage;
+  final backgroundBlur = PreferencesService.backgroundImageBlur;
+  final detailBlur = PreferencesService.gameDetailBlur;
+  final detailFanartBackdrop = PreferencesService.gameDetailFanartBackdrop;
+  final carouselBackdropFollow = PreferencesService.carouselFollowBackdrop;
+  final scrapeRail = PreferencesService.scrapeRailVisible;
+  final favorites = FavoritesService.instance.load();
+  final playtime = PlaytimeService.instance.load();
+  final theme = ThemeController.instance.load(
     systemBrightness:
         WidgetsBinding.instance.platformDispatcher.platformBrightness,
   );
+
+  AppTheme.backgroundMotion.value = await backgroundMotion;
+  AppTheme.reduceMotion.value = await reduceMotion;
+  AppTheme.backgroundImage.value = await backgroundImage;
+  AppTheme.backgroundBlur.value = await backgroundBlur;
+  AppTheme.detailBlur.value = await detailBlur;
+  AppTheme.detailFanartBackdrop.value = await detailFanartBackdrop;
+  AppTheme.carouselBackdropFollow.value = await carouselBackdropFollow;
+  AppTheme.scrapeRail.value = await scrapeRail;
+  await favorites;
+  await playtime;
+  await theme;
+
   runApp(const RetroEngineApp());
+
+  // 首帧之后再做不影响呈现的预热：解析平台表、补登上次被系统杀死的会话。
+  unawaited(_warmUp());
+}
+
+Future<void> _warmUp() async {
+  // ScreenScraper 平台表只在搜刮时用到，解析完不必阻塞启动。
+  await ScreenscraperSystems.load();
+  // 恢复未结算的游玩会话（会写统计并通知界面刷新，此时首帧已经渲染）。
+  await PlaytimeService.instance.recoverInterruptedSession();
+  // 账号设置自动同步：挂上本机变更监听，并补上一次没推成功的改动。
+  ProfileSyncService.instance.startAutoSync();
+  unawaited(ProfileSyncService.instance.flush(reason: 'resume'));
 }
 
 class RetroEngineApp extends StatefulWidget {
@@ -160,13 +177,25 @@ class _RetroEngineAppState extends State<RetroEngineApp>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
-      // 从系统「所有文件访问权限」设置页返回时，系统权限状态可能有短暂延迟，
-      // 稍等再重新检测，避免刚返回时仍读到未授权而提示失败。
-      Future<void>.delayed(
-        const Duration(milliseconds: 300),
-        _recheckPermission,
-      );
+    // 自动同步的「仅前台」判定依赖这里；缺失时 isForeground 会恒为 true，
+    // 后台启动的自动同步也会照常执行。
+    SystemService.updateLifecycle(state);
+    switch (state) {
+      case AppLifecycleState.resumed:
+        // 从系统「所有文件访问权限」设置页返回时，系统权限状态可能有短暂延迟，
+        // 稍等再重新检测，避免刚返回时仍读到未授权而提示失败。
+        Future<void>.delayed(
+          const Duration(milliseconds: 300),
+          _recheckPermission,
+        );
+        // 回到前台时补推挂着未同步的改动（上次可能因离线失败）。
+        unawaited(ProfileSyncService.instance.flush(reason: 'resume'));
+      case AppLifecycleState.inactive:
+      case AppLifecycleState.hidden:
+      case AppLifecycleState.paused:
+      case AppLifecycleState.detached:
+        // 退到后台 / 退出前把待同步改动推上去，避免改动只留在这台设备。
+        unawaited(ProfileSyncService.instance.flush(reason: 'resume'));
     }
   }
 

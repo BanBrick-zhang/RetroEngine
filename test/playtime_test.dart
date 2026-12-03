@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:retroengine/data/emulator_catalog.dart';
@@ -101,6 +103,122 @@ void main() {
       final updated = const PlayStats().addSession(-5, DateTime(2026, 1, 1));
       expect(updated.playSeconds, 0);
       expect(updated.playCount, 1);
+    });
+
+    test('分设备记录各自累计，总量为各设备之和', () {
+      final first = const PlayStats().addSession(
+        100,
+        DateTime(2026, 1, 1),
+        deviceId: 'device-a',
+      );
+      final second = first.addSession(
+        50,
+        DateTime(2026, 1, 2),
+        deviceId: 'device-b',
+      );
+      expect(second.playSeconds, 150);
+      expect(second.playCount, 2);
+      expect(second.secondsOf('device-a'), 100);
+      expect(second.secondsOf('device-b'), 50);
+    });
+
+    test('跨设备合并求和，而不是对总量取最大值', () {
+      // A 设备玩了 10 小时，B 设备独立玩了 5 小时。
+      final local = const PlayStats().addSession(
+        10 * 3600,
+        DateTime(2026, 1, 1),
+        deviceId: 'device-a',
+      );
+      final remote = const PlayStats().addSession(
+        5 * 3600,
+        DateTime(2026, 1, 2),
+        deviceId: 'device-b',
+      );
+
+      final merged = local.mergeWith(remote);
+      expect(merged.playSeconds, 15 * 3600);
+      expect(merged.playCount, 2);
+      expect(merged.secondsOf('device-a'), 10 * 3600);
+      expect(merged.secondsOf('device-b'), 5 * 3600);
+
+      // 幂等：重复合并同一份数据不会把时长翻倍。
+      expect(merged.mergeWith(remote).playSeconds, 15 * 3600);
+    });
+
+    test('旧版无设备明细的数据迁移为 legacy 记录', () {
+      final legacy = PlayStats.fromJson(<String, dynamic>{
+        'play_seconds': 600,
+        'play_count': 3,
+        'game_name': '旧游戏',
+      });
+      expect(legacy.deviceBreakdown.keys, <String>[legacyDeviceId]);
+      expect(legacy.hasLegacyData, isTrue);
+
+      final updated = legacy.addSession(
+        60,
+        DateTime(2026, 1, 1),
+        deviceId: 'device-new',
+      );
+      expect(updated.playSeconds, 660);
+      expect(updated.playCount, 4);
+      expect(updated.secondsOf(legacyDeviceId), 600);
+      expect(updated.secondsOf('device-new'), 60);
+    });
+
+    test('移除设备只扣减其自身贡献的时长', () {
+      final stats = const PlayStats()
+          .addSession(100, DateTime(2026, 1, 1), deviceId: 'a')
+          .addSession(40, DateTime(2026, 1, 2), deviceId: 'b');
+      final withoutB = stats.withoutDevice('b');
+      expect(withoutB.playSeconds, 100);
+      expect(withoutB.playCount, 1);
+      expect(withoutB.deviceBreakdown.keys, <String>['a']);
+      // 不存在的设备不影响原值。
+      expect(withoutB.withoutDevice('missing').playSeconds, 100);
+    });
+
+    test('毫秒精度：多次短会话不再被整秒截断', () {
+      final stats = const PlayStats()
+          .addSessionMs(700, DateTime(2026, 1, 1), deviceId: 'a')
+          .addSessionMs(700, DateTime(2026, 1, 2), deviceId: 'a');
+      expect(stats.playMs, 1400);
+      expect(stats.playSeconds, 1);
+      expect(stats.perDevice['a']!.ms, 1400);
+      expect(stats.playCount, 2);
+      // 旧接口按秒写入仍然可用。
+      final legacyApi = const PlayStats().addSession(2, DateTime(2026, 1, 1));
+      expect(legacyApi.playMs, 2000);
+    });
+
+    test('旧版 per_device 只有秒时按毫秒迁移，新数据同时写 play_ms', () {
+      final legacy = PlayStats.fromJson(<String, dynamic>{
+        'play_seconds': 42,
+        'per_device': <String, dynamic>{
+          'a': <String, dynamic>{'seconds': 30, 'count': 2},
+          'b': <String, dynamic>{'seconds': 12, 'count': 1},
+        },
+      });
+      expect(legacy.playMs, 42000);
+      expect(legacy.msOf('a'), 30000);
+      expect(legacy.playSeconds, 42);
+
+      final json = legacy.toJson();
+      expect(json['play_ms'], 42000);
+      expect(json['play_seconds'], 42);
+      final devices = json['per_device'] as Map<String, dynamic>;
+      expect((devices['a'] as Map<String, dynamic>)['ms'], 30000);
+    });
+
+    test('带设备明细的 JSON 往返保留归属', () {
+      final stats = const PlayStats()
+          .addSession(120, DateTime(2026, 1, 1), deviceId: 'a')
+          .addSession(30, DateTime(2026, 1, 2), deviceId: 'b');
+      final restored = PlayStats.fromJson(stats.toJson());
+      expect(restored.playSeconds, 150);
+      expect(restored.playCount, 2);
+      expect(restored.secondsOf('a'), 120);
+      expect(restored.countOf('b'), 1);
+      expect(restored.playSeconds, stats.playSeconds);
     });
   });
 
@@ -240,6 +358,204 @@ void main() {
 
       final stats = await service.statsFor(key);
       expect(stats.playSeconds, PlaytimeService.maxSessionSeconds);
+    });
+
+    test('墙钟回拨时按单调时钟计时，不丢已游玩时长', () async {
+      var wall = DateTime(2026, 1, 1, 12, 0, 0);
+      var elapsed = 0;
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      final service = PlaytimeService.test(
+        clock: () => wall,
+        monotonic: () => elapsed,
+      );
+      final platform = buildPlatform();
+      final key = PlaytimeService.gameKeyOf(platform, platform.games.first);
+
+      await service.startSession(platform, platform.games.first);
+      elapsed = 20 * 60 * 1000;
+      // 用户手动把系统时间回拨 2 小时：墙钟差值为负，旧实现会直接丢时长。
+      wall = wall.subtract(const Duration(hours: 2));
+      await service.endSession();
+
+      final stats = await service.statsFor(key);
+      expect(stats.playMs, 20 * 60 * 1000);
+      expect(stats.playSeconds, 20 * 60);
+      expect(stats.playCount, 1);
+    });
+
+    test('墙钟向前跳变（NTP 校时）不会虚增时长', () async {
+      var wall = DateTime(2026, 1, 1, 12, 0, 0);
+      var elapsed = 0;
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      final service = PlaytimeService.test(
+        clock: () => wall,
+        monotonic: () => elapsed,
+      );
+      final platform = buildPlatform();
+      final key = PlaytimeService.gameKeyOf(platform, platform.games.first);
+
+      await service.startSession(platform, platform.games.first);
+      elapsed = 90 * 1000;
+      wall = wall.add(const Duration(hours: 3));
+      await service.endSession();
+
+      final stats = await service.statsFor(key);
+      expect(stats.playMs, 90 * 1000);
+    });
+
+    test('恢复会话时最近游玩时间为「开始时间 + 已游玩时长」', () async {
+      final started = DateTime(2026, 1, 1, 10, 0, 0);
+      const key = 'id:g1';
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        'active_play_session': jsonEncode(<String, dynamic>{
+          'version': 2,
+          'game_key': key,
+          'platform': 'PSP',
+          'game_name': '最终幻想',
+          'started_at': started.toIso8601String(),
+          'start_wall_ms': started.millisecondsSinceEpoch,
+          'saved_ms': 240000,
+          'saved_seconds': 240,
+        }),
+      });
+      // 恢复时刻远晚于游玩结束：lastPlayed 不应被写成「现在」。
+      final service = PlaytimeService.test(
+        clock: () => DateTime(2026, 1, 1, 18, 0, 0),
+      );
+
+      await service.recoverInterruptedSession();
+
+      final stats = await service.statsFor(key);
+      expect(stats.playMs, 240000);
+      expect(
+        stats.lastPlayedAt,
+        started.add(const Duration(milliseconds: 240000)),
+      );
+    });
+
+    test('恢复会话优先使用最后一次落盘的墙钟时刻作为最近游玩时间', () async {
+      final started = DateTime(2026, 1, 1, 22, 0, 0);
+      // 快照最后一次落盘在 22:12，之后进程被杀，第二天才重新打开应用。
+      final lastPersist = started.add(const Duration(minutes: 12));
+      const key = 'id:g1';
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        'active_play_session': jsonEncode(<String, dynamic>{
+          'version': 2,
+          'game_key': key,
+          'platform': 'PSP',
+          'game_name': '最终幻想',
+          'started_at': started.toIso8601String(),
+          'start_wall_ms': started.millisecondsSinceEpoch,
+          'saved_ms': 12 * 60 * 1000,
+          'saved_wall_ms': lastPersist.millisecondsSinceEpoch,
+        }),
+      });
+      final service = PlaytimeService.test(
+        clock: () => DateTime(2026, 1, 2, 9, 0, 0),
+      );
+
+      await service.recoverInterruptedSession();
+
+      final stats = await service.statsFor(key);
+      expect(stats.playMs, 12 * 60 * 1000);
+      expect(stats.lastPlayedAt, lastPersist);
+      // 时间线不能落到第二天重新打开应用的时刻。
+      expect(stats.lastPlayedAt!.day, 1);
+    });
+
+    test('逐日活动按天记录游戏时长，供生涯页图表使用', () async {
+      var current = DateTime(2026, 1, 1, 23, 50, 0);
+      final service = buildService(clock: () => current);
+      final platform = buildPlatform();
+      final game = platform.games.first;
+      final key = PlaytimeService.gameKeyOf(platform, game);
+
+      await service.startSession(platform, game);
+      current = current.add(const Duration(minutes: 5));
+      await service.endSession();
+
+      final daily = await service.dailyActivity();
+      expect(daily['2026-01-01'], <String, int>{key: 5 * 60 * 1000});
+
+      // 同一天再玩一次会累加到同一个桶里。
+      await service.startSession(platform, game);
+      current = current.add(const Duration(minutes: 2));
+      await service.endSession();
+      final again = await service.dailyActivity();
+      expect(again['2026-01-01']![key], 7 * 60 * 1000);
+    });
+
+    test('平台分布按累计时长聚合，且排除零时长记录', () async {
+      var current = DateTime(2026, 1, 1, 10, 0, 0);
+      final service = buildService(clock: () => current);
+      final platform = buildPlatform();
+
+      await service.startSession(platform, platform.games.first);
+      current = current.add(const Duration(minutes: 3));
+      await service.endSession();
+
+      final totals = await service.platformTotals();
+      expect(totals, <String, int>{'PSP': 3 * 60});
+    });
+
+    test('设置里的最短计入时长对会话生效', () async {
+      var current = DateTime(2026, 1, 1, 10, 0, 0);
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        'playtime_min_session_seconds': 10,
+      });
+      final service = PlaytimeService.test(clock: () => current);
+      final platform = buildPlatform();
+      final key = PlaytimeService.gameKeyOf(platform, platform.games.first);
+
+      await service.startSession(platform, platform.games.first);
+      expect(service.minSessionMs, 10000);
+      current = current.add(const Duration(seconds: 8));
+      await service.endSession();
+
+      final stats = await service.statsFor(key);
+      expect(stats.playCount, 0);
+      expect(stats.playMs, 0);
+    });
+
+    test('设置里的单次上限对会话生效', () async {
+      var elapsed = 0;
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        'playtime_max_session_minutes': 120,
+      });
+      final service = PlaytimeService.test(
+        clock: () => DateTime(2026, 1, 1, 10, 0, 0),
+        monotonic: () => elapsed,
+      );
+      final platform = buildPlatform();
+      final key = PlaytimeService.gameKeyOf(platform, platform.games.first);
+
+      await service.startSession(platform, platform.games.first);
+      expect(service.maxSessionMs, 2 * 60 * 60 * 1000);
+      elapsed = 10 * 60 * 60 * 1000; // 挂机 10 小时
+      await service.endSession();
+
+      final stats = await service.statsFor(key);
+      expect(stats.playMs, 2 * 60 * 60 * 1000);
+    });
+
+    test('导入云端统计时跳过已移除设备的归属', () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        'profile_forgotten_devices': <String>['device-x'],
+      });
+      final service = PlaytimeService.test(
+        clock: () => DateTime(2026, 1, 1),
+      );
+      final incoming = const PlayStats()
+          .addSession(100, DateTime(2026, 1, 1), deviceId: 'device-x')
+          .addSession(60, DateTime(2026, 1, 1), deviceId: 'device-y');
+
+      await service.importStats(<String, dynamic>{'psp/ff': incoming.toJson()});
+
+      final loaded = await service.statsFor('psp/ff');
+      expect(loaded.playSeconds, 60);
+      expect(loaded.playCount, 1);
+      expect(loaded.secondsOf('device-x'), 0);
+      expect(loaded.secondsOf('device-y'), 60);
     });
 
     test('批量读取统计：整库一次取回，未知游戏返回零值', () async {

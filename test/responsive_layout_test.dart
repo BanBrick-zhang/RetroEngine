@@ -101,16 +101,17 @@ void main() {
   });
 
   // 游戏库分组里的两张卡片都展开时一屏放不下，默认应为折叠状态。
-  testWidgets('游戏库分组下的两张卡片默认折叠', (tester) async {
+  testWidgets('游戏库分组下的卡片默认折叠', (tester) async {
     await tester.pumpWidget(wrap(SettingsScreen(onLibraryChanged: (_) {})));
     await warmUp(tester);
     expect(tester.takeException(), isNull);
 
     expect(find.text('游戏库'), findsWidgets);
     expect(find.text('存储分析'), findsOneWidget);
+    expect(find.text('游玩统计'), findsOneWidget);
     // 折叠态用箭头图标判定（AnimatedCrossFade 会保留隐藏子树，
-    // 不能靠 find.text 判断内容是否可见）：两张卡片都是「展开」箭头。
-    expect(find.byIcon(Icons.expand_more), findsNWidgets(2));
+    // 不能靠 find.text 判断内容是否可见）：卡片默认都是「展开」箭头。
+    expect(find.byIcon(Icons.expand_more), findsNWidgets(3));
     expect(find.byIcon(Icons.expand_less), findsNothing);
 
     await tester.tap(find.text('存储分析'));
