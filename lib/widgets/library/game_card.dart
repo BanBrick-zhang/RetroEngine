@@ -103,16 +103,17 @@ class GameGridCard extends StatelessWidget {
               fontWeight: FontWeight.w600,
             ),
           ),
-          if (meta.isNotEmpty) ...[
-            const SizedBox(height: 3),
-            Text(
-              meta,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              textAlign: TextAlign.center,
-              style: TextStyle(color: AppTheme.textSecondary, fontSize: 11),
-            ),
-          ],
+          const SizedBox(height: 3),
+          // 没有开发商 / 发售日期时留一行空白占位：这一行的高度必须与
+          // 有信息的卡片一致，否则封面区会被撑高、游戏名上下跳动，
+          // 同一行网格里卡片内部排版参差不齐。
+          Text(
+            meta.isEmpty ? ' ' : meta,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.center,
+            style: TextStyle(color: AppTheme.textSecondary, fontSize: 11),
+          ),
         ],
       ),
     );

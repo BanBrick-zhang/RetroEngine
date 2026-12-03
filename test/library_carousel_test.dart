@@ -117,4 +117,54 @@ void main() {
 
     expect(controller.index, 1);
   });
+
+  testWidgets('没有开发商 / 发售日期时游戏名位置与有信息时一致', (tester) async {
+    final withMeta = PlatformLibrary(
+      directory: gba.directory,
+      platform: 'GBA',
+      games: [
+        GameEntry(
+          name: 'Mario',
+          file: 'Mario.gba',
+          developer: 'Nintendo',
+          releaseDate: '2001-03-21',
+        ),
+      ],
+    );
+    final withoutMeta = PlatformLibrary(
+      directory: gbc.directory,
+      platform: 'GBC',
+      games: [GameEntry(name: 'Zelda', file: 'Zelda.gbc')],
+    );
+
+    Future<Rect> pumpSingle(PlatformLibrary platform, String name) async {
+      tester.view.physicalSize = const Size(420, 820);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.theme,
+          home: Scaffold(
+            body: LibraryCarousel(
+              entries: <CarouselEntry>[
+                CarouselEntry(platform: platform, game: platform.games.first),
+              ],
+              controller: LibraryCarouselController(),
+              onOpen: (_) {},
+              onOverflow: (_) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      return tester.getRect(find.text(name));
+    }
+
+    final Rect metaName = await pumpSingle(withMeta, 'Mario');
+    final Rect bareName = await pumpSingle(withoutMeta, 'Zelda');
+
+    // 信息行始终占位（没有内容时是一行空白），两种卡片的游戏名必须严格对齐。
+    expect(bareName.top, closeTo(metaName.top, 0.5));
+    expect(bareName.bottom, closeTo(metaName.bottom, 0.5));
+  });
 }

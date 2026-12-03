@@ -12,7 +12,7 @@ enum SettingsGroup {
   library('游戏库', Icons.folder_shared_outlined, '目录、扫描与游戏库状态'),
   appearance('外观与动效', Icons.palette_outlined, '主题、字号、动效、主页面分类与选项菜单'),
   scrape('搜刮与翻译', Icons.cloud_download_outlined, 'ScreenScraper 凭据与搜刮内容'),
-  advanced('高级', Icons.tune, '配置备份与恢复默认');
+  advanced('高级', Icons.tune, '手柄按键映射、配置备份与恢复默认');
 
   const SettingsGroup(this.label, this.icon, this.description);
 

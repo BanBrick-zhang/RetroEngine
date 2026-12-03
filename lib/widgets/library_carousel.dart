@@ -497,19 +497,19 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
                         height: 1.25,
                       ),
                     ),
-                    if (meta.isNotEmpty) ...[
-                      const SizedBox(height: 4),
-                      Text(
-                        meta,
-                        maxLines: 1,
-                        textAlign: TextAlign.center,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: Colors.white.withValues(alpha: 0.86),
-                          fontSize: compact ? 10.5 : 11.5,
-                        ),
+                    const SizedBox(height: 4),
+                    // 没有开发商 / 发售日期时留一行空白占位：这一行必须一直存在，
+                    // 否则同人图卡片会被撑高、游戏名整体下移，和其他卡片对不齐。
+                    Text(
+                      meta.isEmpty ? ' ' : meta,
+                      maxLines: 1,
+                      textAlign: TextAlign.center,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: Colors.white.withValues(alpha: 0.86),
+                        fontSize: compact ? 10.5 : 11.5,
                       ),
-                    ],
+                    ),
                   ],
                 ),
               ),

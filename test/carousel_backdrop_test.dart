@@ -27,6 +27,7 @@ void main() {
 
   setUp(() {
     AppTheme.carouselBackdrop.value = null;
+    AppTheme.carouselBackdropFollow.value = true;
     AppTheme.backgroundImage.value = null;
     AppTheme.detailBlur.value = 60;
   });
@@ -80,6 +81,42 @@ void main() {
     expect(find.byType(GlassBackdrop), findsNothing);
   });
 
+  testWidgets('换背景只替换背景层，内容层状态不被重建', (tester) async {
+    // 曾经的实现按背景类型返回不同根节点（GlassBackdrop / 图片背景），
+    // 两者类型不同会让整棵内容子树被卸载重挂：轮播切到有同人图的卡片时
+    // 表现为「闪一下、翻页被打回原位」。这里用带计数的子组件守住这一点。
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: AppTheme.mainBackdrop(child: const _Counter())),
+      ),
+    );
+    await tester.pump();
+
+    await tester.tap(find.text('加一'));
+    await tester.pump();
+    expect(find.text('1'), findsOneWidget);
+
+    AppTheme.carouselBackdrop.value = imagePath;
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    expect(find.byType(GlassBackdrop), findsNothing);
+    expect(find.text('1'), findsOneWidget, reason: '内容层 State 被保留');
+  });
+
+  testWidgets('关闭「背景随卡片同人图变化」后不再使用同人图', (tester) async {
+    AppTheme.carouselBackdropFollow.value = false;
+    AppTheme.carouselBackdrop.value = imagePath;
+    await pumpBackdrop(tester);
+    expect(find.byType(GlassBackdrop), findsOneWidget);
+
+    // 重新打开开关，同样的同人图立即生效，无需重进页面。
+    AppTheme.carouselBackdropFollow.value = true;
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byType(GlassBackdrop), findsNothing);
+  });
+
   test('详情页背景模糊度与主背景共用同一套百分比换算', () {
     expect(AppTheme.detailBlurSigma(0), 0);
     expect(AppTheme.detailBlurSigma(60), closeTo(18, 0.001));
@@ -87,4 +124,29 @@ void main() {
     // 超出范围按上限截断。
     expect(AppTheme.detailBlurSigma(140), closeTo(30, 0.001));
   });
+}
+
+/// 用来验证「换背景时内容层不被重建」的计数组件。
+class _Counter extends StatefulWidget {
+  const _Counter();
+
+  @override
+  State<_Counter> createState() => _CounterState();
+}
+
+class _CounterState extends State<_Counter> {
+  int _value = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        Text('$_value'),
+        TextButton(
+          onPressed: () => setState(() => _value++),
+          child: const Text('加一'),
+        ),
+      ],
+    );
+  }
 }

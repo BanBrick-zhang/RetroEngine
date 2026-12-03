@@ -740,10 +740,16 @@ class _GameDetailScreenState extends State<GameDetailScreen>
   }
 
   /// 溢出菜单：存档同步、映射、诊断与编辑等低频操作收进这里。
-  Widget _moreActionMenu() {
+  Widget _moreActionMenu(bool overImage) {
     return PopupMenuButton<_DetailAction>(
       tooltip: '更多操作',
-      icon: const Icon(Icons.more_vert_rounded),
+      icon: Icon(
+        Icons.more_vert_rounded,
+        color: overImage ? Colors.white : null,
+        shadows: overImage
+            ? const <Shadow>[Shadow(color: Color(0x99000000), blurRadius: 6)]
+            : null,
+      ),
       onSelected: _handleDetailAction,
       itemBuilder: (context) {
         return <PopupMenuEntry<_DetailAction>>[
@@ -903,8 +909,9 @@ class _GameDetailScreenState extends State<GameDetailScreen>
   /// 按标题行可用宽度自动降级：宽屏三项并列，中等宽度只留「时长 + 次数」，
   /// 再窄就隐藏，保证游戏名不会被统计挤成省略号。数值用紧凑格式，
   /// 完整文案放在 Tooltip 里。
-  Widget? _headerStats(double maxWidth) {
-    if (maxWidth < 240) return null;
+  Widget? _headerStats(double maxWidth, {bool overImage = false}) {
+    // 图片背景上每项都带半透明底，宽度会比纯文字大一些，门槛同步放宽。
+    if (maxWidth < (overImage ? 220 : 240)) return null;
     final stats = _stats;
     final played = stats.playCount > 0;
     final recentLabel = PlayTimeFormat.lastPlayedLabel(
@@ -915,17 +922,20 @@ class _GameDetailScreenState extends State<GameDetailScreen>
         icon: Icons.schedule_rounded,
         value: PlayTimeFormat.compact(stats.playSeconds),
         tooltip: '累计时长：${PlayTimeFormat.format(stats.playSeconds)}',
+        overImage: overImage,
       ),
       _HeaderStat(
         icon: Icons.play_circle_outline_rounded,
         value: '${stats.playCount} 次',
         tooltip: '启动次数：${stats.playCount} 次',
+        overImage: overImage,
       ),
-      if (maxWidth >= 420)
+      if (maxWidth >= (overImage ? 400 : 420))
         _HeaderStat(
           icon: Icons.history_rounded,
           value: recentLabel,
           tooltip: '最近游玩：$recentLabel',
+          overImage: overImage,
         ),
     ];
     return Row(
@@ -972,6 +982,8 @@ class _GameDetailScreenState extends State<GameDetailScreen>
     final path = _fanartPath;
     if (path == null) return null;
     final screen = MediaQuery.sizeOf(context);
+    // 顶部压暗区要盖住状态栏 + 工具栏，标题与统计才在亮色同人图上也清晰。
+    final headerHeight = MediaQuery.paddingOf(context).top + 116;
     return Positioned.fill(
       child: ValueListenableBuilder<double>(
         valueListenable: AppTheme.detailBlur,
@@ -1006,9 +1018,59 @@ class _GameDetailScreenState extends State<GameDetailScreen>
                       )
                     : image,
               ),
+              // 同人图可能很亮、细节很杂，整页先压暗一层保证前景可读。
+              ColoredBox(color: Colors.black.withValues(alpha: 0.3)),
+              // 顶部再叠一层更深的渐变：返回按钮、游戏名与游玩统计在图上更醒目。
+              Positioned(
+                left: 0,
+                right: 0,
+                top: 0,
+                height: headerHeight,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [
+                        Colors.black.withValues(alpha: 0.55),
+                        Colors.black.withValues(alpha: 0.16),
+                        Colors.black.withValues(alpha: 0),
+                      ],
+                      stops: const <double>[0.0, 0.6, 1.0],
+                    ),
+                  ),
+                ),
+              ),
             ],
           );
         },
+      ),
+    );
+  }
+
+  /// 左上角返回按钮：有同人图铺底时加半透明圆底 + 白图标，避免和背景糊在一起。
+  Widget _backButton(bool overImage) {
+    if (!overImage) {
+      return IconButton(
+        tooltip: '返回',
+        icon: const Icon(Icons.arrow_back),
+        onPressed: () => Navigator.of(context).pop(_changed),
+      );
+    }
+    return Center(
+      child: IconButton(
+        tooltip: '返回',
+        onPressed: () => Navigator.of(context).pop(_changed),
+        style: IconButton.styleFrom(
+          foregroundColor: Colors.white,
+          backgroundColor: Colors.black.withValues(alpha: 0.38),
+          shape: const CircleBorder(),
+          side: BorderSide(color: Colors.white.withValues(alpha: 0.22)),
+          padding: EdgeInsets.zero,
+          fixedSize: const Size(38, 38),
+          minimumSize: const Size(38, 38),
+        ),
+        icon: const Icon(Icons.arrow_back_rounded, size: 20),
       ),
     );
   }
@@ -1033,59 +1095,102 @@ class _GameDetailScreenState extends State<GameDetailScreen>
 
   @override
   Widget build(BuildContext context) {
+    // 设置页可以随时切换「详情页背景」，监听 notifier 让本页立即跟随。
+    return ValueListenableBuilder<bool>(
+      valueListenable: AppTheme.detailFanartBackdrop,
+      builder: (context, showFanart, _) => _buildPage(showFanart),
+    );
+  }
+
+  Widget _buildPage(bool showFanart) {
     // 用可用高度判断工具栏是否收窄（分屏、手机横屏都适用），
     // 不再单独依赖 orientation。
     final compactToolbar = MediaQuery.sizeOf(context).height < 480;
     // 铺底只在这里构造一次，避免重复创建整页模糊层。
-    final backdrop = _fanartBackdrop();
+    final backdrop = showFanart ? _fanartBackdrop() : null;
+    final overImage = backdrop != null;
+    // 同人图铺底后顶部是深色渐变，状态栏图标改用浅色才看得清。
+    final overlayStyle = overImage
+        ? SystemUiOverlayStyle.light
+        : AppTheme.isDark
+        ? SystemUiOverlayStyle.light
+        : SystemUiOverlayStyle.dark;
     return PopScope<Object?>(
       canPop: false,
       onPopInvokedWithResult: (didPop, result) {
         if (didPop) return;
         Navigator.of(context).pop(_changed);
       },
-      child: Scaffold(
-        appBar: AppBar(
-          // 标题字号收小、工具栏同步压矮：长游戏名更不容易被截断，
-          // 顶部这一行也不会显得过高占地方。
-          toolbarHeight: compactToolbar ? 44 : 52,
-          leading: IconButton(
-            tooltip: '返回',
-            icon: const Icon(Icons.arrow_back),
-            onPressed: () => Navigator.of(context).pop(_changed),
-          ),
-          title: LayoutBuilder(
-            builder: (context, constraints) => Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    _game.name.isEmpty ? _game.file : _game.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: AppTheme.textPrimary,
-                      fontSize: 16,
-                      fontWeight: FontWeight.w600,
-                    ),
+      child: AnnotatedRegion<SystemUiOverlayStyle>(
+        value: overlayStyle.copyWith(
+          statusBarColor: Colors.transparent,
+          systemNavigationBarColor: Colors.transparent,
+        ),
+        // 铺底层放在 Scaffold 外面：状态栏区域也由它填满，整屏不再留白边。
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            if (backdrop != null) backdrop,
+            Scaffold(
+              backgroundColor: overImage
+                  ? Colors.transparent
+                  : AppTheme.background,
+              appBar: AppBar(
+                backgroundColor: Colors.transparent,
+                elevation: 0,
+                scrolledUnderElevation: 0,
+                // 标题字号收小、工具栏同步压矮：长游戏名更不容易被截断，
+                // 顶部这一行也不会显得过高占地方。
+                toolbarHeight: compactToolbar ? 44 : 52,
+                leading: _backButton(overImage),
+                title: LayoutBuilder(
+                  builder: (context, constraints) => Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          _game.name.isEmpty ? _game.file : _game.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: overImage
+                                ? Colors.white
+                                : AppTheme.textPrimary,
+                            fontSize: 16,
+                            fontWeight: FontWeight.w600,
+                            // 图片背景上给标题加一点投影，浅色同人图也不糊。
+                            shadows: overImage
+                                ? const <Shadow>[
+                                    Shadow(
+                                      color: Color(0x99000000),
+                                      blurRadius: 6,
+                                    ),
+                                  ]
+                                : null,
+                          ),
+                        ),
+                      ),
+                      // 游玩统计靠右贴着标题行（在溢出菜单左侧），按可用宽度简化。
+                      if (_headerStats(
+                            constraints.maxWidth,
+                            overImage: overImage,
+                          )
+                          case final stats?) ...[
+                        const SizedBox(width: 10),
+                        stats,
+                      ],
+                    ],
                   ),
                 ),
-                // 游玩统计靠右贴着标题行（在溢出菜单左侧），按可用宽度简化。
-                if (_headerStats(constraints.maxWidth) case final stats?) ...[
-                  const SizedBox(width: 10),
-                  stats,
+                // 启动入口只保留信息栏里的主按钮；收藏 / 通关 / 同步 / 编辑
+                // 收进右侧溢出菜单，避免窄屏顶栏被图标挤满。
+                actions: [_moreActionMenu(overImage), const SizedBox(width: 4)],
+              ),
+              body: Stack(
+                children: [
+                  Positioned.fill(child: _carouselBody()),
                 ],
-              ],
+              ),
             ),
-          ),
-          // 启动入口只保留信息栏里的主按钮；收藏 / 通关 / 同步 / 编辑
-          // 收进右侧溢出菜单，避免窄屏顶栏被图标挤满。
-          actions: [_moreActionMenu(), const SizedBox(width: 4)],
-        ),
-        body: Stack(
-          children: [
-            // 有同人图时整页虚化铺底；无图时沿用默认背景。
-            if (backdrop != null) backdrop,
-            Positioned.fill(child: _carouselBody()),
           ],
         ),
       ),
@@ -1663,34 +1768,54 @@ class _HeaderStat extends StatelessWidget {
     required this.icon,
     required this.value,
     required this.tooltip,
+    this.overImage = false,
   });
 
   final IconData icon;
   final String value;
   final String tooltip;
 
+  /// 同人图铺底时用白字 + 半透明深色药丸底，避免和背景糊在一起。
+  final bool overImage;
+
   @override
   Widget build(BuildContext context) {
+    final content = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: 13, color: overImage ? Colors.white : AppTheme.accent),
+        const SizedBox(width: 4),
+        Text(
+          value,
+          maxLines: 1,
+          softWrap: false,
+          overflow: TextOverflow.clip,
+          style: TextStyle(
+            color: overImage ? Colors.white : AppTheme.textSecondary,
+            fontSize: 11.5,
+            fontWeight: FontWeight.w600,
+            shadows: overImage
+                ? const <Shadow>[Shadow(color: Color(0x99000000), blurRadius: 6)]
+                : null,
+          ),
+        ),
+      ],
+    );
     return Tooltip(
       message: tooltip,
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 13, color: AppTheme.accent),
-          const SizedBox(width: 4),
-          Text(
-            value,
-            maxLines: 1,
-            softWrap: false,
-            overflow: TextOverflow.clip,
-            style: TextStyle(
-              color: AppTheme.textSecondary,
-              fontSize: 11.5,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        ],
-      ),
+      child: overImage
+          ? Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+              decoration: BoxDecoration(
+                color: Colors.black.withValues(alpha: 0.34),
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(
+                  color: Colors.white.withValues(alpha: 0.22),
+                ),
+              ),
+              child: content,
+            )
+          : content,
     );
   }
 }

@@ -89,13 +89,15 @@ void main() {
     await warmUp(tester);
     expect(tester.takeException(), isNull);
     expect(find.text('配置备份'), findsOneWidget);
+    // 手柄按键映射已从「外观与动效」移到「高级」。
+    expect(find.text('手柄按键映射'), findsOneWidget);
 
     await tester.ensureVisible(find.text('外观与动效').last);
     await tester.pump();
     await tester.tap(find.text('外观与动效').last);
     await warmUp(tester);
     expect(tester.takeException(), isNull);
-    expect(find.text('手柄按键映射'), findsOneWidget);
+    expect(find.text('手柄按键映射'), findsNothing);
   });
 
   // 游戏库分组里的两张卡片都展开时一屏放不下，默认应为折叠状态。

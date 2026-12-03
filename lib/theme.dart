@@ -344,27 +344,57 @@ class AppTheme {
   static double detailBlurSigma([double? percent]) =>
       ((percent ?? detailBlur.value).clamp(0.0, 100.0)) * 0.3;
 
+  /// 详情页是否用该游戏的同人图铺底（设置页开关，默认开启）。
+  ///
+  /// 关闭后详情页回落到默认背景，连模糊层也不再构建；
+  /// 详情页监听这个 notifier，改完返回立即生效，不必重新进入。
+  static final ValueNotifier<bool> detailFanartBackdrop =
+      ValueNotifier<bool>(true);
+
   /// 主界面右侧悬浮的后台任务进度竖条是否显示（默认显示）。
   ///
   /// 由设置页「外观与可读性 → 后台任务提示」写入，主界面直接监听：
   /// 关闭后立即收起，不必等下一次搜刮开始。
   static final ValueNotifier<bool> scrapeRail = ValueNotifier<bool>(true);
 
+  /// 轮播视图下背景是否跟随中间卡片的同人图（设置页开关，默认开启）。
+  ///
+  /// 关闭后 [mainBackdrop] 忽略 [carouselBackdrop]，始终使用用户背景图或
+  /// 默认背景；主界面无需重启即可生效。
+  static final ValueNotifier<bool> carouselBackdropFollow =
+      ValueNotifier<bool>(true);
+
   /// 主界面背景：轮播选中的同人图 > 自定义背景图 > 默认光斑背景。
+  ///
+  /// 背景层与内容层始终并排放在同一个 [Stack] 里：换背景时只替换底下那一层，
+  /// 内容层（含轮播的 PageView 与滚动位置）不会被重建。早期版本直接返回
+  /// `GlassBackdrop` 或图片背景，两者在树上类型不同，一换背景整个主界面就会被
+  /// 卸载重挂，表现为「切到有同人图的卡片时闪一下且翻不动」。
   static Widget mainBackdrop({required Widget child}) {
     return ListenableBuilder(
       listenable: Listenable.merge(<Listenable>[
         backgroundImage,
         carouselBackdrop,
+        carouselBackdropFollow,
       ]),
       builder: (context, _) {
-        final follow = carouselBackdrop.value;
+        final follow = carouselBackdropFollow.value
+            ? carouselBackdrop.value
+            : null;
         final path =
             follow != null && follow.isNotEmpty && File(follow).existsSync()
             ? follow
             : backgroundImage.value;
-        if (path == null || path.isEmpty) return GlassBackdrop(child: child);
-        return _ImageBackdrop(path: path, child: child);
+        return Stack(
+          fit: StackFit.expand,
+          children: <Widget>[
+            if (path == null || path.isEmpty)
+              GlassBackdrop(child: const SizedBox.shrink())
+            else
+              _ImageBackdrop(path: path),
+            Positioned.fill(child: RepaintBoundary(child: child)),
+          ],
+        );
       },
     );
   }
@@ -606,15 +636,16 @@ class _GlassBackdropState extends State<GlassBackdrop>
 /// 图片路径失效（用户删图 / 备份恢复到别的设备）时静默回落到默认背景，
 /// 不弹错误，避免主界面被一张旧路径卡住。
 class _ImageBackdrop extends StatelessWidget {
-  const _ImageBackdrop({required this.path, required this.child});
+  const _ImageBackdrop({required this.path});
 
   final String path;
-  final Widget child;
 
   @override
   Widget build(BuildContext context) {
     final file = File(path);
-    if (!file.existsSync()) return GlassBackdrop(child: child);
+    if (!file.existsSync()) {
+      return GlassBackdrop(child: const SizedBox.shrink());
+    }
 
     // 图片最终会被虚化，按半屏分辨率解码即可，避免大图占用过多内存。
     final media = MediaQuery.maybeOf(context);
@@ -679,7 +710,6 @@ class _ImageBackdrop extends StatelessWidget {
                 ),
               ),
             ),
-            Positioned.fill(child: RepaintBoundary(child: child)),
           ],
         );
       },
@@ -1001,13 +1031,17 @@ class GlassExpansionCard extends StatefulWidget {
   final List<Widget> children;
   final EdgeInsetsGeometry contentPadding;
 
+  /// 折叠时右侧显示的当前值（如「深色」「标准」），让整行选项不展开也能读数。
+  final String? summary;
+
   const GlassExpansionCard({
     super.key,
     required this.title,
     required this.children,
     this.icon,
     this.initiallyExpanded = false,
-    this.contentPadding = const EdgeInsets.fromLTRB(16, 0, 16, 16),
+    this.summary,
+    this.contentPadding = const EdgeInsets.fromLTRB(16, 0, 16, 14),
   });
 
   @override
@@ -1037,7 +1071,8 @@ class _GlassExpansionCardState extends State<GlassExpansionCard> {
             ),
             onTap: () => setState(() => _expanded = !_expanded),
             child: Padding(
-              padding: const EdgeInsets.all(16),
+              // 统一的标题行高度：所有设置项折叠后都是同样高的一整行。
+              padding: const EdgeInsets.fromLTRB(16, 13, 16, 13),
               child: Row(
                 children: <Widget>[
                   if (widget.icon != null) ...<Widget>[
@@ -1047,6 +1082,8 @@ class _GlassExpansionCardState extends State<GlassExpansionCard> {
                   Expanded(
                     child: Text(
                       widget.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         color: AppTheme.textPrimary,
                         fontSize: 15,
@@ -1054,6 +1091,23 @@ class _GlassExpansionCardState extends State<GlassExpansionCard> {
                       ),
                     ),
                   ),
+                  if (widget.summary != null && widget.summary!.isNotEmpty) ...[
+                    const SizedBox(width: 10),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 136),
+                      child: Text(
+                        widget.summary!,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.end,
+                        style: TextStyle(
+                          color: AppTheme.textSecondary,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(width: 4),
                   Icon(
                     _expanded ? Icons.expand_less : Icons.expand_more,
                     size: 20,

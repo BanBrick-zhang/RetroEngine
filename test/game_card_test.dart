@@ -99,6 +99,53 @@ void main() {
     expect(find.byIcon(Icons.favorite_border), findsNothing);
   });
 
+  testWidgets('没有开发商 / 发售日期时封面与标题位置和有信息的卡片一致', (tester) async {
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final bare = GameEntry(name: 'Bare Game', file: 'Mario.gba');
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.theme,
+        home: Scaffold(
+          body: GridView.count(
+            crossAxisCount: 2,
+            mainAxisSpacing: 10,
+            crossAxisSpacing: 10,
+            childAspectRatio: 0.62,
+            children: [
+              GameGridCard(
+                platform: platform,
+                game: platform.games.first,
+                coverPath: null,
+                playSeconds: 0,
+                onTap: () {},
+                onFocusChange: (_) {},
+              ),
+              GameGridCard(
+                platform: platform,
+                game: bare,
+                coverPath: null,
+                playSeconds: 0,
+                onTap: () {},
+                onFocusChange: (_) {},
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    // 两列同宽，因此标题与封面区的纵向位置、高度必须完全一致：
+    // 信息为空的卡片也要为「开发商 · 发售日期」留一行空白。
+    final Rect withMeta = tester.getRect(find.text('Super Mario Advance'));
+    final Rect without = tester.getRect(find.text('Bare Game'));
+    expect(without.top, closeTo(withMeta.top, 0.5));
+    expect(without.height, closeTo(withMeta.height, 0.5));
+  });
+
   testWidgets('封面按 cover 裁切填满封面区', (tester) async {
     final String cover = p.join(root.path, 'GBA', 'cover.png');
     File(cover).writeAsStringSync('not-a-real-png');

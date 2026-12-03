@@ -82,6 +82,12 @@ class PreferencesService {
   /// 游戏详情页同人图背景的模糊度（0–100 百分比，0 即原图）。
   static const _detailBlur = 'detail_background_blur';
 
+  /// 游戏详情页是否用同人图铺底（默认开启）。
+  static const _detailFanartBackdrop = 'detail_fanart_backdrop';
+
+  /// 轮播视图下主界面背景是否跟随中间卡片的同人图（默认开启）。
+  static const _carouselFollowBackdrop = 'carousel_follow_backdrop';
+
   /// 配置备份的手动导出目录（为空表示使用应用默认目录）。
   static const _exportDir = 'backup_export_dir';
 
@@ -113,6 +119,8 @@ class PreferencesService {
     _bgImagePath,
     _bgImageBlur,
     _detailBlur,
+    _detailFanartBackdrop,
+    _carouselFollowBackdrop,
     _reduceMotion,
     _gamepadHint,
     _gamepadBindings,
@@ -348,6 +356,63 @@ class PreferencesService {
   static Future<void> setWebdavRoot(String value) async =>
       (await _prefs).setString(_webdavRoot, value);
 
+  // ---------------------------------------------------------------------------
+  // 账号 / 服务凭据导出
+  // ---------------------------------------------------------------------------
+
+  /// 凭据类配置的键：密码存在安全存储（[SecureStore]）里，不能像普通偏好
+  /// 那样直接从 [SharedPreferences] 读出，导出 / 导入时单独打包。
+  static const List<String> credentialKeys = <String>[
+    _ssUsername,
+    _ssDevId,
+    _ssPassword,
+    _ssDevPassword,
+    _translateKey,
+    _webdavUrl,
+    _webdavUser,
+    _webdavPassword,
+    _webdavRoot,
+  ];
+
+  /// 收集当前账号 / 服务凭据，供配置备份一起导出。
+  static Future<Map<String, String>> exportCredentials() async =>
+      <String, String>{
+        _ssUsername: (await ssUsername) ?? '',
+        _ssDevId: await ssDevId,
+        _ssPassword: await ssPassword,
+        _ssDevPassword: await ssDevPassword,
+        _translateKey: await translateKey,
+        _webdavUrl: await webdavUrl,
+        _webdavUser: await webdavUsername,
+        _webdavPassword: await webdavPassword,
+        _webdavRoot: await webdavRoot,
+      };
+
+  /// 写入备份里的账号 / 服务凭据，返回实际写入的条目数。
+  ///
+  /// 空字符串视为「备份里没填」，保留设备上已有的值，避免一份残缺备份把
+  /// 已经登录好的账号清空。
+  static Future<int> importCredentials(Map<dynamic, dynamic> values) async {
+    var applied = 0;
+    Future<void> apply(String key, Future<void> Function(String) setter) async {
+      final value = values[key];
+      if (value is! String || value.isEmpty) return;
+      await setter(value);
+      applied++;
+    }
+
+    await apply(_ssUsername, setSsUsername);
+    await apply(_ssDevId, setSsDevId);
+    await apply(_ssPassword, setSsPassword);
+    await apply(_ssDevPassword, setSsDevPassword);
+    await apply(_translateKey, setTranslateKey);
+    await apply(_webdavUrl, setWebdavUrl);
+    await apply(_webdavUser, setWebdavUsername);
+    await apply(_webdavPassword, setWebdavPassword);
+    await apply(_webdavRoot, setWebdavRoot);
+    return applied;
+  }
+
   /// 云同步的存档目录列表。
   ///
   /// 读取时按真实路径去重：`/sdcard/x` 与 `/storage/emulated/0/x` 是同一个
@@ -558,6 +623,18 @@ class PreferencesService {
       _doubleOf(await _prefs, _detailBlur, 60).clamp(0.0, 100.0).toDouble();
   static Future<void> setGameDetailBlur(double value) async =>
       (await _prefs).setDouble(_detailBlur, value.clamp(0.0, 100.0).toDouble());
+
+  /// 详情页是否用同人图铺底，默认开启。
+  static Future<bool> get gameDetailFanartBackdrop async =>
+      _boolOf(await _prefs, _detailFanartBackdrop, true);
+  static Future<void> setGameDetailFanartBackdrop(bool value) async =>
+      (await _prefs).setBool(_detailFanartBackdrop, value);
+
+  /// 轮播视图下背景是否随卡片同人图变化（默认开启）。
+  static Future<bool> get carouselFollowBackdrop async =>
+      _boolOf(await _prefs, _carouselFollowBackdrop, true);
+  static Future<void> setCarouselFollowBackdrop(bool value) async =>
+      (await _prefs).setBool(_carouselFollowBackdrop, value);
 
   /// 配置备份的手动导出目录，null 表示使用应用默认目录。
   static Future<String?> get backupExportDir async {

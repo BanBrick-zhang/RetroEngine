@@ -76,6 +76,12 @@ class _SettingsScreenState extends State<SettingsScreen>
   /// 游戏详情页同人图背景模糊度（0–100 百分比，0 即原图）。
   double _detailBlur = 60;
 
+  /// 游戏详情页是否用同人图铺底。
+  bool _detailFanartBackdrop = true;
+
+  /// 轮播视图下背景是否跟随中间卡片的同人图。
+  bool _carouselFollowBackdrop = true;
+
   /// 配置备份的手动导出目录；null 表示使用应用默认目录。
   String? _exportDir;
 
@@ -160,6 +166,8 @@ class _SettingsScreenState extends State<SettingsScreen>
     final backgroundImage = await PreferencesService.backgroundImage;
     final backgroundBlur = await PreferencesService.backgroundImageBlur;
     final detailBlur = await PreferencesService.gameDetailBlur;
+    final detailFanart = await PreferencesService.gameDetailFanartBackdrop;
+    final carouselFollow = await PreferencesService.carouselFollowBackdrop;
     final exportDir = await PreferencesService.backupExportDir;
     if (!mounted) return;
     // 偏好是权威值：以它为准，避免全局状态与设置页展示不一致。
@@ -192,12 +200,16 @@ class _SettingsScreenState extends State<SettingsScreen>
       _backgroundImage = backgroundImage;
       _backgroundBlur = backgroundBlur;
       _detailBlur = detailBlur;
+      _detailFanartBackdrop = detailFanart;
+      _carouselFollowBackdrop = carouselFollow;
       _exportDir = exportDir;
     });
     // 背景图与模糊度是全局状态，由主界面 / 详情页背景直接监听，改完立即生效。
     AppTheme.backgroundImage.value = backgroundImage;
     AppTheme.backgroundBlur.value = backgroundBlur;
     AppTheme.detailBlur.value = detailBlur;
+    AppTheme.detailFanartBackdrop.value = detailFanart;
+    AppTheme.carouselBackdropFollow.value = carouselFollow;
     AppTheme.scrapeRail.value = scrapeRail;
   }
 
@@ -276,21 +288,19 @@ class _SettingsScreenState extends State<SettingsScreen>
     required double topInset,
     required double bottomInset,
   }) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        // 设置卡片大多只有一两行，单列排布会把纵向空间全部浪费在留白上。
-        // 宽度足够时改为双列：矮卡片并排，长卡片（带路径、列表、多按钮）仍独占整行。
-        final twoColumn = constraints.maxWidth >= 640;
-        return ListView(
-          controller: _scrollController,
-          padding: EdgeInsets.fromLTRB(16, topInset, 16, bottomInset),
-          children: [
-            if (showStrip)
-              SettingsGroupStrip(value: _group, onChanged: _selectGroup),
-            ..._layoutCards(_groupCards(), twoColumn: twoColumn),
-          ],
-        );
-      },
+    final cards = _groupCards();
+    return ListView(
+      controller: _scrollController,
+      padding: EdgeInsets.fromLTRB(16, topInset, 16, bottomInset),
+      children: [
+        if (showStrip) SettingsGroupStrip(value: _group, onChanged: _selectGroup),
+        // 所有分组统一成「一个子项一行、整行等宽」的折叠列表：
+        // 行与行之间只靠固定间距分隔，左右边缘始终对齐，不再混排双列。
+        for (var i = 0; i < cards.length; i++) ...[
+          if (i > 0) const SizedBox(height: 10),
+          cards[i],
+        ],
+      ],
     );
   }
 
@@ -303,98 +313,34 @@ class _SettingsScreenState extends State<SettingsScreen>
     }
   }
 
-  /// 当前分组对应的卡片（不含间距，由 [_layoutCards] 统一排布）。
-  List<_SettingCard> _groupCards() {
+  /// 当前分组的设置项：一个子项一行，全部整行、默认折叠。
+  ///
+  /// 外观与可读性原来是一张超长卡片，展开后一屏放不下十几项；拆成一行一项后
+  /// 折叠状态就能一眼看到全部入口，展开也只影响自己那一行。
+  List<Widget> _groupCards() {
     switch (_group) {
       case SettingsGroup.library:
-        return [
-          _SettingCard(_libraryCard(), fullWidth: true, weight: 6),
-          _SettingCard(_storageCard(), fullWidth: true, weight: 3),
-        ];
+        return <Widget>[_libraryCard(), _storageCard()];
       case SettingsGroup.appearance:
-        return [
-          _SettingCard(_appearanceCard(), weight: 9),
-          _SettingCard(_motionCard(), weight: 4),
-          // 按键映射是一长串列表，双列会挤到换行，独占整行。
-          _SettingCard(_gamepadCard(), fullWidth: true, weight: 8),
+        return <Widget>[
+          _themeModeCard(),
+          _accentCard(),
+          _fontSizeCard(),
+          _gridColumnsCard(),
+          _gamepadHintCard(),
+          _categoriesCard(),
+          _sideMenuCard(),
+          _scrapeRailCard(),
+          _carouselBackdropCard(),
+          _mainBackgroundCard(),
+          _detailBackdropCard(),
+          _motionCard(),
         ];
       case SettingsGroup.scrape:
-        return [
-          _SettingCard(_accountCard(), weight: 5),
-          _SettingCard(_translateCard(), weight: 5),
-          _SettingCard(_optionsCard(), fullWidth: true, weight: 9),
-        ];
+        return <Widget>[_accountCard(), _translateCard(), _optionsCard()];
       case SettingsGroup.advanced:
-        return [_SettingCard(_backupCard(), weight: 5)];
+        return <Widget>[_backupCard(), _gamepadCard()];
     }
-  }
-
-  /// 把卡片排成单列或双列。
-  ///
-  /// 双列时只对相邻的「矮卡片」并排：遇到 [fullWidth] 卡片先结束当前双列块，
-  /// 再输出整行卡片，保持原有先后顺序。
-  List<Widget> _layoutCards(
-    List<_SettingCard> cards, {
-    required bool twoColumn,
-  }) {
-    if (!twoColumn) {
-      return [
-        for (var i = 0; i < cards.length; i++) ...[
-          if (i > 0) const SizedBox(height: 14),
-          cards[i].child,
-        ],
-      ];
-    }
-    final out = <Widget>[];
-    var pending = <_SettingCard>[];
-    void flush() {
-      if (pending.isEmpty) return;
-      if (out.isNotEmpty) out.add(const SizedBox(height: 14));
-      out.add(_twoColumnRow(pending));
-      pending = <_SettingCard>[];
-    }
-
-    for (final card in cards) {
-      if (card.fullWidth) {
-        flush();
-        if (out.isNotEmpty) out.add(const SizedBox(height: 14));
-        out.add(card.child);
-      } else {
-        pending.add(card);
-      }
-    }
-    flush();
-    return out;
-  }
-
-  /// 双列块：按估算高度把卡片分到较矮的一列，避免一列很长、另一列空荡。
-  Widget _twoColumnRow(List<_SettingCard> cards) {
-    final columns = <List<_SettingCard>>[<_SettingCard>[], <_SettingCard>[]];
-    final heights = <int>[0, 0];
-    for (final card in cards) {
-      final target = heights[0] <= heights[1] ? 0 : 1;
-      columns[target].add(card);
-      heights[target] += card.weight;
-    }
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        for (var i = 0; i < columns.length; i++) ...[
-          if (i > 0) const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                for (var j = 0; j < columns[i].length; j++) ...[
-                  if (j > 0) const SizedBox(height: 14),
-                  columns[i][j].child,
-                ],
-              ],
-            ),
-          ),
-        ],
-      ],
-    );
   }
 
   /// 游戏库相关设置。默认折叠：分组里两张卡片都展开时一屏放不下，
@@ -545,16 +491,15 @@ class _SettingsScreenState extends State<SettingsScreen>
     if (mounted) await _load();
   }
 
-  Widget _appearanceCard() {
+  /// 明暗主题：整行折叠项，折叠时右侧显示当前模式。
+  Widget _themeModeCard() {
     final controller = ThemeController.instance;
-    final fontOptions = <double, String>{1.0: '标准', 1.15: '较大', 1.3: '特大'};
     return GlassExpansionCard(
-      key: const ValueKey('settings-appearance'),
-      title: '外观与可读性',
-      icon: Icons.palette_outlined,
+      key: const ValueKey('settings-theme-mode'),
+      title: '明暗主题',
+      icon: Icons.brightness_6_outlined,
+      summary: controller.mode.label,
       children: [
-        _appearanceLabel('明暗主题'),
-        const SizedBox(height: 8),
         Wrap(
           spacing: 8,
           runSpacing: 8,
@@ -571,9 +516,19 @@ class _SettingsScreenState extends State<SettingsScreen>
               ),
           ],
         ),
-        const SizedBox(height: 16),
-        _appearanceLabel('主题色'),
-        const SizedBox(height: 8),
+      ],
+    );
+  }
+
+  /// 主题色：预设色 + 色盘自选，折叠时显示当前色名。
+  Widget _accentCard() {
+    final controller = ThemeController.instance;
+    return GlassExpansionCard(
+      key: const ValueKey('settings-accent'),
+      title: '主题色',
+      icon: Icons.color_lens_outlined,
+      summary: controller.accentLabel,
+      children: [
         Wrap(
           spacing: 8,
           runSpacing: 8,
@@ -592,27 +547,51 @@ class _SettingsScreenState extends State<SettingsScreen>
           '当前：${controller.accentLabel}',
           style: TextStyle(color: AppTheme.textSecondary, fontSize: 11),
         ),
-        const SizedBox(height: 16),
-        _appearanceLabel('字体大小'),
-        const SizedBox(height: 8),
+      ],
+    );
+  }
+
+  /// 字体大小：只影响界面文字，按比例缩放全局排版。
+  Widget _fontSizeCard() {
+    final controller = ThemeController.instance;
+    return GlassExpansionCard(
+      key: const ValueKey('settings-font-size'),
+      title: '字体大小',
+      icon: Icons.format_size_rounded,
+      summary: _fontScaleLabel(controller.fontScale),
+      children: [
         Wrap(
           spacing: 8,
           runSpacing: 8,
           children: [
-            for (final entry in fontOptions.entries)
+            for (final (scale, label) in _fontScaleOptions)
               GlassChip(
-                label: entry.value,
-                selected: (controller.fontScale - entry.key).abs() < 0.01,
+                label: label,
+                selected: (controller.fontScale - scale).abs() < 0.01,
                 onTap: () async {
-                  await controller.setFontScale(entry.key);
+                  await controller.setFontScale(scale);
                   if (mounted) setState(() {});
                 },
               ),
           ],
         ),
-        const SizedBox(height: 16),
-        _appearanceLabel('网格每行卡片数'),
-        const SizedBox(height: 8),
+        const SizedBox(height: 6),
+        Text(
+          '仅影响界面文字，不改变游戏画面与详情页截图',
+          style: TextStyle(color: AppTheme.textSecondary, fontSize: 11),
+        ),
+      ],
+    );
+  }
+
+  /// 网格视图密度：每行卡片数，行数由屏幕高度自动决定。
+  Widget _gridColumnsCard() {
+    return GlassExpansionCard(
+      key: const ValueKey('settings-grid-columns'),
+      title: '网格视图密度',
+      icon: Icons.grid_view_rounded,
+      summary: _gridColumnsLabel,
+      children: [
         Wrap(
           spacing: 8,
           runSpacing: 8,
@@ -638,9 +617,18 @@ class _SettingsScreenState extends State<SettingsScreen>
           '「4×2」表示每行 4 张，可见行数由屏幕高度自动决定',
           style: TextStyle(color: AppTheme.textSecondary, fontSize: 11),
         ),
-        const SizedBox(height: 6),
-        _appearanceLabel('手柄按键提示'),
-        const SizedBox(height: 8),
+      ],
+    );
+  }
+
+  /// 手柄按键提示：只控制界面上的 A/B 键提示，不影响按键映射本身。
+  Widget _gamepadHintCard() {
+    return GlassExpansionCard(
+      key: const ValueKey('settings-gamepad-hint'),
+      title: '手柄按键提示',
+      icon: Icons.sports_esports_outlined,
+      summary: _gamepadHintLabel,
+      children: [
         Wrap(
           spacing: 8,
           runSpacing: 8,
@@ -660,8 +648,23 @@ class _SettingsScreenState extends State<SettingsScreen>
               ),
           ],
         ),
-        const SizedBox(height: 6),
-        _appearanceLabel('主页面分类'),
+      ],
+    );
+  }
+
+  /// 顶部分类：最近游玩 / 收藏 / 已安装应用，可任意组合。
+  Widget _categoriesCard() {
+    final visible = <bool>[
+      _showRecentCategory,
+      _showFavoriteCategory,
+      _showAppsCategory,
+    ].where((enabled) => enabled).length;
+    return GlassExpansionCard(
+      key: const ValueKey('settings-categories'),
+      title: '主页面分类',
+      icon: Icons.view_carousel_outlined,
+      summary: '显示 $visible / 3',
+      children: [
         _switchTile(
           '顶部显示「最近游玩」分类',
           _showRecentCategory,
@@ -680,27 +683,82 @@ class _SettingsScreenState extends State<SettingsScreen>
           (v) => setState(() => _showAppsCategory = v),
           (v) => PreferencesService.setShowAppsCategory(v),
         ),
-        const SizedBox(height: 16),
-        _appearanceLabel('主页面选项菜单'),
+      ],
+    );
+  }
+
+  /// 主页面选项菜单的形态：常驻左侧图标栏或悬浮按钮。
+  Widget _sideMenuCard() {
+    return GlassExpansionCard(
+      key: const ValueKey('settings-side-menu'),
+      title: '选项菜单',
+      icon: Icons.view_sidebar_outlined,
+      summary: _pinnedSideMenu ? '常驻左侧' : '悬浮按钮',
+      children: [
         _switchTile(
           '常驻左侧图标栏',
           _pinnedSideMenu,
           (v) => setState(() => _pinnedSideMenu = v),
           (v) => PreferencesService.setPinnedSideMenu(v),
         ),
-        const SizedBox(height: 16),
-        _appearanceLabel('后台任务提示'),
+        const SizedBox(height: 4),
+        Text(
+          '关闭后改为右下角悬浮按钮，点开才显示菜单',
+          style: TextStyle(color: AppTheme.textSecondary, fontSize: 11),
+        ),
+      ],
+    );
+  }
+
+  /// 后台任务提示：主界面右侧的搜刮 / 翻译进度条。
+  Widget _scrapeRailCard() {
+    return GlassExpansionCard(
+      key: const ValueKey('settings-scrape-rail'),
+      title: '后台任务提示',
+      icon: Icons.linear_scale_rounded,
+      summary: _scrapeRail ? '显示' : '隐藏',
+      children: [
         _switchTile('右侧显示搜刮进度条', _scrapeRail, (v) {
           // 同步全局状态：回到主界面立刻生效，不用等下一次搜刮。
           setState(() => _scrapeRail = v);
           AppTheme.scrapeRail.value = v;
         }, (v) => PreferencesService.setScrapeRailVisible(v)),
-        const SizedBox(height: 16),
-        _appearanceLabel('主界面背景图'),
-        const SizedBox(height: 8),
+      ],
+    );
+  }
+
+  /// 轮播视图背景：是否跟随卡片同人图切换整页背景。
+  Widget _carouselBackdropCard() {
+    return GlassExpansionCard(
+      key: const ValueKey('settings-carousel-backdrop'),
+      title: '轮播视图背景',
+      icon: Icons.blur_circular_rounded,
+      summary: _carouselFollowBackdrop ? '跟随同人图' : '使用主界面背景',
+      children: [
+        _switchTile(
+          '背景随卡片同人图变化',
+          _carouselFollowBackdrop,
+          (v) {
+            setState(() => _carouselFollowBackdrop = v);
+            // 同步全局状态：回到主界面立刻按新开关重算背景，无需重启。
+            AppTheme.carouselBackdropFollow.value = v;
+          },
+          (v) => PreferencesService.setCarouselFollowBackdrop(v),
+        ),
+      ],
+    );
+  }
+
+  /// 主界面背景：自定义图片 + 模糊度（同时作用于轮播同人图背景）。
+  Widget _mainBackgroundCard() {
+    return GlassExpansionCard(
+      key: const ValueKey('settings-main-background'),
+      title: '主界面背景图',
+      icon: Icons.wallpaper_outlined,
+      summary: _backgroundImage == null ? '默认背景' : '自定义图片',
+      children: [
         // 设置页看不到主界面，这里给一张缩略图确认当前选中的是哪张。
         if (_backgroundImage != null) ...[
-          const SizedBox(height: 8),
           ClipRRect(
             borderRadius: BorderRadius.circular(10),
             child: SizedBox(
@@ -716,8 +774,8 @@ class _SettingsScreenState extends State<SettingsScreen>
               ),
             ),
           ),
+          const SizedBox(height: 10),
         ],
-        const SizedBox(height: 8),
         Wrap(
           spacing: 8,
           runSpacing: 8,
@@ -740,26 +798,49 @@ class _SettingsScreenState extends State<SettingsScreen>
               ),
           ],
         ),
-        // 没有自定义背景图时，模糊度没有意义，不占空间。
-        if (_backgroundImage != null) ...[
-          const SizedBox(height: 12),
-          _blurRow(
-            label: '模糊度',
-            value: _backgroundBlur,
-            hint: '0% 为原图（不模糊），建议 40%–70% 兼顾氛围与可读性',
-            onChanged: (value) {
-              // 先写全局 notifier：回主界面即可看到效果，不必等松手。
-              setState(() => _backgroundBlur = value);
-              AppTheme.backgroundBlur.value = value;
-            },
-            onChangeEnd: PreferencesService.setBackgroundImageBlur,
-          ),
-        ],
-        const SizedBox(height: 12),
+        // 模糊度同时作用于「自定义背景图」与「轮播同人图背景」，因此即使
+        // 没选自定义背景图也要显示：只用轮播同人图当背景的用户同样需要调它。
+        const SizedBox(height: 10),
         _blurRow(
-          label: '详情页背景',
+          label: '模糊度',
+          value: _backgroundBlur,
+          hint: '对自定义背景图与轮播同人图背景同时生效，0% 为原图，'
+              '建议 40%–70% 兼顾氛围与可读性',
+          onChanged: (value) {
+            // 先写全局 notifier：回主界面即可看到效果，不必等松手。
+            setState(() => _backgroundBlur = value);
+            AppTheme.backgroundBlur.value = value;
+          },
+          onChangeEnd: PreferencesService.setBackgroundImageBlur,
+        ),
+      ],
+    );
+  }
+
+  /// 详情页背景：是否用同人图铺底 + 模糊度。
+  Widget _detailBackdropCard() {
+    return GlassExpansionCard(
+      key: const ValueKey('settings-detail-backdrop'),
+      title: '详情页背景',
+      icon: Icons.movie_filter_outlined,
+      summary: _detailFanartBackdrop ? '同人图铺底' : '已关闭',
+      children: [
+        _switchTile(
+          '显示该游戏的同人图背景',
+          _detailFanartBackdrop,
+          (v) {
+            setState(() => _detailFanartBackdrop = v);
+            // 全局 notifier：已经打开的详情页也会立刻跟随，不用退出重进。
+            AppTheme.detailFanartBackdrop.value = v;
+          },
+          (v) => PreferencesService.setGameDetailFanartBackdrop(v),
+        ),
+        const SizedBox(height: 4),
+        _blurRow(
+          label: '模糊度',
           value: _detailBlur,
-          hint: '游戏详情页用该游戏同人图铺底，0% 为原图；没有同人图时不生效',
+          enabled: _detailFanartBackdrop,
+          hint: '0% 为原图；关闭上面的开关后，详情页不再显示同人图背景',
           onChanged: (value) {
             setState(() => _detailBlur = value);
             AppTheme.detailBlur.value = value;
@@ -770,6 +851,34 @@ class _SettingsScreenState extends State<SettingsScreen>
     );
   }
 
+  /// 字号档位：`(缩放比例, 显示名)`，不能用 const map（double 作 key 不合法）。
+  static const List<(double, String)> _fontScaleOptions = <(double, String)>[
+    (1.0, '标准'),
+    (1.15, '较大'),
+    (1.3, '特大'),
+  ];
+
+  String _fontScaleLabel(double scale) {
+    for (final (option, label) in _fontScaleOptions) {
+      if ((scale - option).abs() < 0.01) return label;
+    }
+    return '自定义';
+  }
+
+  String get _gridColumnsLabel {
+    const options = <int, String>{0: '自动', 4: '4×2', 5: '5×3', 6: '6×3'};
+    return options[_gridColumns] ?? '自动';
+  }
+
+  String get _gamepadHintLabel {
+    const options = <String, String>{
+      'auto': '自动',
+      'always': '始终显示',
+      'off': '关闭',
+    };
+    return options[_gamepadHint] ?? '自动';
+  }
+
   /// 模糊度滑块行：主界面背景与详情页背景共用同一套外观与交互。
   Widget _blurRow({
     required String label,
@@ -777,6 +886,7 @@ class _SettingsScreenState extends State<SettingsScreen>
     required String hint,
     required ValueChanged<double> onChanged,
     required ValueChanged<double> onChangeEnd,
+    bool enabled = true,
   }) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -785,7 +895,10 @@ class _SettingsScreenState extends State<SettingsScreen>
           children: [
             Text(
               label,
-              style: TextStyle(color: AppTheme.textPrimary, fontSize: 13),
+              style: TextStyle(
+                color: enabled ? AppTheme.textPrimary : AppTheme.textSecondary,
+                fontSize: 13,
+              ),
             ),
             Expanded(
               child: SliderTheme(
@@ -803,8 +916,10 @@ class _SettingsScreenState extends State<SettingsScreen>
                   max: 100,
                   divisions: 100,
                   label: '${value.round()}%',
-                  onChanged: onChanged,
-                  onChangeEnd: onChangeEnd,
+                  // 上层的开关关掉时不隐藏滑块，而是禁用并变灰：
+                  // 位置不动，用户知道这里还有一个可调的参数。
+                  onChanged: enabled ? onChanged : null,
+                  onChangeEnd: enabled ? onChangeEnd : null,
                 ),
               ),
             ),
@@ -814,7 +929,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                 '${value.round()}%',
                 textAlign: TextAlign.end,
                 style: TextStyle(
-                  color: AppTheme.textPrimary,
+                  color: enabled ? AppTheme.textPrimary : AppTheme.textSecondary,
                   fontSize: 12,
                   fontFeatures: const <FontFeature>[
                     FontFeature.tabularFigures(),
@@ -903,6 +1018,7 @@ class _SettingsScreenState extends State<SettingsScreen>
       key: const ValueKey('settings-motion'),
       title: '动效强度',
       icon: Icons.animation,
+      summary: _motion.label,
       children: [
         Wrap(
           spacing: 8,
@@ -1073,6 +1189,17 @@ class _SettingsScreenState extends State<SettingsScreen>
               label: const Text('恢复默认'),
             ),
           ],
+        ),
+        const SizedBox(height: 10),
+        Text(
+          '备份包含外观与行为偏好、手柄按键映射，以及 ScreenScraper 账号、'
+          '翻译 Key 与 WebDAV 服务器信息（含密码）；库目录、游戏库内容、'
+          '收藏与游玩统计不写入备份。',
+          style: TextStyle(
+            color: AppTheme.textSecondary,
+            fontSize: 11,
+            height: 1.5,
+          ),
         ),
         const SizedBox(height: 14),
         _sectionLabel('导出目录'),
@@ -1292,17 +1419,6 @@ class _SettingsScreenState extends State<SettingsScreen>
     await ThemeController.instance.load();
     await _load();
     _showMessage('已恢复默认设置');
-  }
-
-  Widget _appearanceLabel(String text) {
-    return Text(
-      text,
-      style: TextStyle(
-        color: AppTheme.textPrimary,
-        fontSize: 13,
-        fontWeight: FontWeight.w600,
-      ),
-    );
   }
 
   /// 主题色选项：色点 + 名称，选中时附加对勾。
@@ -1603,6 +1719,7 @@ class _SettingsScreenState extends State<SettingsScreen>
       key: const ValueKey('settings-options'),
       title: '搜刮选项',
       icon: Icons.tune,
+      summary: '${_scrapeFields.length} 项内容',
       children: [
         // 两个下拉项并排：各占一半宽度，窄屏（卡片宽度不足）时自动落成单列。
         LayoutBuilder(
@@ -1624,11 +1741,28 @@ class _SettingsScreenState extends State<SettingsScreen>
             );
           },
         ),
-        const SizedBox(height: 12),
-        _sectionLabel('搜刮内容（未勾选的字段不会被下载/写入）'),
-        // 字段较多，双列排布把 11 行压到 6 行，避免一屏只看到几个勾选项。
+        _divider(),
+        _scrapeContentHeader(),
+        const SizedBox(height: 8),
         _scrapeFieldGrid(),
-        const SizedBox(height: 12),
+        const SizedBox(height: 7),
+        Row(
+          children: [
+            Icon(
+              Icons.info_outline_rounded,
+              size: 12,
+              color: AppTheme.textSecondary,
+            ),
+            const SizedBox(width: 4),
+            Expanded(
+              child: Text(
+                '未勾选的字段不会被下载或写入',
+                style: TextStyle(color: AppTheme.textSecondary, fontSize: 11),
+              ),
+            ),
+          ],
+        ),
+        _divider(),
         _sectionLabel('保存'),
         _switchTile(
           '新游戏自动生成 UUID',
@@ -1650,6 +1784,74 @@ class _SettingsScreenState extends State<SettingsScreen>
         ),
       ],
     );
+  }
+
+  /// 搜刮内容标题行：标题 + 已选计数 + 全选 / 清空快捷操作。
+  Widget _scrapeContentHeader() {
+    final total = ResourceFields.all.length;
+    return Row(
+      children: [
+        Text(
+          '搜刮内容',
+          style: TextStyle(
+            color: AppTheme.textPrimary,
+            fontSize: 13,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        const SizedBox(width: 6),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+          decoration: BoxDecoration(
+            color: AppTheme.accent.withValues(alpha: 0.14),
+            borderRadius: BorderRadius.circular(20),
+          ),
+          child: Text(
+            '${_scrapeFields.length}/$total',
+            style: TextStyle(
+              color: AppTheme.accent,
+              fontSize: 10.5,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+        const Spacer(),
+        _tinyAction('全选', () => _setAllScrapeFields(true)),
+        Text('|', style: TextStyle(color: AppTheme.border, fontSize: 11)),
+        _tinyAction('清空', () => _setAllScrapeFields(false)),
+      ],
+    );
+  }
+
+  /// 小号文字按钮：全选 / 清空这类辅助操作，不抢主视觉。
+  Widget _tinyAction(String label, VoidCallback onTap) {
+    return TextButton(
+      onPressed: onTap,
+      style: TextButton.styleFrom(
+        minimumSize: const Size(0, 26),
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        visualDensity: VisualDensity.compact,
+        foregroundColor: AppTheme.accent,
+        textStyle: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
+      ),
+      child: Text(label),
+    );
+  }
+
+  /// 区块分隔线：搜刮选项内部按「语言 / 内容 / 保存」分块。
+  Widget _divider() {
+    return Container(
+      height: 1,
+      margin: const EdgeInsets.symmetric(vertical: 12),
+      color: AppTheme.border,
+    );
+  }
+
+  void _setAllScrapeFields(bool value) {
+    final next = value ? <String>{...ResourceFields.all} : <String>{};
+    setState(() => _scrapeFields = next);
+    PreferencesService.setScrapeFields(next);
   }
 
   /// 首选语言（紧凑行，供双列排布复用）。
@@ -1740,66 +1942,75 @@ class _SettingsScreenState extends State<SettingsScreen>
     );
   }
 
-  /// 搜刮字段的勾选网格：宽卡片两列、窄屏单列。
+  /// 搜刮字段的选择网格：固定三栏的胶囊按钮。
   ///
-  /// 逐行 `Row` 手动分栏（而不是 `GridView`）：卡片高度由内容决定，
-  /// 不会因为 `GridView` 需要固定 `shrinkWrap` 高度而出现布局抖动。
+  /// 不用 `Checkbox`：它自带 48px 最小点击区，三栏下每行会被撑到 30+ 高，
+  /// 而且界面看起来只是一排排方框。胶囊在同样的三栏里更紧凑，选中态用主题色
+  /// 描边 + 填充表达，整块面板也更像「可选项」而不是表单。
   Widget _scrapeFieldGrid() {
+    const columns = 3;
+    const gap = 6.0;
+    final fields = ResourceFields.all;
     return LayoutBuilder(
       builder: (context, constraints) {
-        final columns = constraints.maxWidth >= 420 ? 2 : 1;
-        final fields = ResourceFields.all;
-        final rows = <Widget>[];
-        for (var i = 0; i < fields.length; i += columns) {
-          rows.add(
-            Row(
-              children: [
-                for (var column = 0; column < columns; column++) ...[
-                  if (column > 0) const SizedBox(width: 6),
-                  Expanded(
-                    child: (i + column) < fields.length
-                        ? _fieldCheckTile(fields[i + column])
-                        : const SizedBox.shrink(),
-                  ),
-                ],
-              ],
-            ),
-          );
-        }
-        return Column(children: rows);
+        final width = (constraints.maxWidth - gap * (columns - 1)) / columns;
+        return Wrap(
+          spacing: gap,
+          runSpacing: gap,
+          children: [
+            for (final field in fields)
+              SizedBox(width: width, child: _scrapeFieldChip(field)),
+          ],
+        );
       },
     );
   }
 
-  /// 单个字段勾选：整行可点，勾选框只负责显示，避免和 `InkWell` 抢手势。
-  Widget _fieldCheckTile(String field) {
+  /// 单个字段胶囊：整块可点，选中时填充主题色淡底 + 主题色描边。
+  Widget _scrapeFieldChip(String field) {
     final checked = _scrapeFields.contains(field);
     return Material(
       color: Colors.transparent,
       child: InkWell(
         borderRadius: BorderRadius.circular(8),
         onTap: () => _toggleScrapeField(field, !checked),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
+        child: AnimatedContainer(
+          duration: AppTheme.scaled(const Duration(milliseconds: 140)),
+          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
+          decoration: BoxDecoration(
+            color: checked
+                ? AppTheme.accent.withValues(alpha: 0.16)
+                : AppTheme.subtleFill,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(
+              color: checked
+                  ? AppTheme.accent.withValues(alpha: 0.55)
+                  : AppTheme.border,
+            ),
+          ),
           child: Row(
             children: [
-              IgnorePointer(
-                child: Checkbox(
-                  value: checked,
-                  onChanged: (_) {},
-                  visualDensity: VisualDensity.compact,
-                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  activeColor: AppTheme.accent,
-                  side: BorderSide(color: AppTheme.border),
-                ),
+              Icon(
+                checked
+                    ? Icons.check_circle_rounded
+                    : Icons.circle_outlined,
+                size: 13,
+                color: checked ? AppTheme.accent : AppTheme.textSecondary,
               ),
-              const SizedBox(width: 2),
+              const SizedBox(width: 4),
               Expanded(
                 child: Text(
                   ResourceFields.labelOf(field),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: AppTheme.textPrimary, fontSize: 12.5),
+                  style: TextStyle(
+                    color: checked
+                        ? AppTheme.textPrimary
+                        : AppTheme.textSecondary,
+                    fontSize: 11.5,
+                    height: 1.2,
+                    fontWeight: checked ? FontWeight.w600 : FontWeight.w400,
+                  ),
                 ),
               ),
             ],
@@ -2029,16 +2240,4 @@ class _SettingsScreenState extends State<SettingsScreen>
     if (!mounted) return;
     AppToast.show(context, message);
   }
-}
-
-/// 设置页的一张卡片及其在双列布局中的占位方式。
-///
-/// [weight] 只是估算的相对高度，用于把卡片分配到较矮的一列，
-/// 避免一列堆满、另一列空荡。
-class _SettingCard {
-  final Widget child;
-  final bool fullWidth;
-  final int weight;
-
-  const _SettingCard(this.child, {this.fullWidth = false, this.weight = 4});
 }

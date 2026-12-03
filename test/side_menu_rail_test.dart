@@ -111,6 +111,31 @@ void main() {
     );
   });
 
+  testWidgets('侧栏所有入口图标使用同一种前景色', (tester) async {
+    await pumpRail(tester, const Size(360, 640));
+
+    final Finder rail = find.byKey(const ValueKey('side-menu-rail'));
+    final Iterable<Icon> icons = tester.widgetList<Icon>(
+      find.descendant(of: rail, matching: find.byType(Icon)),
+    );
+    expect(icons, isNotEmpty);
+    expect(
+      icons.every((icon) => icon.color == null),
+      isTrue,
+      reason: '图标颜色应由 IconButton 的前景色统一控制',
+    );
+
+    // 「设置」以前单独用强调色，在侧栏里显得偏浅、和其他图标不成套。
+    final Iterable<Color?> colors = tester
+        .widgetList<IconButton>(
+          find.descendant(of: rail, matching: find.byType(IconButton)),
+        )
+        .map((button) => button.style?.foregroundColor?.resolve(<WidgetState>{}));
+    expect(colors.length, greaterThanOrEqualTo(7));
+    expect(colors.toSet().length, 1, reason: '侧栏图标颜色应统一：$colors');
+    expect(colors.first, AppTheme.textSecondary);
+  });
+
   testWidgets('横屏矮高下侧栏入口仍全部可见', (tester) async {
     await pumpRail(tester, const Size(800, 400));
 

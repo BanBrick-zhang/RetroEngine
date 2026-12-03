@@ -203,6 +203,8 @@ class _LibraryScreenState extends State<LibraryScreen>
     FavoritesService.instance.addListener(_onFavoritesChanged);
     LibraryController.instance.addListener(_onLibraryChanged);
     GamepadBindingService.instance.addListener(_onBindingsChanged);
+    // 设置页切换「背景随卡片同人图变化」后，回到主界面立即按新开关重算背景。
+    AppTheme.carouselBackdropFollow.addListener(_scheduleBackdropSync);
     _loadBindings();
     _loadCategoryVisibility();
     _loadViewMode();
@@ -955,6 +957,7 @@ class _LibraryScreenState extends State<LibraryScreen>
     FavoritesService.instance.removeListener(_onFavoritesChanged);
     LibraryController.instance.removeListener(_onLibraryChanged);
     GamepadBindingService.instance.removeListener(_onBindingsChanged);
+    AppTheme.carouselBackdropFollow.removeListener(_scheduleBackdropSync);
     // 离开主界面时把轮播同人图背景收回去，避免影响其他页面。
     AppTheme.carouselBackdrop.value = null;
     _gamepadFocus.dispose();
@@ -1440,7 +1443,9 @@ class _LibraryScreenState extends State<LibraryScreen>
   /// 轮播视图下背景跟随中间卡片：取当前页游戏的同人图，其余情况清空。
   void _syncBackdropWithView() {
     String? path;
-    if (_status == _LibraryStatus.ready &&
+    // 设置里关掉「背景随卡片同人图变化」后一律清空，回落到用户背景 / 默认背景。
+    if (AppTheme.carouselBackdropFollow.value &&
+        _status == _LibraryStatus.ready &&
         _platforms.isNotEmpty &&
         _canUseCarousel) {
       final games = _visibleGames();
@@ -1880,16 +1885,16 @@ class _LibraryScreenState extends State<LibraryScreen>
     final count = _sideMenuActions.length + _sideMenuFooterActions.length;
 
     Widget item(SideMenuAction action, double size) {
-      final color = action.id == 'settings'
-          ? AppTheme.accent
-          : AppTheme.textSecondary;
+      // 所有入口（含底部的「设置」「关于」）统一用同一个前景色：
+      // 之前「设置」单独套强调色，在侧栏里看起来偏浅，与其他图标不成套。
+      final Color foreground = AppTheme.textSecondary;
       return IconButton(
         tooltip: action.label,
         // Material 3 下 IconButton 会按主题把点击区撑到至少 48 高，
         // 七个入口在矮屏就放不下；这里固定尺寸并关掉 tap target 外扩，
         // 尺寸完全由外层按剩余高度均分决定。
         style: IconButton.styleFrom(
-          foregroundColor: color,
+          foregroundColor: foreground,
           minimumSize: const Size(0, 0),
           fixedSize: Size(42, size),
           padding: EdgeInsets.zero,

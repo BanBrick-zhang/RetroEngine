@@ -15,29 +15,62 @@ void main() {
     SharedPreferences.setMockInitialValues(<String, Object>{});
   });
 
-  test('导出内容包含设置与格式版本，且不含账号 / 密码 / 库路径', () async {
+  test('导出内容包含设置与账号 / 服务信息，但不含密码与库路径', () async {
     await PreferencesService.setThemeMode('dark');
     await PreferencesService.setFontScale(1.2);
     await PreferencesService.setSsUsername('someone');
     await PreferencesService.setSsDevId('dev');
+    await PreferencesService.setWebdavUrl('https://dav.example.com');
+    await PreferencesService.setWebdavUsername('dav-user');
     await PreferencesService.setLibraryPath('/sdcard/RetroEngine');
 
     final exported = await SettingsBackupService.exportJson();
     final decoded = jsonDecode(exported) as Map<String, dynamic>;
     final settings = decoded['settings'] as Map<String, dynamic>;
+    final credentials = decoded['credentials'] as Map<String, dynamic>;
 
     expect(decoded['app'], 'RetroEngine');
     expect(decoded['format'], SettingsBackupService.formatVersion);
     expect(settings['theme_mode'], 'dark');
     expect(settings['font_scale'], 1.2);
 
-    final joined = settings.keys.join(',');
-    expect(joined, isNot(contains('ss_password')));
-    expect(joined, isNot(contains('ss_dev_password')));
-    expect(joined, isNot(contains('library_path')));
-    expect(joined, isNot(contains('cloud_webdav_password')));
-    // 导出文本里也不应出现密码明文。
+    // 账号 / 翻译 Key / WebDAV 信息单独放在 credentials 段。
+    expect(credentials['ss_username'], 'someone');
+    expect(credentials['ss_dev_id'], 'dev');
+    expect(credentials['cloud_webdav_url'], 'https://dav.example.com');
+    expect(credentials['cloud_webdav_user'], 'dav-user');
+
+    // 库路径属于设备数据，仍然不导出。
+    expect(settings.keys.join(','), isNot(contains('library_path')));
+    expect(credentials.keys.join(','), isNot(contains('library_path')));
+    // 导出文本里不应出现密码明文。
     expect(exported, isNot(contains('secret')));
+  });
+
+  test('导入备份时一并写入账号与 WebDAV 信息', () async {
+    final applied = await SettingsBackupService.importJson(
+      jsonEncode(<String, dynamic>{
+        'app': 'RetroEngine',
+        'format': 2,
+        'settings': <String, dynamic>{'font_scale': 1.1},
+        'credentials': <String, dynamic>{
+          'ss_username': 'someone',
+          'ss_dev_id': 'dev-1',
+          'cloud_webdav_url': 'https://dav.example.com',
+          'cloud_webdav_user': 'dav-user',
+          'cloud_webdav_root': 'RetroEngine/backup',
+          // 空值保留设备上已有的配置，不算一次写入。
+          'ss_password': '',
+        },
+      }),
+    );
+    expect(applied, 6);
+
+    expect(await PreferencesService.ssUsername, 'someone');
+    expect(await PreferencesService.ssDevId, 'dev-1');
+    expect(await PreferencesService.webdavUrl, 'https://dav.example.com');
+    expect(await PreferencesService.webdavUsername, 'dav-user');
+    expect(await PreferencesService.webdavRoot, 'RetroEngine/backup');
   });
 
   test('导入后设置立即生效（设置返回生效）', () async {

@@ -57,6 +57,12 @@ void main() async {
   AppTheme.backgroundBlur.value = await PreferencesService.backgroundImageBlur;
   // 详情页同人图背景的模糊度同样在首帧前就绪，进入详情页不再闪一下。
   AppTheme.detailBlur.value = await PreferencesService.gameDetailBlur;
+  // 详情页是否用同人图铺底：首帧前就绪，关闭时不会先进页面再消失。
+  AppTheme.detailFanartBackdrop.value =
+      await PreferencesService.gameDetailFanartBackdrop;
+  // 轮播背景是否跟随同人图：首帧前就绪，关闭时启动后不会先跟随再回退。
+  AppTheme.carouselBackdropFollow.value =
+      await PreferencesService.carouselFollowBackdrop;
   // 右侧后台任务进度条是否显示，首帧前就绪，避免开局闪一下。
   AppTheme.scrapeRail.value = await PreferencesService.scrapeRailVisible;
   // 明暗模式 / 主题色同样要在首帧前应用，避免启动时闪一帧浅色。

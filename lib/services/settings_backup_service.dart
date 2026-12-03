@@ -13,13 +13,16 @@ import 'version_service.dart';
 
 /// 设置导入 / 导出 / 恢复默认。
 ///
-/// 只处理 [PreferencesService.exportableKeys] 中列出的「外观与行为」偏好，
-/// 账号凭据、WebDAV 密码、库路径等设备相关内容一律不导出，避免泄密与
-/// 换设备后路径失效。
+/// `settings` 部分是 [PreferencesService.exportableKeys] 里的「外观与行为」
+/// 偏好；`credentials` 部分单独打包 ScreenScraper 账号、翻译 Key 与 WebDAV
+/// 服务器信息（密码存放在安全存储中，需要专门读写）。库路径、游戏库内容、
+/// 收藏与游玩统计等设备相关数据仍然不导出。
 class SettingsBackupService {
   SettingsBackupService._();
 
-  static const int formatVersion = 1;
+  /// 2：新增 `credentials` 段（账号 / 翻译 Key / WebDAV）。
+  /// 导入向下兼容，1 格式的备份缺少该段时照常可用。
+  static const int formatVersion = 2;
 
   /// 导出为可直接写入文件的 JSON 文本。
   static Future<String> exportJson() async {
@@ -35,6 +38,7 @@ class SettingsBackupService {
       'exportedAt': DateTime.now().toIso8601String(),
       'version': await VersionService.load(),
       'settings': values,
+      'credentials': await PreferencesService.exportCredentials(),
     });
   }
 
@@ -91,6 +95,10 @@ class SettingsBackupService {
       final ok = await _write(prefs, key, value);
       if (ok) applied++;
     }
+    final credentials = decoded['credentials'];
+    if (credentials is Map) {
+      applied += await PreferencesService.importCredentials(credentials);
+    }
     await _reloadLiveState();
     return applied;
   }
@@ -145,6 +153,9 @@ class SettingsBackupService {
     await GamepadBindingService.instance.load(force: true);
     // 右侧后台任务进度条的显示开关也由主界面直接监听，同步刷新。
     AppTheme.scrapeRail.value = await PreferencesService.scrapeRailVisible;
+    // 轮播背景跟随开关同样是全局状态，导入 / 恢复默认后立即生效。
+    AppTheme.carouselBackdropFollow.value =
+        await PreferencesService.carouselFollowBackdrop;
   }
 
   /// 应用私有文档目录：Android 上形如
