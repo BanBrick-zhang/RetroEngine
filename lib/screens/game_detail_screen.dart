@@ -678,16 +678,6 @@ class _GameDetailScreenState extends State<GameDetailScreen>
     AppToast.show(context, message, icon: Icons.copy_all_outlined);
   }
 
-  /// 一键复制本游戏的启动诊断信息（不启动游戏）。
-  Future<void> _copyLaunchDiagnostics() async {
-    final config = await EmulatorService.instance.resolveConfig(
-      platformName: _platform.platform,
-      override: _override,
-    );
-    final diagnostics = await _runPreflight(config);
-    await _copyText('游戏：${_game.name}\n${diagnostics.toText()}', '诊断信息已复制');
-  }
-
   /// 切换通关标记；通关记录会随账号备份同步到云端。
   Future<void> _toggleCompleted() async {
     final key = PlaytimeService.gameKeyOf(_platform, _game);
@@ -786,7 +776,99 @@ class _GameDetailScreenState extends State<GameDetailScreen>
     }
   }
 
-  /// 溢出菜单：存档同步、映射、诊断与编辑等低频操作收进这里。
+  /// 顶栏的云存档按钮：云图标 + 最近同步时间，紧挨「更多操作」左侧。
+  ///
+  /// 以前云同步时间单独占一张卡片、同步入口又藏在菜单里，两处离得远；
+  /// 合并成按钮后，点同步前就能直接看到云端与本地的时间。
+  Widget _cloudSyncAction(bool overImage) {
+    final foreground = overImage ? Colors.white : AppTheme.accent;
+    final labelColor = overImage ? Colors.white : AppTheme.textSecondary;
+    return Tooltip(
+      message:
+          '同步本游戏存档\n'
+          '云端：${_saveTimeText(_cloudSyncMs)}\n'
+          '本地：${_saveTimeText(_localSaveTime?.millisecondsSinceEpoch)}',
+      child: InkWell(
+        onTap: _syncing ? null : _syncSaves,
+        borderRadius: BorderRadius.circular(20),
+        child: Container(
+          constraints: const BoxConstraints(maxWidth: 92),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          decoration: BoxDecoration(
+            color: overImage
+                ? Colors.black.withValues(alpha: 0.34)
+                : AppTheme.subtleFill,
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(
+              color: overImage
+                  ? Colors.white.withValues(alpha: 0.22)
+                  : AppTheme.border,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (_syncing)
+                SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 1.8,
+                    color: foreground,
+                  ),
+                )
+              else
+                Icon(Icons.cloud_sync_outlined, size: 17, color: foreground),
+              const SizedBox(width: 4),
+              Flexible(
+                child: Text(
+                  _cloudSyncLabel,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: labelColor,
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w600,
+                    shadows: overImage
+                        ? const <Shadow>[
+                            Shadow(color: Color(0x99000000), blurRadius: 6),
+                          ]
+                        : null,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 顶栏药丸里的短标签：今天 / 昨天 / M-D / 未同步。
+  String get _cloudSyncLabel {
+    final ms = _cloudSyncMs;
+    if (ms == null) return '未同步';
+    final time = DateTime.fromMillisecondsSinceEpoch(ms);
+    final now = DateTime.now();
+    final diff = DateTime(
+      now.year,
+      now.month,
+      now.day,
+    ).difference(DateTime(time.year, time.month, time.day)).inDays;
+    if (diff == 0) return '今天';
+    if (diff == 1) return '昨天';
+    return '${time.month}-${time.day}';
+  }
+
+  static String _saveTimeText(int? ms) {
+    if (ms == null) return '无记录';
+    final t = DateTime.fromMillisecondsSinceEpoch(ms);
+    String two(int n) => n.toString().padLeft(2, '0');
+    return '${t.year}-${two(t.month)}-${two(t.day)} '
+        '${two(t.hour)}:${two(t.minute)}';
+  }
+
+  /// 溢出菜单：存档映射、诊断与编辑等低频操作收进这里。
   Widget _moreActionMenu(bool overImage) {
     return PopupMenuButton<_DetailAction>(
       tooltip: '更多操作',
@@ -801,21 +883,8 @@ class _GameDetailScreenState extends State<GameDetailScreen>
       itemBuilder: (context) {
         return <PopupMenuEntry<_DetailAction>>[
           PopupMenuItem<_DetailAction>(
-            value: _DetailAction.sync,
-            enabled: !_syncing,
-            child: _menuRow(
-              Icons.cloud_sync_outlined,
-              _syncing ? '正在同步存档…' : '同步本游戏存档',
-            ),
-          ),
-          PopupMenuItem<_DetailAction>(
             value: _DetailAction.binding,
             child: _menuRow(Icons.rule_folder_outlined, '存档映射…'),
-          ),
-          const PopupMenuDivider(),
-          PopupMenuItem<_DetailAction>(
-            value: _DetailAction.diagnostics,
-            child: _menuRow(Icons.copy_all_outlined, '复制启动诊断'),
           ),
           PopupMenuItem<_DetailAction>(
             value: _DetailAction.edit,
@@ -838,17 +907,11 @@ class _GameDetailScreenState extends State<GameDetailScreen>
 
   Future<void> _handleDetailAction(_DetailAction action) async {
     switch (action) {
-      case _DetailAction.sync:
-        await _syncSaves();
-        break;
       case _DetailAction.binding:
         await _openSaveBinding();
         break;
       case _DetailAction.edit:
         await _openEditor();
-        break;
-      case _DetailAction.diagnostics:
-        await _copyLaunchDiagnostics();
         break;
     }
   }
@@ -945,11 +1008,15 @@ class _GameDetailScreenState extends State<GameDetailScreen>
     );
   }
 
-  /// 存档时间卡片：云同步时间与本地存档修改时间。
+  /// 本地存档时间卡片。
   ///
-  /// 游玩统计（累计时长 / 启动次数 / 最近游玩）已上移到顶部标题行右侧。
-  Widget _saveTimesCard() =>
-      SaveTimesCard(cloudSyncMs: _cloudSyncMs, localSaveTime: _localSaveTime);
+  /// 云同步时间已上移到顶栏的同步按钮旁；游玩统计（累计时长 / 启动次数 /
+  /// 最近游玩）在标题行右侧，这里只保留本地存档修改时间。
+  Widget _saveTimesCard() => SaveTimesCard(
+    cloudSyncMs: _cloudSyncMs,
+    localSaveTime: _localSaveTime,
+    showCloud: false,
+  );
 
   /// 顶部标题行右侧的游玩统计：累计时长 / 启动次数 / 最近游玩。
   ///
@@ -1228,15 +1295,16 @@ class _GameDetailScreenState extends State<GameDetailScreen>
                     ],
                   ),
                 ),
-                // 启动入口只保留信息栏里的主按钮；收藏 / 通关 / 同步 / 编辑
-                // 收进右侧溢出菜单，避免窄屏顶栏被图标挤满。
-                actions: [_moreActionMenu(overImage), const SizedBox(width: 4)],
-              ),
-              body: Stack(
-                children: [
-                  Positioned.fill(child: _carouselBody()),
+                // 启动入口只保留信息栏里的主按钮；收藏 / 通关 / 映射 / 编辑收进右侧
+                // 溢出菜单。云存档同步提到菜单左侧的图标按钮上，点一次即同步当前
+                // 游戏，不必再展开菜单。
+                actions: [
+                  _cloudSyncAction(overImage),
+                  _moreActionMenu(overImage),
+                  const SizedBox(width: 4),
                 ],
               ),
+              body: Stack(children: [Positioned.fill(child: _carouselBody())]),
             ),
           ],
         ),
@@ -1805,9 +1873,9 @@ class _MediaPage extends StatelessWidget {
 
 /// 详情页溢出菜单中的操作。
 ///
-/// `diagnostics` 原本是信息栏里的「复制诊断」按钮，信息栏精简后移到菜单，
-/// 仍可在不启动游戏的情况下复制启动检查结果。
-enum _DetailAction { sync, binding, edit, diagnostics }
+/// 存档同步已提到顶栏图标按钮；「复制启动诊断」移到
+/// 设置 → 高级 → 启动诊断，可对最近启动过的游戏复制诊断信息。
+enum _DetailAction { binding, edit }
 
 /// 标题行右侧的一项统计：图标 + 紧凑数值，完整说明放在 Tooltip 里。
 class _HeaderStat extends StatelessWidget {
@@ -1842,7 +1910,9 @@ class _HeaderStat extends StatelessWidget {
             fontSize: 11.5,
             fontWeight: FontWeight.w600,
             shadows: overImage
-                ? const <Shadow>[Shadow(color: Color(0x99000000), blurRadius: 6)]
+                ? const <Shadow>[
+                    Shadow(color: Color(0x99000000), blurRadius: 6),
+                  ]
                 : null,
           ),
         ),
@@ -1856,9 +1926,7 @@ class _HeaderStat extends StatelessWidget {
               decoration: BoxDecoration(
                 color: Colors.black.withValues(alpha: 0.34),
                 borderRadius: BorderRadius.circular(20),
-                border: Border.all(
-                  color: Colors.white.withValues(alpha: 0.22),
-                ),
+                border: Border.all(color: Colors.white.withValues(alpha: 0.22)),
               ),
               child: content,
             )

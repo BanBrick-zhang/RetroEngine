@@ -190,7 +190,10 @@ class PlatformSlice {
 class PlatformDonut extends StatelessWidget {
   final List<PlatformSlice> slices;
 
-  const PlatformDonut({super.key, required this.slices});
+  /// 紧凑模式：环图缩小、图例放到环图下方，适合和日历并排占半行。
+  final bool compact;
+
+  const PlatformDonut({super.key, required this.slices, this.compact = false});
 
   static const List<Color> palette = <Color>[
     Color(0xFF6C8CFF),
@@ -220,11 +223,16 @@ class PlatformDonut extends StatelessWidget {
       );
     }
 
+    final chartSize = compact ? 96.0 : 138.0;
     final chart = SizedBox(
-      width: 138,
-      height: 138,
+      width: chartSize,
+      height: chartSize,
       child: CustomPaint(
-        painter: _DonutPainter(slices: slices, total: total),
+        painter: _DonutPainter(
+          slices: slices,
+          total: total,
+          stroke: compact ? 11 : 15,
+        ),
         child: Center(
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -233,13 +241,16 @@ class PlatformDonut extends StatelessWidget {
                 '${slices.length}',
                 style: TextStyle(
                   color: AppTheme.textPrimary,
-                  fontSize: 22,
+                  fontSize: compact ? 17 : 22,
                   fontWeight: FontWeight.w700,
                 ),
               ),
               Text(
                 '个平台',
-                style: TextStyle(color: AppTheme.textSecondary, fontSize: 10),
+                style: TextStyle(
+                  color: AppTheme.textSecondary,
+                  fontSize: compact ? 9 : 10,
+                ),
               ),
             ],
           ),
@@ -253,18 +264,18 @@ class PlatformDonut extends StatelessWidget {
       children: [
         for (final slice in slices)
           Padding(
-            padding: const EdgeInsets.symmetric(vertical: 3),
+            padding: EdgeInsets.symmetric(vertical: compact ? 1.5 : 3),
             child: Row(
               children: [
                 Container(
-                  width: 8,
-                  height: 8,
+                  width: compact ? 6 : 8,
+                  height: compact ? 6 : 8,
                   decoration: BoxDecoration(
                     color: slice.color,
                     shape: BoxShape.circle,
                   ),
                 ),
-                const SizedBox(width: 8),
+                SizedBox(width: compact ? 5 : 8),
                 Expanded(
                   child: Text(
                     slice.label,
@@ -272,16 +283,16 @@ class PlatformDonut extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       color: AppTheme.textPrimary,
-                      fontSize: 12,
+                      fontSize: compact ? 10 : 12,
                     ),
                   ),
                 ),
-                const SizedBox(width: 8),
+                SizedBox(width: compact ? 4 : 8),
                 Text(
                   '${(slice.seconds / total * 100).round()}%',
                   style: TextStyle(
                     color: AppTheme.textSecondary,
-                    fontSize: 11,
+                    fontSize: compact ? 9.5 : 11,
                     fontFeatures: const [FontFeature.tabularFigures()],
                   ),
                 ),
@@ -290,6 +301,18 @@ class PlatformDonut extends StatelessWidget {
           ),
       ],
     );
+
+    if (compact) {
+      // 半行宽度容不下「环图 + 图例」横排，统一改成上下结构。
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Center(child: chart),
+          const SizedBox(height: 10),
+          legend,
+        ],
+      );
+    }
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -302,13 +325,7 @@ class PlatformDonut extends StatelessWidget {
             ],
           );
         }
-        return Column(
-          children: [
-            chart,
-            const SizedBox(height: 14),
-            legend,
-          ],
-        );
+        return Column(children: [chart, const SizedBox(height: 14), legend]);
       },
     );
   }
@@ -317,15 +334,15 @@ class PlatformDonut extends StatelessWidget {
 class _DonutPainter extends CustomPainter {
   final List<PlatformSlice> slices;
   final int total;
+  final double stroke;
 
-  _DonutPainter({required this.slices, required this.total});
+  _DonutPainter({required this.slices, required this.total, this.stroke = 15});
 
   @override
   void paint(Canvas canvas, Size size) {
     final center = Offset(size.width / 2, size.height / 2);
-    final radius = math.min(size.width, size.height) / 2 - 10;
+    final radius = math.min(size.width, size.height) / 2 - stroke * 0.7;
     final rect = Rect.fromCircle(center: center, radius: radius);
-    const stroke = 15.0;
 
     final track = Paint()
       ..style = PaintingStyle.stroke
@@ -355,6 +372,7 @@ class _DonutPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _DonutPainter oldDelegate) =>
       oldDelegate.total != total ||
+      oldDelegate.stroke != stroke ||
       oldDelegate.slices.length != slices.length ||
       _signature(oldDelegate.slices) != _signature(slices);
 
@@ -367,10 +385,14 @@ class ActivityHeatmap extends StatelessWidget {
   final Map<DateTime, int> secondsByDay;
   final ValueChanged<DateTime>? onTapDay;
 
+  /// 紧凑模式：与平台分布并排显示时压缩列数与说明文字。
+  final bool compact;
+
   const ActivityHeatmap({
     super.key,
     required this.secondsByDay,
     this.onTapDay,
+    this.compact = false,
   });
 
   @override
@@ -380,13 +402,18 @@ class ActivityHeatmap extends StatelessWidget {
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        // 450 宽时约 26 列（半年），窄屏至少保留 10 列。
-        final weeks = ((constraints.maxWidth - 20) / 15).floor().clamp(8, 26);
+        // 450 宽时约 26 列（半年）；并排显示只剩半行宽度，至少保留 6 列。
+        final minWeeks = compact ? 6 : 10;
+        final weeks = ((constraints.maxWidth - 20) / 15).floor().clamp(
+          minWeeks,
+          26,
+        );
+        // 扣掉左侧星期标签和列间距后，把剩余宽度均分给单元格。
         final cell = math.min(
           18.0,
           math.max(
-            9.0,
-            (constraints.maxWidth - 18 - (weeks - 1) * 3) / weeks,
+            compact ? 7.0 : 9.0,
+            (constraints.maxWidth - 18 - weeks * 3) / weeks,
           ),
         );
         // 从本周往回推 weeks-1 周，再把起点对齐到周一。
@@ -490,10 +517,7 @@ class ActivityHeatmap extends StatelessWidget {
               children: [
                 Text(
                   '少',
-                  style: TextStyle(
-                    color: AppTheme.textSecondary,
-                    fontSize: 9,
-                  ),
+                  style: TextStyle(color: AppTheme.textSecondary, fontSize: 9),
                 ),
                 for (final alpha in const [0.28, 0.5, 0.72, 1.0])
                   Container(
@@ -507,10 +531,7 @@ class ActivityHeatmap extends StatelessWidget {
                   ),
                 Text(
                   '多',
-                  style: TextStyle(
-                    color: AppTheme.textSecondary,
-                    fontSize: 9,
-                  ),
+                  style: TextStyle(color: AppTheme.textSecondary, fontSize: 9),
                 ),
               ],
             ),

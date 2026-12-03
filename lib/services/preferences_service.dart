@@ -192,6 +192,12 @@ class PreferencesService {
   /// 设置（收藏 / 分类 / 界面 / 模拟器）最近一次同步时间。
   static const _profileSyncMs = 'profile_sync_ms';
 
+  /// 本机设置最近一次真正被改动的时间（毫秒时间戳）。
+  ///
+  /// 与 [_profileSyncMs] 配合判断「谁更新」：两端都自上次同步后改过时，
+  /// 用这两个时间戳决定自动同步采用哪一端，而不是无条件让云端覆盖本机。
+  static const _profileLocalChangeMs = 'profile_local_change_ms';
+
   /// 参与同步的设置范围（逗号分隔的 scope 名）。
   static const _profileSyncScopes = 'profile_sync_scopes';
 
@@ -757,10 +763,7 @@ class PreferencesService {
   static Future<int> get playtimeMinSessionSeconds async =>
       _intOf(await _prefs, _playtimeMinSessionSeconds) ?? 5;
   static Future<void> setPlaytimeMinSessionSeconds(int value) async =>
-      (await _prefs).setInt(
-        _playtimeMinSessionSeconds,
-        value.clamp(0, 600),
-      );
+      (await _prefs).setInt(_playtimeMinSessionSeconds, value.clamp(0, 600));
 
   /// 单次会话的计时上限（分钟，默认 8 小时）。
   static Future<int> get playtimeMaxSessionMinutes async =>
@@ -852,6 +855,18 @@ class PreferencesService {
     }
   }
 
+  /// 本机设置最近一次改动时间（毫秒时间戳，从未改动过时为 null）。
+  static Future<int?> get profileLocalChangeMs async =>
+      _intOf(await _prefs, _profileLocalChangeMs);
+  static Future<void> setProfileLocalChangeMs(int? value) async {
+    final prefs = await _prefs;
+    if (value == null) {
+      await prefs.remove(_profileLocalChangeMs);
+    } else {
+      await prefs.setInt(_profileLocalChangeMs, value);
+    }
+  }
+
   /// 参与同步的设置范围（scope 名列表）。
   static Future<List<String>?> get profileSyncScopes async =>
       (await _prefs).getStringList(_profileSyncScopes);
@@ -932,14 +947,14 @@ class PreferencesService {
 
   static Future<void> addProfileForgottenDevice(String deviceId) async {
     final prefs = await _prefs;
-    final current =
-        prefs.getStringList(_profileForgottenDevices) ?? <String>[];
+    final current = prefs.getStringList(_profileForgottenDevices) ?? <String>[];
     if (current.contains(deviceId)) return;
     await prefs.setStringList(_profileForgottenDevices, <String>[
       ...current,
       deviceId,
     ]);
   }
+
   static Future<void> setProfilePendingAuto(bool value) async =>
       (await _prefs).setBool(_profilePendingAuto, value);
 

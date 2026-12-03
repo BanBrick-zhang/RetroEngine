@@ -98,6 +98,14 @@ class _AccountScreenState extends State<AccountScreen> {
     if (username != null && username.isNotEmpty) {
       await _refreshCloud(silent: true);
       await _refreshSync(silent: true);
+      // 进入账号页时主动比对一次云端：本机没有改动也要能拉到其它设备的新设置。
+      final result = await ProfileSyncService.instance.autoSyncIfNeeded(
+        reason: 'account_open',
+      );
+      if (result != null && mounted) {
+        await _refreshSync(silent: true);
+        await _refreshCloud(silent: true);
+      }
     }
   }
 
@@ -557,9 +565,18 @@ class _AccountScreenState extends State<AccountScreen> {
     setState(() => _autoSync = value);
     await PreferencesService.setProfileAutoSync(value);
     if (value) {
-      // 打开后立刻补一次，避免之前关掉自动同步时留下的改动一直挂着。
-      unawaited(ProfileSyncService.instance.flush(reason: 'auto'));
+      // 打开后立刻补一次：先推本机未上传的改动，再比对云端差异。
+      unawaited(_syncNow());
     }
+  }
+
+  /// 手动打开自动同步后立即跑一轮「推送 + 比对」，不必等下一次定时触发。
+  Future<void> _syncNow() async {
+    await ProfileSyncService.instance.flush(reason: 'auto');
+    final result = await ProfileSyncService.instance.autoSyncIfNeeded(
+      reason: 'auto_enabled',
+    );
+    if (result != null && mounted) await _refreshSync(silent: true);
   }
 
   Future<void> _setWifiOnly(bool value) async {
@@ -612,8 +629,6 @@ class _AccountScreenState extends State<AccountScreen> {
                         _conflictsCard(),
                       ],
                     ],
-                    const SizedBox(height: 16),
-                    _infoCard(),
                   ],
                 ),
         ),
@@ -633,9 +648,9 @@ class _AccountScreenState extends State<AccountScreen> {
               SizedBox(width: 8),
               Text(
                 '登录账号',
-                  style: TextStyle(
-                      color: AppTheme.textPrimary,
-                      fontSize: 16,
+                style: TextStyle(
+                  color: AppTheme.textPrimary,
+                  fontSize: 16,
                   fontWeight: FontWeight.w700,
                 ),
               ),
@@ -750,11 +765,11 @@ class _AccountScreenState extends State<AccountScreen> {
                   children: [
                     Text(
                       _username ?? '',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                            color: AppTheme.textPrimary,
-                            fontSize: 15,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: AppTheme.textPrimary,
+                        fontSize: 15,
                         fontWeight: FontWeight.w700,
                       ),
                     ),
@@ -780,10 +795,7 @@ class _AccountScreenState extends State<AccountScreen> {
             spacing: 26,
             runSpacing: 10,
             children: [
-              _cloudStat(
-                '云端游戏',
-                cloud == null ? '—' : '${cloud.gameCount} 款',
-              ),
+              _cloudStat('云端游戏', cloud == null ? '—' : '${cloud.gameCount} 款'),
               _cloudStat(
                 '已通关',
                 cloud == null ? '—' : '${cloud.completedCount} 款',
@@ -1048,9 +1060,11 @@ class _AccountScreenState extends State<AccountScreen> {
             ),
           ),
           subtitle: Text(
-            _hasLocalChanges ? '存在尚未上传的本机改动' : '改动后约 4 秒自动合并到云端',
+            _hasLocalChanges ? '存在尚未上传的本机改动' : '改动 4 秒后自动上传，启动 / 回前台时比对云端差异',
             style: TextStyle(
-              color: _hasLocalChanges ? AppTheme.warning : AppTheme.textSecondary,
+              color: _hasLocalChanges
+                  ? AppTheme.warning
+                  : AppTheme.textSecondary,
               fontSize: 10.5,
             ),
           ),
@@ -1071,10 +1085,7 @@ class _AccountScreenState extends State<AccountScreen> {
             ),
             subtitle: Text(
               '关闭后使用蜂窝网络也会自动同步',
-              style: TextStyle(
-                color: AppTheme.textSecondary,
-                fontSize: 10.5,
-              ),
+              style: TextStyle(color: AppTheme.textSecondary, fontSize: 10.5),
             ),
           ),
       ],
@@ -1114,7 +1125,11 @@ class _AccountScreenState extends State<AccountScreen> {
               padding: const EdgeInsets.symmetric(vertical: 4),
               child: Row(
                 children: [
-                  Icon(Icons.difference_outlined, size: 14, color: AppTheme.accent),
+                  Icon(
+                    Icons.difference_outlined,
+                    size: 14,
+                    color: AppTheme.accent,
+                  ),
                   const SizedBox(width: 6),
                   Text(
                     '合并前有 ${items.length} 处差异',
@@ -1162,7 +1177,8 @@ class _AccountScreenState extends State<AccountScreen> {
     final details = <String>[
       ...report.changes.map((item) => item.compactLine),
       ...report.conflicts.map(
-        (item) => '${item.key}：${item.localValue} / ${item.remoteValue}（${_resolutionLabel(item.resolution)}）',
+        (item) =>
+            '${item.key}：${item.localValue} / ${item.remoteValue}（${_resolutionLabel(item.resolution)}）',
       ),
     ];
     return Column(
@@ -1176,10 +1192,7 @@ class _AccountScreenState extends State<AccountScreen> {
             Expanded(
               child: Text(
                 '上次同步 ${_formatTime(report.at)} · ${report.reasonLabel}',
-                style: TextStyle(
-                  color: AppTheme.textSecondary,
-                  fontSize: 11,
-                ),
+                style: TextStyle(color: AppTheme.textSecondary, fontSize: 11),
               ),
             ),
             if (details.isNotEmpty)
@@ -1494,7 +1507,7 @@ class _AccountScreenState extends State<AccountScreen> {
                             device.lastSyncMs <= 0
                                 ? '从未同步'
                                 : '最后同步：${_formatTime(DateTime.fromMillisecondsSinceEpoch(device.lastSyncMs))}'
-                                    '${device.appVersion.isEmpty ? "" : " · v${device.appVersion}"}',
+                                      '${device.appVersion.isEmpty ? "" : " · v${device.appVersion}"}',
                             style: TextStyle(
                               color: AppTheme.textSecondary,
                               fontSize: 10.5,
@@ -1569,11 +1582,7 @@ class _AccountScreenState extends State<AccountScreen> {
       );
       if (!mounted) return;
       setState(() => _devices = registry.sorted);
-      AppToast.show(
-        context,
-        '设备名称已更新',
-        icon: Icons.drive_file_rename_outline,
-      );
+      AppToast.show(context, '设备名称已更新', icon: Icons.drive_file_rename_outline);
     } on WebDavException catch (e) {
       if (!mounted) return;
       AppToast.show(context, e.message, icon: Icons.error_outline);
@@ -1611,9 +1620,7 @@ class _AccountScreenState extends State<AccountScreen> {
     final scopesBefore = _syncBusy;
     setState(() => _syncBusy = true);
     try {
-      final dropped = await ProfileSyncService.instance.forgetDevice(
-        device.id,
-      );
+      final dropped = await ProfileSyncService.instance.forgetDevice(device.id);
       if (!mounted) return;
       AppToast.show(
         context,
@@ -1731,40 +1738,6 @@ class _AccountScreenState extends State<AccountScreen> {
 
   String _scopeLabel(String scopeId) =>
       syncScopeFromId(scopeId)?.label ?? scopeId;
-
-  Widget _infoCard() {
-    return GlassCard(
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            '账户数据包含',
-              style: TextStyle(
-                  color: AppTheme.textPrimary,
-                  fontSize: 13,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-          SizedBox(height: 8),
-          Text(
-            '· 所有游戏的游玩历史与累计游玩时长\n'
-            '· 启动次数、最近游玩时间、已通关的游戏与通关日期\n'
-            '· 收藏、分类显隐、界面设置、模拟器配置（按上方的同步范围）\n'
-            '· 已同步设备列表与最后同步时间\n\n'
-            '游玩数据保存在 accounts/<用户名>/account.json，'
-            '设置保存在同一目录的 profile.json，设备列表保存在 devices.json。\n'
-            '这些数据与云存档（WebDAV 同步目录）互相独立，退出账号不会清空云存档密码。',
-            style: TextStyle(
-              color: AppTheme.textSecondary,
-              fontSize: 11.5,
-              height: 1.7,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
 
   String _formatTime(DateTime t) {
     String two(int n) => n.toString().padLeft(2, '0');

@@ -87,7 +87,15 @@ Future<void> _warmUp() async {
   await PlaytimeService.instance.recoverInterruptedSession();
   // 账号设置自动同步：挂上本机变更监听，并补上一次没推成功的改动。
   ProfileSyncService.instance.startAutoSync();
-  unawaited(ProfileSyncService.instance.flush(reason: 'resume'));
+  unawaited(_syncWithCloud());
+}
+
+/// 启动 / 回到前台时的两级同步：先补推本机未上传改动，再拉取云端比对差异。
+///
+/// 串行执行是必要的——两步共用同一个「同步中」互斥标记，并发会让后者直接退出。
+Future<void> _syncWithCloud() async {
+  await ProfileSyncService.instance.flush(reason: 'resume');
+  await ProfileSyncService.instance.autoSyncIfNeeded(reason: 'resume_check');
 }
 
 class RetroEngineApp extends StatefulWidget {
@@ -188,8 +196,8 @@ class _RetroEngineAppState extends State<RetroEngineApp>
           const Duration(milliseconds: 300),
           _recheckPermission,
         );
-        // 回到前台时补推挂着未同步的改动（上次可能因离线失败）。
-        unawaited(ProfileSyncService.instance.flush(reason: 'resume'));
+        // 回到前台：补推未同步的改动，并拉取云端差异（其它设备可能改过设置）。
+        unawaited(_syncWithCloud());
       case AppLifecycleState.inactive:
       case AppLifecycleState.hidden:
       case AppLifecycleState.paused:

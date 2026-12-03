@@ -14,6 +14,7 @@ class SaveTimesCard extends StatelessWidget {
     super.key,
     required this.cloudSyncMs,
     required this.localSaveTime,
+    this.showCloud = true,
   });
 
   /// 最近一次云同步时间（毫秒时间戳）；null 表示尚未同步。
@@ -21,6 +22,10 @@ class SaveTimesCard extends StatelessWidget {
 
   /// 本地存档最新修改时间；null 表示没有存档。
   final DateTime? localSaveTime;
+
+  /// 是否显示「云存档」一行。详情页已把云同步时间放到顶栏同步按钮旁，
+  /// 这里就只保留本地存档时间，避免同一屏重复。
+  final bool showCloud;
 
   /// 低于该宽度改用短时间戳。
   static const double _compactBreakpoint = 252;
@@ -51,12 +56,14 @@ class SaveTimesCard extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             mainAxisSize: MainAxisSize.min,
             children: [
-              _SaveRow(
-                icon: Icons.cloud_outlined,
-                label: '云存档',
-                value: cloudLabel,
-              ),
-              const SizedBox(height: 6),
+              if (showCloud) ...[
+                _SaveRow(
+                  icon: Icons.cloud_outlined,
+                  label: '云存档',
+                  value: cloudLabel,
+                ),
+                const SizedBox(height: 6),
+              ],
               _SaveRow(
                 icon: Icons.save_outlined,
                 label: '本地存档',

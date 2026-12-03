@@ -129,6 +129,13 @@ class ProfileSyncService {
   }
 
   void _onLocalChanged() {
+    // 每次本机内容变化都记下时间：同步时用它和云端 updatedAt 比较，
+    // 决定冲突范围到底该保留本机还是云端，而不是无脑让云端覆盖。
+    unawaited(
+      PreferencesService.setProfileLocalChangeMs(
+        DateTime.now().millisecondsSinceEpoch,
+      ),
+    );
     final pending = ProfileChangeBus.instance.pending;
     if (pending.isEmpty) return;
     _dirtyScopes.addAll(pending);
@@ -214,6 +221,88 @@ class ProfileSyncService {
     if (_dirtyScopes.isEmpty && !ProfileChangeBus.instance.hasPending) {
       await PreferencesService.setProfilePendingAuto(false);
     }
+  }
+
+  /// 主动比对本机与云端：只有发现差异时才同步，并按时间戳决定优先侧。
+  ///
+  /// 启动、回到前台、进入账号页这类「本机没有新改动」的时机以前不会拉取
+  /// 云端，别的设备改过的设置就永远同步不过来。这里先拉一次远端做内容比对，
+  /// 一致则直接返回（不产生多余的上传），不一致才走合并，并由
+  /// [PreferencesService.profileLocalChangeMs] 与云端 `updatedAt` 的时间戳
+  /// 决定冲突范围保留哪一端。
+  Future<ProfileSyncResult?> autoSyncIfNeeded({
+    String reason = 'auto_check',
+  }) async {
+    if (_syncing) return null;
+    if (!await PreferencesService.profileAutoSync) return null;
+    final username = (await PreferencesService.accountUsername)?.trim() ?? '';
+    if (username.isEmpty || !await AccountService.hasWebdavConfig()) {
+      return null;
+    }
+    if (!await _networkAllowed()) return null;
+    final selected = await loadScopes();
+    if (selected.isEmpty) return null;
+
+    final ProfilePayload? remote;
+    try {
+      remote = await fetchRemote();
+    } catch (_) {
+      // 网络 / 权限异常：静默跳过，下次触发再试。
+      return null;
+    }
+
+    if (remote == null) {
+      // 云端还没有设置文件：只有本机确有内容时才上传，避免制造空文件。
+      if (!await isDirty(scopes: selected)) return null;
+      try {
+        return await sync(
+          SyncDirection.merge,
+          scopes: selected,
+          reason: reason,
+        );
+      } catch (_) {
+        return null;
+      }
+    }
+
+    final local = await collectLocal();
+    final differing = <SyncScope>{
+      for (final scope in selected)
+        if (hashFor(local, <SyncScope>{scope}) !=
+            hashFor(remote, <SyncScope>{scope}))
+          scope,
+    };
+    if (differing.isEmpty) {
+      // 内容一致（例如刚重装、同步记录丢失）：补记哈希，避免反复检查。
+      await _markSynced(username, remote, selected);
+      return null;
+    }
+    try {
+      return await sync(
+        SyncDirection.merge,
+        scopes: selected,
+        reason: reason,
+        preferLocal: await _localIsNewerThan(remote),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 判断本机内容是否比云端更新。
+  ///
+  /// 以「上次同步时间」为分界：只有一端在其后改动过，就以那一端为准；
+  /// 两端都改过时比较具体时间戳。
+  Future<bool> _localIsNewerThan(ProfilePayload? remote) async {
+    final lastSyncMs = await PreferencesService.profileSyncMs ?? 0;
+    final localMs = await PreferencesService.profileLocalChangeMs ?? 0;
+    final remoteMs = remote?.updatedAt.millisecondsSinceEpoch ?? 0;
+    final localDirty = localMs > lastSyncMs;
+    final remoteDirty = remoteMs > lastSyncMs;
+    if (localDirty != remoteDirty) return localDirty;
+    if (localMs != remoteMs) return localMs > remoteMs;
+    // 无法判断新旧时沿用原有行为：云端优先。
+    return false;
   }
 
   /// 登录成功后首次同步：拉取云端并合并，保留本机未上传的改动。
@@ -381,7 +470,8 @@ class ProfileSyncService {
   ///
   /// - [SyncDirection.pushLocal]：把本机设置上传覆盖云端；
   /// - [SyncDirection.pullRemote]：用云端设置覆盖本机；
-  /// - [SyncDirection.merge]：收藏取并集，统计按设备求和，其余范围按键合并。
+  /// - [SyncDirection.merge]：收藏取并集，统计按设备求和，其余范围按键合并；
+  ///   冲突按键、按时间戳取舍（[preferLocal] 为 null 时自动判断哪端更新）。
   ///
   /// 写入使用 ETag 条件请求：云端在读取之后被别的设备改过会返回 412，
   /// 此时重新拉取、重新合并，最多重试 [maxWriteAttempts] 次，避免后写覆盖先写。
@@ -389,6 +479,7 @@ class ProfileSyncService {
     SyncDirection direction, {
     Set<SyncScope>? scopes,
     String reason = 'manual',
+    bool? preferLocal,
   }) async {
     final username = (await PreferencesService.accountUsername) ?? '';
     if (username.trim().isEmpty) {
@@ -448,7 +539,13 @@ class ProfileSyncService {
               changes.addAll(
                 ProfileCompare(local: local, remote: base).diffItems(selected),
               );
-              target = _merge(local, base, selected, conflicts);
+              target = _merge(
+                local,
+                base,
+                selected,
+                conflicts,
+                localWins: preferLocal ?? await _localIsNewerThan(base),
+              );
             }
         }
 
@@ -484,13 +581,11 @@ class ProfileSyncService {
         }
         // 语义上与云端完全一致时不必再写一次，否则每次自动同步都会
         // 制造一个新版本，其它设备便永远认为「云端变了」。
-        final upToDate = remote != null &&
+        final upToDate =
+            remote != null &&
             hashFor(target, selected) == hashFor(remote.payload, selected);
         if (upToDate) {
-          return await complete(
-            '本机与云端已一致',
-            remotePayload: remote.payload,
-          );
+          return await complete('本机与云端已一致', remotePayload: remote.payload);
         }
 
         try {
@@ -514,8 +609,7 @@ class ProfileSyncService {
           continue;
         }
       }
-      throw lastPrecondition ??
-          const WebDavException('云端内容持续被其它设备修改，请稍后重试');
+      throw lastPrecondition ?? const WebDavException('云端内容持续被其它设备修改，请稍后重试');
     } catch (e) {
       await _writeReport(
         ProfileSyncReport(
@@ -648,8 +742,7 @@ class ProfileSyncService {
     }
   }
 
-  Future<void> clearConflicts() =>
-      PreferencesService.setProfileConflicts('');
+  Future<void> clearConflicts() => PreferencesService.setProfileConflicts('');
 
   Future<void> _appendConflicts(List<ProfileConflict> incoming) async {
     final existing = await conflicts();
@@ -706,7 +799,8 @@ class ProfileSyncService {
     );
   }
 
-  /// 智能合并：收藏取并集；分类/界面以云端为准；模拟器与游戏覆盖按 key 合并。
+  /// 智能合并：收藏取并集；统计按设备求和；分类/界面/模拟器/游戏覆盖
+  /// 按 key 比对，冲突时保留 [localWins] 指定的一端（由时间戳判定）。
   ///
   /// 冲突项全部写入 [conflicts]，让用户能看到「哪一端被保留」，
   /// 而不是静默丢弃。
@@ -714,9 +808,11 @@ class ProfileSyncService {
     ProfilePayload local,
     ProfilePayload remote,
     Set<SyncScope> scopes,
-    List<ProfileConflict> conflicts,
-  ) {
+    List<ProfileConflict> conflicts, {
+    required bool localWins,
+  }) {
     final now = DateTime.now().millisecondsSinceEpoch;
+    final keptResolution = localWins ? 'kept_local' : 'kept_remote';
     final favorites = <String>{
       ...local.favorites,
       ...remote.favorites,
@@ -743,7 +839,7 @@ class ProfileSyncService {
           key: '分类显隐',
           localValue: local.summaryFor(SyncScope.categories),
           remoteValue: remote.summaryFor(SyncScope.categories),
-          resolution: 'kept_remote',
+          resolution: keptResolution,
           atMs: now,
         ),
       );
@@ -757,25 +853,30 @@ class ProfileSyncService {
             key: field,
             localValue: _describeUi(local, field),
             remoteValue: _describeUi(remote, field),
-            resolution: 'kept_remote',
+            resolution: keptResolution,
             atMs: now,
           ),
         );
       }
     }
 
-    final emulators = <String, dynamic>{...local.emulators};
+    // 冲突的按键条目：以先到的一端为底，再用「胜出端」覆盖，
+    // 这样两端独有的 key 都不会丢，同 key 冲突则按时间戳取舍。
+    final emulators = <String, dynamic>{
+      ...(localWins ? remote.emulators : local.emulators),
+    };
     if (scopes.contains(SyncScope.emulators)) {
-      remote.emulators.forEach((key, value) {
-        final localValue = local.emulators[key];
-        if (localValue != null && !_sameJson(localValue, value)) {
+      final source = localWins ? local.emulators : remote.emulators;
+      source.forEach((key, value) {
+        final other = localWins ? remote.emulators[key] : local.emulators[key];
+        if (other != null && !_sameJson(other, value)) {
           conflicts.add(
             ProfileConflict(
               scope: SyncScope.emulators.id,
               key: key,
-              localValue: _labelOf(localValue),
-              remoteValue: _labelOf(value),
-              resolution: 'kept_remote',
+              localValue: _labelOf(local.emulators[key]),
+              remoteValue: _labelOf(remote.emulators[key]),
+              resolution: keptResolution,
               atMs: now,
             ),
           );
@@ -784,18 +885,23 @@ class ProfileSyncService {
       });
     }
 
-    final overrides = <String, dynamic>{...local.gameOverrides};
+    final overrides = <String, dynamic>{
+      ...(localWins ? remote.gameOverrides : local.gameOverrides),
+    };
     if (scopes.contains(SyncScope.gameOverrides)) {
-      remote.gameOverrides.forEach((key, value) {
-        final localValue = local.gameOverrides[key];
-        if (localValue != null && !_sameJson(localValue, value)) {
+      final source = localWins ? local.gameOverrides : remote.gameOverrides;
+      source.forEach((key, value) {
+        final other = localWins
+            ? remote.gameOverrides[key]
+            : local.gameOverrides[key];
+        if (other != null && !_sameJson(other, value)) {
           conflicts.add(
             ProfileConflict(
               scope: SyncScope.gameOverrides.id,
               key: key,
-              localValue: _labelOf(localValue),
-              remoteValue: _labelOf(value),
-              resolution: 'kept_remote',
+              localValue: _labelOf(local.gameOverrides[key]),
+              remoteValue: _labelOf(remote.gameOverrides[key]),
+              resolution: keptResolution,
               atMs: now,
             ),
           );
@@ -806,10 +912,7 @@ class ProfileSyncService {
 
     final stats = <String, dynamic>{...local.playStats};
     if (scopes.contains(SyncScope.playStats)) {
-      final keys = <String>{
-        ...local.playStats.keys,
-        ...remote.playStats.keys,
-      };
+      final keys = <String>{...local.playStats.keys, ...remote.playStats.keys};
       for (final key in keys) {
         final localValue = local.playStats[key];
         final remoteValue = remote.playStats[key];
@@ -818,7 +921,9 @@ class ProfileSyncService {
           continue;
         }
         final left = PlayStats.fromJson(Map<String, dynamic>.from(localValue));
-        final right = PlayStats.fromJson(Map<String, dynamic>.from(remoteValue));
+        final right = PlayStats.fromJson(
+          Map<String, dynamic>.from(remoteValue),
+        );
         // 逐设备取较大值再求和：A 机 10h + B 机 5h = 15h，
         // 而不是直接对总量取 max 把另一台设备的时长丢掉。
         final merged = left.mergeWith(right);
@@ -847,9 +952,11 @@ class ProfileSyncService {
           ? favorites
           : local.favorites,
       categories: scopes.contains(SyncScope.categories)
-          ? remote.categories
+          ? (localWins ? local.categories : remote.categories)
           : local.categories,
-      ui: scopes.contains(SyncScope.ui) ? remote.ui : local.ui,
+      ui: scopes.contains(SyncScope.ui)
+          ? (localWins ? local.ui : remote.ui)
+          : local.ui,
       emulators: emulators,
       gameOverrides: overrides,
       playStats: stats,
@@ -900,8 +1007,7 @@ class ProfileSyncService {
     return b.every(setA.contains);
   }
 
-  static bool _sameJson(dynamic a, dynamic b) =>
-      jsonEncode(a) == jsonEncode(b);
+  static bool _sameJson(dynamic a, dynamic b) => jsonEncode(a) == jsonEncode(b);
 
   static Map<String, dynamic> _decodeMap(String? raw) {
     if (raw == null || raw.isEmpty) return <String, dynamic>{};
@@ -992,7 +1098,8 @@ class ProfileSyncService {
       throw const WebDavException('不能移除当前正在使用的设备');
     }
     final user = (username ?? await PreferencesService.accountUsername)?.trim();
-    final online = user != null &&
+    final online =
+        user != null &&
         user.isNotEmpty &&
         await AccountService.hasWebdavConfig();
 

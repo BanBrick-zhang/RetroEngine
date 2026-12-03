@@ -18,6 +18,7 @@ class _CareerScreenState extends State<CareerScreen> {
   PlayStatsSummary? _summary;
   List<PlayStatsEntry> _recent = <PlayStatsEntry>[];
   Map<String, int> _platformTotals = const <String, int>{};
+
   /// 日期（yyyy-MM-dd）-> 游戏键 -> 毫秒；本机逐日游玩明细。
   Map<String, Map<String, int>> _daily = const <String, Map<String, int>>{};
   bool _loading = true;
@@ -78,20 +79,29 @@ class _CareerScreenState extends State<CareerScreen> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(Icons.emoji_events_outlined,
-                  size: 46, color: AppTheme.textSecondary),
+              Icon(
+                Icons.emoji_events_outlined,
+                size: 46,
+                color: AppTheme.textSecondary,
+              ),
               SizedBox(height: 14),
-              Text('还没有游玩记录',
-                  style: TextStyle(
-                      color: AppTheme.textPrimary,
-                      fontSize: 16,
-                      fontWeight: FontWeight.w600)),
+              Text(
+                '还没有游玩记录',
+                style: TextStyle(
+                  color: AppTheme.textPrimary,
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
               SizedBox(height: 8),
               Text(
                 '从游戏详情页启动游戏后，\n这里会自动统计累计时长、次数与最近游玩。',
                 textAlign: TextAlign.center,
                 style: TextStyle(
-                    color: AppTheme.textSecondary, fontSize: 12, height: 1.6),
+                  color: AppTheme.textSecondary,
+                  fontSize: 12,
+                  height: 1.6,
+                ),
               ),
             ],
           ),
@@ -106,9 +116,7 @@ class _CareerScreenState extends State<CareerScreen> {
         const SizedBox(height: 18),
         _activityCard(),
         const SizedBox(height: 14),
-        _platformCard(),
-        const SizedBox(height: 14),
-        _heatmapCard(),
+        _platformAndCalendarRow(),
         const SizedBox(height: 18),
         const SectionTitle('最近游玩', icon: Icons.history_rounded),
         const SizedBox(height: 10),
@@ -164,7 +172,9 @@ class _CareerScreenState extends State<CareerScreen> {
               : AppTheme.subtleFill,
           borderRadius: BorderRadius.circular(20),
           border: Border.all(
-            color: selected ? AppTheme.accent.withValues(alpha: 0.5) : Colors.transparent,
+            color: selected
+                ? AppTheme.accent.withValues(alpha: 0.5)
+                : Colors.transparent,
           ),
         ),
         child: Text(
@@ -179,16 +189,15 @@ class _CareerScreenState extends State<CareerScreen> {
     );
   }
 
-  Widget _platformCard() {
-    final entries = _platformTotals.entries
-        .where((entry) => entry.value > 0)
-        .toList()
-      ..sort((a, b) => b.value.compareTo(a.value));
-    // 平台很多时只保留前 6 个，其余合并为「其他」，避免图例无限拉长。
+  List<PlatformSlice> _platformSlices() {
+    final entries =
+        _platformTotals.entries.where((entry) => entry.value > 0).toList()
+          ..sort((a, b) => b.value.compareTo(a.value));
+    // 平台很多时只保留前 5 个，其余合并为「其他」，避免图例无限拉长。
     final slices = <PlatformSlice>[];
     var otherSeconds = 0;
     for (var i = 0; i < entries.length; i++) {
-      if (i < 6) {
+      if (i < 5) {
         slices.add(
           PlatformSlice(
             label: entries[i].key,
@@ -209,23 +218,72 @@ class _CareerScreenState extends State<CareerScreen> {
         ),
       );
     }
+    return slices;
+  }
 
-    return _chartCard(
-      icon: Icons.donut_large_rounded,
-      title: '平台分布',
-      subtitle: '按累计游玩时长统计各平台的占比',
-      child: PlatformDonut(slices: slices),
+  /// 平台分布与游玩日历并排一行：两者都只占半屏高，比上下堆叠省空间。
+  Widget _platformAndCalendarRow() {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(
+          flex: 4,
+          child: _compactChartCard(
+            icon: Icons.donut_large_rounded,
+            title: '平台分布',
+            child: PlatformDonut(slices: _platformSlices(), compact: true),
+          ),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          flex: 6,
+          child: _compactChartCard(
+            icon: Icons.calendar_month_rounded,
+            title: '游玩日历',
+            child: ActivityHeatmap(
+              secondsByDay: _dailySeconds(),
+              onTapDay: _showDayDetail,
+              compact: true,
+            ),
+          ),
+        ),
+      ],
     );
   }
 
-  Widget _heatmapCard() {
-    return _chartCard(
-      icon: Icons.calendar_month_rounded,
-      title: '游玩日历',
-      subtitle: '颜色越深代表当天玩得越久，点击某天查看当日游戏',
-      child: ActivityHeatmap(
-        secondsByDay: _dailySeconds(),
-        onTapDay: _showDayDetail,
+  /// 并排用的紧凑图表卡：只有标题，不放说明文字，尽量少占高度。
+  Widget _compactChartCard({
+    required IconData icon,
+    required String title,
+    required Widget child,
+  }) {
+    return GlassCard(
+      padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
+      radius: 18,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(icon, size: 15, color: AppTheme.accent),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: AppTheme.textPrimary,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          child,
+        ],
       ),
     );
   }
@@ -363,8 +421,7 @@ class _CareerScreenState extends State<CareerScreen> {
                     itemBuilder: (context, index) {
                       final key = keys[index];
                       final ms = games[key] ?? 0;
-                      final name =
-                          stats[key]?.gameName ?? _nameFromKey(key);
+                      final name = stats[key]?.gameName ?? _nameFromKey(key);
                       return Padding(
                         padding: const EdgeInsets.symmetric(vertical: 11),
                         child: Row(
@@ -477,9 +534,10 @@ class _CareerScreenState extends State<CareerScreen> {
             ),
           ),
           const SizedBox(height: 2),
-          Text(item.label,
-              style: TextStyle(
-                  color: AppTheme.textSecondary, fontSize: 11)),
+          Text(
+            item.label,
+            style: TextStyle(color: AppTheme.textSecondary, fontSize: 11),
+          ),
         ],
       ),
     );
@@ -496,85 +554,93 @@ class _CareerScreenState extends State<CareerScreen> {
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
           radius: 14,
           child: Row(
-          children: [
-            Container(
-              width: 36,
-              height: 36,
-              alignment: Alignment.center,
-              decoration: BoxDecoration(
-                color: AppTheme.accent.withValues(alpha: 0.1),
-                borderRadius: BorderRadius.circular(10),
+            children: [
+              Container(
+                width: 36,
+                height: 36,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: AppTheme.accent.withValues(alpha: 0.1),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(
+                  Icons.schedule_rounded,
+                  size: 18,
+                  color: AppTheme.accent,
+                ),
               ),
-              child: Icon(Icons.schedule_rounded,
-                  size: 18, color: AppTheme.accent),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      _displayName(entry),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: AppTheme.textPrimary,
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      [
+                        if (stats.platform != null &&
+                            stats.platform!.isNotEmpty)
+                          stats.platform!,
+                        PlayTimeFormat.lastPlayedLabel(stats.lastPlayedAt),
+                      ].join(' · '),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: AppTheme.textSecondary,
+                        fontSize: 11,
+                      ),
+                    ),
+                    if (stats.completed) ...[
+                      const SizedBox(height: 3),
+                      Text(
+                        stats.completedAt == null
+                            ? '已通关'
+                            : '已通关 · ${_dateLabel(stats.completedAt!)}',
+                        style: TextStyle(
+                          color: AppTheme.success,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Text(
-                    _displayName(entry),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                    PlayTimeFormat.format(stats.playSeconds),
                     style: TextStyle(
                       color: AppTheme.textPrimary,
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w600,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
                     ),
                   ),
-                  const SizedBox(height: 3),
+                  const SizedBox(height: 2),
                   Text(
-                    [
-                      if (stats.platform != null &&
-                          stats.platform!.isNotEmpty)
-                        stats.platform!,
-                      PlayTimeFormat.lastPlayedLabel(stats.lastPlayedAt),
-                    ].join(' · '),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                    '启动 ${stats.playCount} 次',
                     style: TextStyle(
-                        color: AppTheme.textSecondary, fontSize: 11),
-                  ),
-                  if (stats.completed) ...[
-                    const SizedBox(height: 3),
-                    Text(
-                      stats.completedAt == null
-                          ? '已通关'
-                          : '已通关 · ${_dateLabel(stats.completedAt!)}',
-                      style: TextStyle(
-                          color: AppTheme.success,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600),
+                      color: AppTheme.textSecondary,
+                      fontSize: 11,
                     ),
-                  ],
+                  ),
                 ],
               ),
-            ),
-            const SizedBox(width: 8),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  PlayTimeFormat.format(stats.playSeconds),
-                  style: TextStyle(
-                    color: AppTheme.textPrimary,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  '启动 ${stats.playCount} 次',
-                  style: TextStyle(
-                      color: AppTheme.textSecondary, fontSize: 11),
-                ),
-              ],
-            ),
-          ],
-        ),
+            ],
+          ),
         ),
       ),
     );

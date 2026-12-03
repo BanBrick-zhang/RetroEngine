@@ -6,7 +6,12 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../models/gamepad_binding.dart';
+import '../models/library.dart';
 import '../models/resource_fields.dart';
+import '../services/emulator_preflight.dart';
+import '../services/emulator_service.dart';
+import '../services/favorites_service.dart';
+import '../services/game_emulator_service.dart';
 import '../services/gamepad_binding_service.dart';
 import '../services/library_controller.dart';
 import '../services/library_service.dart';
@@ -92,6 +97,10 @@ class _SettingsScreenState extends State<SettingsScreen>
 
   /// 单次会话的计时上限（分钟）。
   int _playtimeMaxMinutes = PlaytimeService.defaultMaxSessionSeconds ~/ 60;
+
+  /// 启动诊断卡片的候选列表缓存，按游戏库 revision 失效。
+  Future<List<_DiagnosticTarget>>? _diagnosticTargetsFuture;
+  int _diagnosticTargetsRevision = -1;
 
   /// 是否已获得「使用情况访问」权限（用于切走时立即结算时长）。
   bool _usageAccess = false;
@@ -327,7 +336,8 @@ class _SettingsScreenState extends State<SettingsScreen>
       controller: _scrollController,
       padding: EdgeInsets.fromLTRB(16, topInset, 16, bottomInset),
       children: [
-        if (showStrip) SettingsGroupStrip(value: _group, onChanged: _selectGroup),
+        if (showStrip)
+          SettingsGroupStrip(value: _group, onChanged: _selectGroup),
         // 所有分组统一成「一个子项一行、整行等宽」的折叠列表：
         // 行与行之间只靠固定间距分隔，左右边缘始终对齐，不再混排双列。
         for (var i = 0; i < cards.length; i++) ...[
@@ -373,7 +383,7 @@ class _SettingsScreenState extends State<SettingsScreen>
       case SettingsGroup.scrape:
         return <Widget>[_accountCard(), _translateCard(), _optionsCard()];
       case SettingsGroup.advanced:
-        return <Widget>[_backupCard(), _gamepadCard()];
+        return <Widget>[_backupCard(), _gamepadCard(), _diagnosticsCard()];
     }
   }
 
@@ -494,7 +504,8 @@ class _SettingsScreenState extends State<SettingsScreen>
       720: '12 小时',
       1440: '24 小时',
     };
-    final maxLabel = maxOptions[_playtimeMaxMinutes] ??
+    final maxLabel =
+        maxOptions[_playtimeMaxMinutes] ??
         '${(_playtimeMaxMinutes / 60).toStringAsFixed(1)} 小时';
     return GlassExpansionCard(
       key: const ValueKey('settings-playtime'),
@@ -913,16 +924,11 @@ class _SettingsScreenState extends State<SettingsScreen>
       icon: Icons.blur_circular_rounded,
       summary: _carouselFollowBackdrop ? '跟随同人图' : '使用主界面背景',
       children: [
-        _switchTile(
-          '背景随卡片同人图变化',
-          _carouselFollowBackdrop,
-          (v) {
-            setState(() => _carouselFollowBackdrop = v);
-            // 同步全局状态：回到主界面立刻按新开关重算背景，无需重启。
-            AppTheme.carouselBackdropFollow.value = v;
-          },
-          (v) => PreferencesService.setCarouselFollowBackdrop(v),
-        ),
+        _switchTile('背景随卡片同人图变化', _carouselFollowBackdrop, (v) {
+          setState(() => _carouselFollowBackdrop = v);
+          // 同步全局状态：回到主界面立刻按新开关重算背景，无需重启。
+          AppTheme.carouselBackdropFollow.value = v;
+        }, (v) => PreferencesService.setCarouselFollowBackdrop(v)),
       ],
     );
   }
@@ -982,7 +988,8 @@ class _SettingsScreenState extends State<SettingsScreen>
         _blurRow(
           label: '模糊度',
           value: _backgroundBlur,
-          hint: '对自定义背景图与轮播同人图背景同时生效，0% 为原图，'
+          hint:
+              '对自定义背景图与轮播同人图背景同时生效，0% 为原图，'
               '建议 40%–70% 兼顾氛围与可读性',
           onChanged: (value) {
             // 先写全局 notifier：回主界面即可看到效果，不必等松手。
@@ -1003,16 +1010,11 @@ class _SettingsScreenState extends State<SettingsScreen>
       icon: Icons.movie_filter_outlined,
       summary: _detailFanartBackdrop ? '同人图铺底' : '已关闭',
       children: [
-        _switchTile(
-          '显示该游戏的同人图背景',
-          _detailFanartBackdrop,
-          (v) {
-            setState(() => _detailFanartBackdrop = v);
-            // 全局 notifier：已经打开的详情页也会立刻跟随，不用退出重进。
-            AppTheme.detailFanartBackdrop.value = v;
-          },
-          (v) => PreferencesService.setGameDetailFanartBackdrop(v),
-        ),
+        _switchTile('显示该游戏的同人图背景', _detailFanartBackdrop, (v) {
+          setState(() => _detailFanartBackdrop = v);
+          // 全局 notifier：已经打开的详情页也会立刻跟随，不用退出重进。
+          AppTheme.detailFanartBackdrop.value = v;
+        }, (v) => PreferencesService.setGameDetailFanartBackdrop(v)),
         const SizedBox(height: 4),
         _blurRow(
           label: '模糊度',
@@ -1107,7 +1109,9 @@ class _SettingsScreenState extends State<SettingsScreen>
                 '${value.round()}%',
                 textAlign: TextAlign.end,
                 style: TextStyle(
-                  color: enabled ? AppTheme.textPrimary : AppTheme.textSecondary,
+                  color: enabled
+                      ? AppTheme.textPrimary
+                      : AppTheme.textSecondary,
                   fontSize: 12,
                   fontFeatures: const <FontFeature>[
                     FontFeature.tabularFigures(),
@@ -1420,6 +1424,137 @@ class _SettingsScreenState extends State<SettingsScreen>
         ),
       ],
     );
+  }
+
+  /// 启动诊断：对最近启动过的游戏复制启动前检查结果。
+  ///
+  /// 原来这个入口在游戏详情页的「更多操作」里，排查「点了没反应」时得先
+  /// 进到具体游戏；移到设置后，一次可以挑多款最近启动过的游戏复制信息，
+  /// 全程不启动游戏。
+  Widget _diagnosticsCard() {
+    final textStyle = TextStyle(
+      color: AppTheme.textSecondary,
+      fontSize: 11,
+      height: 1.6,
+    );
+    return GlassExpansionCard(
+      key: const ValueKey('settings-diagnostics'),
+      title: '启动诊断',
+      icon: Icons.bug_report_outlined,
+      summary: '复制最近启动游戏的诊断信息',
+      children: [
+        Text(
+          '复制 ROM、模拟器、核心、BIOS、存储权限等启动前检查结果，'
+          '用于排查「点了没反应」「启动即闪退」。只做检查，不会启动游戏。',
+          style: textStyle,
+        ),
+        const SizedBox(height: 12),
+        FutureBuilder<List<_DiagnosticTarget>>(
+          future: _diagnosticTargets(),
+          builder: (context, snapshot) {
+            if (snapshot.connectionState != ConnectionState.done) {
+              return Row(
+                children: [
+                  SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: AppTheme.accent,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Text('正在检索最近启动的游戏…', style: textStyle),
+                ],
+              );
+            }
+            final targets = snapshot.data ?? const <_DiagnosticTarget>[];
+            if (targets.isEmpty) {
+              return Text('还没有可诊断的记录。启动过一次游戏后，这里会列出最近玩过的游戏。', style: textStyle);
+            }
+            return Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final target in targets)
+                  OutlinedButton.icon(
+                    onPressed: () => _copyDiagnostics(target),
+                    icon: const Icon(Icons.copy_all_outlined, size: 15),
+                    label: Text(
+                      target.game.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppTheme.textPrimary,
+                      side: BorderSide(color: AppTheme.border),
+                      textStyle: const TextStyle(fontSize: 12),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 8,
+                      ),
+                    ),
+                  ),
+              ],
+            );
+          },
+        ),
+      ],
+    );
+  }
+
+  /// 最近启动、且仍存在于游戏库里的游戏（最多 5 个）。
+  Future<List<_DiagnosticTarget>> _diagnosticTargets() {
+    final revision = LibraryController.instance.snapshot.revision;
+    if (_diagnosticTargetsFuture == null ||
+        revision != _diagnosticTargetsRevision) {
+      _diagnosticTargetsRevision = revision;
+      _diagnosticTargetsFuture = _loadDiagnosticTargets();
+    }
+    return _diagnosticTargetsFuture!;
+  }
+
+  Future<List<_DiagnosticTarget>> _loadDiagnosticTargets() async {
+    final recent = await PlaytimeService.instance.recent(limit: 40);
+    final byKey = <String, _DiagnosticTarget>{};
+    for (final platform in LibraryController.instance.snapshot.platforms) {
+      for (final game in platform.games) {
+        byKey[FavoritesService.gameKeyOf(platform, game)] = _DiagnosticTarget(
+          platform: platform,
+          game: game,
+        );
+      }
+    }
+    final targets = <_DiagnosticTarget>[];
+    for (final entry in recent) {
+      final target = byKey[entry.gameKey];
+      if (target == null) continue; // 游戏已从库中移除
+      targets.add(target);
+      if (targets.length >= 5) break;
+    }
+    return targets;
+  }
+
+  /// 对指定游戏跑一次启动前检查，并把结果写进剪贴板。
+  Future<void> _copyDiagnostics(_DiagnosticTarget target) async {
+    final override = await GameEmulatorService.instance.load(
+      GameEmulatorService.keyOf(target.platform, target.game),
+    );
+    final config = await EmulatorService.instance.resolveConfig(
+      platformName: target.platform.platform,
+      override: override,
+    );
+    final diagnostics = await EmulatorPreflight.run(
+      platformName: target.platform.platform,
+      config: config,
+      romPath: p.join(target.platform.directory, target.game.file),
+    );
+    final text = StringBuffer()
+      ..writeln('游戏：${target.game.name}')
+      ..write(diagnostics.toText());
+    await Clipboard.setData(ClipboardData(text: text.toString()));
+    if (!mounted) return;
+    AppToast.show(context, '诊断信息已复制', icon: Icons.copy_all_outlined);
   }
 
   /// 选择配置导出目录（走系统存储授权，与游戏库目录选择同一套流程）。
@@ -2169,9 +2304,7 @@ class _SettingsScreenState extends State<SettingsScreen>
           child: Row(
             children: [
               Icon(
-                checked
-                    ? Icons.check_circle_rounded
-                    : Icons.circle_outlined,
+                checked ? Icons.check_circle_rounded : Icons.circle_outlined,
                 size: 13,
                 color: checked ? AppTheme.accent : AppTheme.textSecondary,
               ),
@@ -2418,4 +2551,12 @@ class _SettingsScreenState extends State<SettingsScreen>
     if (!mounted) return;
     AppToast.show(context, message);
   }
+}
+
+/// 启动诊断的候选项：游戏库里的平台条目 + 具体游戏。
+class _DiagnosticTarget {
+  final PlatformLibrary platform;
+  final GameEntry game;
+
+  const _DiagnosticTarget({required this.platform, required this.game});
 }
