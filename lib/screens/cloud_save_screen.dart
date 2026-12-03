@@ -1409,6 +1409,9 @@ class _CloudSaveScreenState extends State<CloudSaveScreen> {
       key: const ValueKey('webdav-config'),
       title: 'WebDAV 服务器',
       icon: Icons.dns_outlined,
+      // 首个输入框的浮动标签会贴到内容区顶端；展开动画自带裁剪，
+      // 顶部不留白就会被标题行「压掉半截」，这里补 8dp。
+      contentPadding: const EdgeInsets.fromLTRB(16, 8, 16, 14),
       children: [
         TextField(
           controller: _urlController,

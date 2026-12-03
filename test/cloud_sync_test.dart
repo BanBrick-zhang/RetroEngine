@@ -354,6 +354,60 @@ void main() {
       await dir.delete(recursive: true);
     });
 
+    test('弱 ETag 不参与 If-Match，避免服务端永远判 412', () async {
+      late Map<String, String> seenHeaders;
+      final client = WebDavService(
+        baseUrl: 'https://dav.example.com/dav/',
+        username: 'u',
+        password: 'p',
+        client: MockClient((request) async {
+          seenHeaders = request.headers;
+          return http.Response('', 201);
+        }),
+      );
+      final dir = await Directory.systemTemp.createTemp('retrosync-weak');
+      final file = File('${dir.path}/a.sav')..writeAsBytesSync([1]);
+      await client.upload('a.sav', file, ifMatch: 'W/"weak"');
+      expect(seenHeaders.containsKey('If-Match'), isFalse);
+      await dir.delete(recursive: true);
+    });
+
+    test('已带引号的强 ETag 原样回带', () async {
+      late Map<String, String> seenHeaders;
+      final client = WebDavService(
+        baseUrl: 'https://dav.example.com/dav/',
+        username: 'u',
+        password: 'p',
+        client: MockClient((request) async {
+          seenHeaders = request.headers;
+          return http.Response('', 201);
+        }),
+      );
+      final dir = await Directory.systemTemp.createTemp('retrosync-quoted');
+      final file = File('${dir.path}/a.sav')..writeAsBytesSync([1]);
+      await client.upload('a.sav', file, ifMatch: '"abc"');
+      expect(seenHeaders['If-Match'], '"abc"');
+      await dir.delete(recursive: true);
+    });
+
+    test('下载保留原始 ETag，便于判断强弱', () async {
+      final client = WebDavService(
+        baseUrl: 'https://dav.example.com/dav/',
+        username: 'u',
+        password: 'p',
+        client: MockClient(
+          (_) async => http.Response.bytes(
+            [1],
+            200,
+            headers: {'etag': 'W/"abc"', 'content-length': '1'},
+          ),
+        ),
+      );
+      final content = await client.download('a.sav');
+      expect(content.etag, 'abc');
+      expect(content.rawEtag, 'W/"abc"');
+    });
+
     test('下载返回内容与 ETag', () async {
       final client = WebDavService(
         baseUrl: 'https://dav.example.com/dav/',

@@ -26,6 +26,20 @@ class _CareerScreenState extends State<CareerScreen> {
   /// 柱状图当前展示的天数：7 / 30。
   int _rangeDays = 7;
 
+  /// 并排两张图表卡的目标高度。
+  ///
+  /// 平台数量会影响图例行数，两张卡的自然高度天然不等；这里量出较高的一张，
+  /// 再用 [ConstrainedBox] 把较矮的一张垫到同样高度，同一行底部就对齐了。
+  double _rowCardHeight = 0;
+
+  /// 上次测量时的行宽：宽度变化（旋转、分屏）会让图表尺寸跟着变，需重新量。
+  double _rowWidth = 0;
+
+  final GlobalKey _platformCardKey = GlobalKey();
+  final GlobalKey _calendarCardKey = GlobalKey();
+
+  bool _rowHeightSyncScheduled = false;
+
   @override
   void initState() {
     super.initState();
@@ -53,6 +67,8 @@ class _CareerScreenState extends State<CareerScreen> {
       _platformTotals = results[2] as Map<String, int>;
       _daily = results[3] as Map<String, Map<String, int>>;
       _loading = false;
+      // 平台数量变化会改变图例行数：清掉旧高度，本次构建后重新测量。
+      _rowCardHeight = 0;
     });
   }
 
@@ -222,33 +238,80 @@ class _CareerScreenState extends State<CareerScreen> {
   }
 
   /// 平台分布与游玩日历并排一行：两者都只占半屏高，比上下堆叠省空间。
+  ///
+  /// 两张卡的内容高度不同（平台图例行数、日历列数都会变），这里先按可用宽度
+  /// 量一次较高的一张，再把另一张垫到同一高度，保证底部对齐。
   Widget _platformAndCalendarRow() {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Expanded(
-          flex: 4,
-          child: _compactChartCard(
-            icon: Icons.donut_large_rounded,
-            title: '平台分布',
-            child: PlatformDonut(slices: _platformSlices(), compact: true),
-          ),
-        ),
-        const SizedBox(width: 10),
-        Expanded(
-          flex: 6,
-          child: _compactChartCard(
-            icon: Icons.calendar_month_rounded,
-            title: '游玩日历',
-            child: ActivityHeatmap(
-              secondsByDay: _dailySeconds(),
-              onTapDay: _showDayDetail,
-              compact: true,
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if ((constraints.maxWidth - _rowWidth).abs() > 0.5) {
+          _rowWidth = constraints.maxWidth;
+          // 布局宽度变了，旧的测量结果失效；本次构建先回到自然高度再重新量。
+          _rowCardHeight = 0;
+        }
+        _scheduleRowHeightSync();
+        final minHeight = _rowCardHeight;
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              flex: 4,
+              child: ConstrainedBox(
+                key: _platformCardKey,
+                constraints: BoxConstraints(minHeight: minHeight),
+                child: _compactChartCard(
+                  icon: Icons.donut_large_rounded,
+                  title: '平台分布',
+                  child: PlatformDonut(
+                    slices: _platformSlices(),
+                    compact: true,
+                  ),
+                ),
+              ),
             ),
-          ),
-        ),
-      ],
+            const SizedBox(width: 10),
+            Expanded(
+              flex: 6,
+              child: ConstrainedBox(
+                key: _calendarCardKey,
+                constraints: BoxConstraints(minHeight: minHeight),
+                child: _compactChartCard(
+                  icon: Icons.calendar_month_rounded,
+                  title: '游玩日历',
+                  child: ActivityHeatmap(
+                    secondsByDay: _dailySeconds(),
+                    onTapDay: _showDayDetail,
+                    compact: true,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
     );
+  }
+
+  /// 量出两张卡片中较高的一张并同步到 [_rowCardHeight]。
+  ///
+  /// 用 [ConstrainedBox] 只抬升较矮的一张，所以较高的那张始终保持自然高度，
+  /// 内容变多时会被重新量到，不会把内容裁掉。
+  void _scheduleRowHeightSync() {
+    if (_rowHeightSyncScheduled) return;
+    _rowHeightSyncScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _rowHeightSyncScheduled = false;
+      if (!mounted) return;
+      double? tallest;
+      for (final key in <GlobalKey>[_platformCardKey, _calendarCardKey]) {
+        final height = key.currentContext?.size?.height;
+        if (height == null || height <= 0) continue;
+        if (tallest == null || height > tallest) tallest = height;
+      }
+      final target = tallest;
+      if (target == null || (target - _rowCardHeight).abs() < 0.5) return;
+      setState(() => _rowCardHeight = target);
+    });
   }
 
   /// 并排用的紧凑图表卡：只有标题，不放说明文字，尽量少占高度。

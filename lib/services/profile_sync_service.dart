@@ -21,9 +21,20 @@ import 'webdav_service.dart';
 /// 云端设置文件及其 ETag（条件写用）。
 class RemoteProfile {
   final ProfilePayload payload;
+
+  /// 服务端原始 ETag，保留 `W/` 前缀与引号。
+  ///
+  /// 必须是原始形态：弱 ETag 不能参与 `If-Match` 的强比较，去掉 `W/` 再回带
+  /// 会让服务端每次都判成「已被其他设备修改」（412）。
   final String? etag;
 
-  const RemoteProfile({required this.payload, this.etag});
+  /// 云端文件存在，但内容不是设置文件（损坏 / 被别的客户端写串）。
+  ///
+  /// 这类文件不能当成「不存在」：否则会带 `If-None-Match: *` 去创建，
+  /// 而文件其实在，服务端每次都判 412，同步永远失败。
+  final bool corrupt;
+
+  const RemoteProfile({required this.payload, this.etag, this.corrupt = false});
 }
 
 /// 账号设置同步：收藏、分类显隐、界面设置、模拟器配置与游玩统计。
@@ -59,6 +70,12 @@ class ProfileSyncService {
 
   /// 自动同步累积但尚未成功上传的范围。
   final Set<SyncScope> _dirtyScopes = <SyncScope>{};
+
+  /// 已确认不支持 ETag 条件写的服务端（`地址|根目录|账号`）。
+  ///
+  /// 这类服务端（常见于返回弱 ETag 的网盘）在带 `If-Match` 时会稳定返回
+  /// 412，导致同步永远失败；确认一次后直接改成无条件写入。
+  final Set<String> _noConditionalWrite = <String>{};
 
   bool get isSyncing => _syncing;
 
@@ -501,10 +518,33 @@ class ProfileSyncService {
     final client = await AccountService.accountClient();
     try {
       WebDavException? lastPrecondition;
+      // 上次读到的云端版本（选中范围的内容哈希）与服务端标识。
+      String? previousHash;
+      // 服务端 ETag 无法用于条件写时（只返回弱 ETag、或每次读取都换新 ETag），
+      // 带着 If-Match 重试多少次都会 412；确认后本次与后续同步都改成无条件写。
+      final conditionalKey =
+          '${client.baseUrl}|${client.remoteRoot}|${username.toLowerCase()}';
+      var skipConditional = _noConditionalWrite.contains(conditionalKey);
       for (var attempt = 1; attempt <= maxWriteAttempts; attempt++) {
         final remote = await _fetchWith(client, username);
-        if (remote == null && direction == SyncDirection.pullRemote) {
-          throw const WebDavException('云端暂无可同步的设置');
+        if (remote != null) {
+          final remoteHash = hashFor(remote.payload, selected);
+          // 412 之后重新读到的内容与上次完全一致，说明并没有别的设备在写，
+          // 拒绝写只可能来自服务端的条件校验，此时降级为无条件写入。
+          if (lastPrecondition != null && remoteHash == previousHash) {
+            skipConditional = true;
+            _noConditionalWrite.add(conditionalKey);
+          }
+          previousHash = remoteHash;
+        }
+        // 云端文件存在但不是设置文件：合并时按「云端没有可用内容」处理，
+        // 但仍按「文件存在」上传（带 ETag 覆盖），避免用 If-None-Match 创建触发 412。
+        final broken = remote?.corrupt ?? false;
+        final base = broken ? null : remote?.payload;
+        if (base == null && direction == SyncDirection.pullRemote) {
+          throw WebDavException(
+            broken ? '云端设置文件无法读取，请先「以本机为准」同步一次' : '云端暂无可同步的设置',
+          );
         }
         final local = await collectLocal();
         final conflicts = <ProfileConflict>[];
@@ -515,19 +555,18 @@ class ProfileSyncService {
           case SyncDirection.pushLocal:
             target = _combine(
               local: local,
-              remote: remote?.payload,
+              remote: base,
               scopes: selected,
               localWins: true,
             );
           case SyncDirection.pullRemote:
             target = _combine(
               local: local,
-              remote: remote!.payload,
+              remote: base!,
               scopes: selected,
               localWins: false,
             );
           case SyncDirection.merge:
-            final base = remote?.payload;
             if (base == null) {
               target = _combine(
                 local: local,
@@ -582,10 +621,10 @@ class ProfileSyncService {
         // 语义上与云端完全一致时不必再写一次，否则每次自动同步都会
         // 制造一个新版本，其它设备便永远认为「云端变了」。
         final upToDate =
-            remote != null &&
-            hashFor(target, selected) == hashFor(remote.payload, selected);
+            base != null &&
+            hashFor(target, selected) == hashFor(base, selected);
         if (upToDate) {
-          return await complete('本机与云端已一致', remotePayload: remote.payload);
+          return await complete('本机与云端已一致', remotePayload: base);
         }
 
         try {
@@ -593,14 +632,14 @@ class ProfileSyncService {
             client,
             username,
             target,
-            ifMatch: remote?.etag,
+            ifMatch: skipConditional ? null : remote?.etag,
             ifNoneMatch: remote == null,
           );
           return await complete(
             direction == SyncDirection.merge
                 ? '已合并 ${selected.length} 项设置'
                 : '${direction.label}：已同步 ${selected.length} 项设置',
-            remotePayload: remote?.payload,
+            remotePayload: base,
           );
         } on WebDavException catch (e) {
           if (!e.precondition) rethrow;
@@ -1027,11 +1066,32 @@ class ProfileSyncService {
     final path = _remotePath(client, username);
     try {
       final content = await client.download(path);
-      final decoded = jsonDecode(utf8.decode(content.bytes));
-      if (decoded is! Map) return null;
+      // 回带原始形态：弱 ETag（W/"…"）在 If-Match 的强比较下永远不相等。
+      final etag = content.rawEtag ?? content.etag;
+      Object? decoded;
+      try {
+        decoded = jsonDecode(utf8.decode(content.bytes));
+      } catch (_) {
+        decoded = null;
+      }
+      if (decoded is! Map) {
+        // 文件在，但不是设置文件（被别的客户端写坏 / 写串了）。
+        // 绝不能当成 404：那会用 If-None-Match: * 去「创建」，而文件其实存在，
+        // 服务端每次都回 412，同步就永远失败。这里标记为损坏，按空内容合并并用
+        // 该文件的 ETag 覆盖写。
+        return RemoteProfile(
+          payload: ProfilePayload(
+            deviceId: '',
+            deviceName: '',
+            updatedAt: DateTime.fromMillisecondsSinceEpoch(0),
+          ),
+          etag: etag,
+          corrupt: true,
+        );
+      }
       return RemoteProfile(
         payload: ProfilePayload.fromJson(Map<String, dynamic>.from(decoded)),
-        etag: content.etag,
+        etag: etag,
       );
     } on WebDavException catch (e) {
       if (e.message.contains('404') || e.message.contains('不存在')) return null;

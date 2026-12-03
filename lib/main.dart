@@ -37,6 +37,9 @@ class _MoveFocusAction extends Action<_MoveFocusIntent> {
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // 全屏：库、详情、设置等所有页面都隐藏状态栏（时间、电量）与导航栏，
+  // 系统栏占的高度随之归零，各页面的安全区/标题栏会自动整体上移。
+  await SystemService.enterFullScreen();
   // 大库滚动时图片解码缓存很容易被挤爆并反复重解码，这里的尺寸按
   // 「一屏几十张小图 + 少量大图」估算；真正的内存大头由 DecodedFileImage
   // 按显示尺寸解码 + 磁盘缩略图缓存控制。
@@ -190,6 +193,8 @@ class _RetroEngineAppState extends State<RetroEngineApp>
     SystemService.updateLifecycle(state);
     switch (state) {
       case AppLifecycleState.resumed:
+        // 从模拟器 / 系统设置页返回时，系统可能把状态栏和导航栏还原，重新全屏。
+        unawaited(SystemService.enterFullScreen());
         // 从系统「所有文件访问权限」设置页返回时，系统权限状态可能有短暂延迟，
         // 稍等再重新检测，避免刚返回时仍读到未授权而提示失败。
         Future<void>.delayed(

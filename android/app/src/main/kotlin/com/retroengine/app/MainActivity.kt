@@ -16,11 +16,16 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Environment
 import android.os.Process
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Base64
+import android.view.View
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.view.WindowManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.FileProvider
@@ -43,6 +48,69 @@ class MainActivity : FlutterActivity() {
         private const val SYNC_NOTIFICATION_ID = 1001
         private const val RETROARCH_ACTIVITY =
             "com.retroarch.browser.retroactivity.RetroActivityFuture"
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        allowDrawingIntoCutout()
+        // 必须放在 super.onCreate 之后：FlutterActivity 会在 onCreate 末尾调用
+        // configureStatusBarForFullscreenFlutterExperience，把系统栏重新显示出来。
+        hideSystemBars()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        hideSystemBars()
+    }
+
+    /**
+     * 窗口重新获得焦点时再隐藏一次系统栏。
+     *
+     * 从模拟器、系统设置页、权限弹窗返回后，Android 会把状态栏和导航栏还原；
+     * 而 targetSdk 36 起 Flutter 在 Android 上强制 edgeToEdge、Dart 侧的
+     * SystemChrome 已无法隐藏系统栏（引擎会忽略），只能在这里兜底。
+     */
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) hideSystemBars()
+    }
+
+    /** 允许内容画到刘海 / 挖孔区域，否则状态栏隐藏后屏幕顶部仍会空出一条。 */
+    private fun allowDrawingIntoCutout() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
+        window.attributes = window.attributes.also {
+            it.layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
+    }
+
+    /**
+     * 沉浸式全屏：隐藏状态栏（时间、电量）和导航栏，内容铺满整屏；
+     * 从屏幕边缘滑动可临时唤出系统栏，松手后自动收回。
+     *
+     * Android 11 起 [View.setSystemUiVisibility] 已废弃，Android 15 起边到边
+     * 强制执行后旧标志位更不可靠，所以 API 30+ 走 [WindowInsetsController]，
+     * 只有 24~29 才退回旧标志位。
+     */
+    @Suppress("DEPRECATION")
+    private fun hideSystemBars() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.setDecorFitsSystemWindows(false)
+            window.insetsController?.apply {
+                hide(WindowInsets.Type.systemBars())
+                systemBarsBehavior =
+                    WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            }
+        } else {
+            window.decorView.systemUiVisibility = (
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                    or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    or View.SYSTEM_UI_FLAG_FULLSCREEN
+                    or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                )
+        }
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {

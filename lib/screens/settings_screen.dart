@@ -98,6 +98,9 @@ class _SettingsScreenState extends State<SettingsScreen>
   /// 单次会话的计时上限（分钟）。
   int _playtimeMaxMinutes = PlaytimeService.defaultMaxSessionSeconds ~/ 60;
 
+  /// 启动诊断只保留最近启动的这几款游戏：新启动的进来，最早的一条自动被顶掉。
+  static const int _diagnosticLimit = 4;
+
   /// 启动诊断卡片的候选列表缓存，按游戏库 revision 失效。
   Future<List<_DiagnosticTarget>>? _diagnosticTargetsFuture;
   int _diagnosticTargetsRevision = -1;
@@ -1429,8 +1432,8 @@ class _SettingsScreenState extends State<SettingsScreen>
   /// 启动诊断：对最近启动过的游戏复制启动前检查结果。
   ///
   /// 原来这个入口在游戏详情页的「更多操作」里，排查「点了没反应」时得先
-  /// 进到具体游戏；移到设置后，一次可以挑多款最近启动过的游戏复制信息，
-  /// 全程不启动游戏。
+  /// 进到具体游戏；移到设置后可以挑最近启动过的几款游戏复制信息，
+  /// 全程不启动游戏。只保留最近 [_diagnosticLimit] 款，滚动替换旧的。
   Widget _diagnosticsCard() {
     final textStyle = TextStyle(
       color: AppTheme.textSecondary,
@@ -1441,11 +1444,12 @@ class _SettingsScreenState extends State<SettingsScreen>
       key: const ValueKey('settings-diagnostics'),
       title: '启动诊断',
       icon: Icons.bug_report_outlined,
-      summary: '复制最近启动游戏的诊断信息',
+      summary: '复制最近 $_diagnosticLimit 款启动游戏的诊断信息',
       children: [
         Text(
           '复制 ROM、模拟器、核心、BIOS、存储权限等启动前检查结果，'
-          '用于排查「点了没反应」「启动即闪退」。只做检查，不会启动游戏。',
+          '用于排查「点了没反应」「启动即闪退」。只做检查，不会启动游戏。'
+          '列表只保留最近 $_diagnosticLimit 款，新启动的游戏会顶掉最早的一条。',
           style: textStyle,
         ),
         const SizedBox(height: 12),
@@ -1503,7 +1507,7 @@ class _SettingsScreenState extends State<SettingsScreen>
     );
   }
 
-  /// 最近启动、且仍存在于游戏库里的游戏（最多 5 个）。
+  /// 最近启动、且仍存在于游戏库里的游戏（最多 [_diagnosticLimit] 款）。
   Future<List<_DiagnosticTarget>> _diagnosticTargets() {
     final revision = LibraryController.instance.snapshot.revision;
     if (_diagnosticTargetsFuture == null ||
@@ -1530,7 +1534,7 @@ class _SettingsScreenState extends State<SettingsScreen>
       final target = byKey[entry.gameKey];
       if (target == null) continue; // 游戏已从库中移除
       targets.add(target);
-      if (targets.length >= 5) break;
+      if (targets.length >= _diagnosticLimit) break;
     }
     return targets;
   }

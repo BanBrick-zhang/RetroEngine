@@ -34,6 +34,32 @@ class SystemService {
 
   static void clearWifiCache() => _cachedWifi = null;
 
+  /// 全屏时的系统栏样式：透明底 + 浅色图标（深色界面从边缘滑出系统栏时也看得清）。
+  static const SystemUiOverlayStyle _fullScreenStyle = SystemUiOverlayStyle(
+    statusBarColor: Color(0x00000000),
+    statusBarIconBrightness: Brightness.light,
+    statusBarBrightness: Brightness.dark,
+    systemNavigationBarColor: Color(0x00000000),
+    systemNavigationBarDividerColor: Color(0x00000000),
+    systemNavigationBarIconBrightness: Brightness.light,
+  );
+
+  /// 沉浸式全屏：隐藏状态栏（时间、电量等）与导航栏，内容铺满整屏。
+  ///
+  /// 真正把系统栏藏起来的是 MainActivity 里的 WindowInsetsController——本项目
+  /// targetSdk 36，Android 15 起强制 edgeToEdge，[SystemUiMode] 中除 edgeToEdge
+  /// 以外的模式在 Android 16 上已不再生效。这里仍然下发一次，是为了让引擎把
+  /// 「当前就是全屏」记成默认状态，避免它之后按默认值把系统栏重新显示出来，
+  /// 同时覆盖仍在走旧标志位的低版本设备。
+  static Future<void> enterFullScreen() async {
+    try {
+      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+      SystemChrome.setSystemUIOverlayStyle(_fullScreenStyle);
+    } catch (_) {
+      // 平台通道不可用（测试 / 桌面）时忽略：不影响页面本身的显示。
+    }
+  }
+
   /// 在通知栏展示同步结果；返回是否成功展示。
   static Future<bool> notify({
     required String title,

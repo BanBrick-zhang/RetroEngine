@@ -55,12 +55,20 @@ class WebDavContent {
   /// 响应头 ETag（已去掉引号）。
   final String? etag;
 
+  /// 服务端原始 ETag，保留 `W/` 前缀与引号。
+  ///
+  /// 条件写必须原样回带：弱 ETag（`W/"x"`）在 RFC 7232 里不能用于
+  /// `If-Match` 的强比较，若把 `W/` 去掉再回传，服务端永远判不相等，
+  /// 每次上传都返回 412。
+  final String? rawEtag;
+
   /// 响应头声明的内容长度；未知时为 0。
   final int declaredLength;
 
   const WebDavContent({
     required this.bytes,
     this.etag,
+    this.rawEtag,
     this.declaredLength = 0,
   });
 
@@ -429,10 +437,13 @@ class WebDavService {
           'Content-Type': 'application/octet-stream',
         })
         ..contentLength = length;
+      // 只有强 ETag 才能用于 If-Match：弱 ETag（W/"…"）在强比较下永远不相等，
+      // 回带只会让服务端每次都回 412。拿不到强 ETag 时退化为无条件写入。
+      final match = _strongEntityTag(ifMatch);
       if (ifNoneMatch) {
         request.headers['If-None-Match'] = '*';
-      } else if (ifMatch != null && ifMatch.isNotEmpty) {
-        request.headers['If-Match'] = _quoteEtag(ifMatch);
+      } else if (match != null) {
+        request.headers['If-Match'] = match;
       }
       final pipe = _pipeFileToSink(file, request.sink, token);
       final response = await _client
@@ -512,6 +523,7 @@ class WebDavService {
     var received = 0;
     var expectedTotal = 0;
     String? etag;
+    String? rawEtag;
     Object? lastError;
 
     for (var attempt = 0; attempt < 3; attempt++) {
@@ -556,7 +568,11 @@ class WebDavService {
           expectedTotal =
               int.tryParse(streamed.headers['content-length'] ?? '') ?? 0;
         }
-        etag ??= _cleanEtag(streamed.headers['etag']);
+        final headerEtag = streamed.headers['etag']?.trim();
+        if (headerEtag != null && headerEtag.isNotEmpty) {
+          rawEtag ??= headerEtag;
+          etag ??= _cleanEtag(headerEtag);
+        }
 
         await for (final chunk in streamed.stream) {
           token?.throwIfCancelled();
@@ -573,6 +589,7 @@ class WebDavService {
         return WebDavContent(
           bytes: builder.takeBytes(),
           etag: etag,
+          rawEtag: rawEtag,
           declaredLength: expectedTotal > 0 ? expectedTotal : received,
         );
       } on SyncCancelledException {
@@ -704,6 +721,22 @@ class WebDavService {
   static String _quoteEtag(String etag) {
     final value = _cleanEtag(etag) ?? etag;
     return '"$value"';
+  }
+
+  /// 规整成可直接放进 `If-Match` 的强实体标签。
+  ///
+  /// 已经带引号的原样使用；裸值补引号；弱 ETag（`W/` 前缀）返回 null，
+  /// 由调用方降级为无条件写入。
+  static String? _strongEntityTag(String? etag) {
+    if (etag == null) return null;
+    final value = etag.trim();
+    if (value.isEmpty) return null;
+    if (value.toUpperCase().startsWith('W/')) return null;
+    if (value.length > 1 && value.startsWith('"') && value.endsWith('"')) {
+      return value;
+    }
+    final clean = _cleanEtag(value);
+    return clean == null ? null : '"$clean"';
   }
 
   List<WebDavEntry> _parseMultiStatus(Uint8List bytes, String requestPath) {

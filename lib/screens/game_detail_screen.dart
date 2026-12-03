@@ -24,7 +24,6 @@ import '../services/preferences_service.dart';
 import '../services/usage_access_service.dart';
 import '../theme.dart';
 import '../widgets/app_toast.dart';
-import '../widgets/detail/save_times_card.dart';
 import '../widgets/decoded_file_image.dart';
 import '../widgets/emulator_picker.dart';
 import '../widgets/game_edit_dialog.dart';
@@ -776,13 +775,51 @@ class _GameDetailScreenState extends State<GameDetailScreen>
     }
   }
 
-  /// 顶栏的云存档按钮：云图标 + 最近同步时间，紧挨「更多操作」左侧。
+  /// 顶栏右上角的通关标记：紧挨标题行右侧的「最近游玩」统计。
   ///
-  /// 以前云同步时间单独占一张卡片、同步入口又藏在菜单里，两处离得远；
-  /// 合并成按钮后，点同步前就能直接看到云端与本地的时间。
-  Widget _cloudSyncAction(bool overImage) {
-    final foreground = overImage ? Colors.white : AppTheme.accent;
-    final labelColor = overImage ? Colors.white : AppTheme.textSecondary;
+  /// 原先和信息栏里的收藏、同步挤在同一行，占地方且不显眼；
+  /// 通关属于「这款游戏玩到哪了」的状态，和游玩统计放在一起更顺手。
+  Widget _completedAction(bool overImage) {
+    final active = _stats.completed;
+    final idleColor = overImage ? Colors.white : AppTheme.textSecondary;
+    return Tooltip(
+      message: active ? '取消通关标记' : '标记为已通关',
+      child: InkWell(
+        onTap: _toggleCompleted,
+        borderRadius: BorderRadius.circular(10),
+        child: Container(
+          width: 34,
+          height: 34,
+          margin: const EdgeInsets.symmetric(horizontal: 2),
+          decoration: BoxDecoration(
+            color: active
+                ? AppTheme.success.withValues(alpha: 0.2)
+                : overImage
+                ? Colors.black.withValues(alpha: 0.34)
+                : AppTheme.subtleFill,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: active
+                  ? AppTheme.success.withValues(alpha: 0.6)
+                  : overImage
+                  ? Colors.white.withValues(alpha: 0.22)
+                  : AppTheme.border,
+            ),
+          ),
+          child: Icon(
+            active ? Icons.emoji_events : Icons.emoji_events_outlined,
+            size: 18,
+            color: active ? AppTheme.success : idleColor,
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 收藏按钮右侧的云存档同步按钮：与收藏 / 启动按钮等高。
+  ///
+  /// 长按提示里带云端与本地存档时间，点一下即同步本游戏存档。
+  Widget _syncSaveButton() {
     return Tooltip(
       message:
           '同步本游戏存档\n'
@@ -790,74 +827,34 @@ class _GameDetailScreenState extends State<GameDetailScreen>
           '本地：${_saveTimeText(_localSaveTime?.millisecondsSinceEpoch)}',
       child: InkWell(
         onTap: _syncing ? null : _syncSaves,
-        borderRadius: BorderRadius.circular(20),
+        borderRadius: BorderRadius.circular(10),
         child: Container(
-          constraints: const BoxConstraints(maxWidth: 92),
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          width: _actionHeight,
+          height: _actionHeight,
           decoration: BoxDecoration(
-            color: overImage
-                ? Colors.black.withValues(alpha: 0.34)
-                : AppTheme.subtleFill,
-            borderRadius: BorderRadius.circular(20),
-            border: Border.all(
-              color: overImage
-                  ? Colors.white.withValues(alpha: 0.22)
-                  : AppTheme.border,
-            ),
+            color: AppTheme.subtleFill,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: AppTheme.border),
           ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (_syncing)
-                SizedBox(
-                  width: 14,
-                  height: 14,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 1.8,
-                    color: foreground,
+          child: _syncing
+              ? Center(
+                  child: SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: AppTheme.accent,
+                    ),
                   ),
                 )
-              else
-                Icon(Icons.cloud_sync_outlined, size: 17, color: foreground),
-              const SizedBox(width: 4),
-              Flexible(
-                child: Text(
-                  _cloudSyncLabel,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: labelColor,
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w600,
-                    shadows: overImage
-                        ? const <Shadow>[
-                            Shadow(color: Color(0x99000000), blurRadius: 6),
-                          ]
-                        : null,
-                  ),
+              : Icon(
+                  Icons.cloud_sync_outlined,
+                  size: 19,
+                  color: AppTheme.accent,
                 ),
-              ),
-            ],
-          ),
         ),
       ),
     );
-  }
-
-  /// 顶栏药丸里的短标签：今天 / 昨天 / M-D / 未同步。
-  String get _cloudSyncLabel {
-    final ms = _cloudSyncMs;
-    if (ms == null) return '未同步';
-    final time = DateTime.fromMillisecondsSinceEpoch(ms);
-    final now = DateTime.now();
-    final diff = DateTime(
-      now.year,
-      now.month,
-      now.day,
-    ).difference(DateTime(time.year, time.month, time.day)).inDays;
-    if (diff == 0) return '今天';
-    if (diff == 1) return '昨天';
-    return '${time.month}-${time.day}';
   }
 
   static String _saveTimeText(int? ms) {
@@ -916,10 +913,9 @@ class _GameDetailScreenState extends State<GameDetailScreen>
     }
   }
 
-  /// 信息栏底部的一行操作：启动（主按钮）+ 收藏 + 通关标记。
+  /// 信息栏底部的一行操作：启动（主按钮）+ 收藏 + 云存档同步。
   ///
-  /// 默认模拟器、本游戏启动设置与 ROM 路径都属于「会写入配置」的信息，
-  /// 已统一收敛到「编辑游戏」弹窗，详情页只保留这几项高频操作。
+  /// 通关标记已移到顶栏标题行右侧（贴着「最近游玩」统计）。
   Widget _actionRow() {
     return Row(
       children: [
@@ -935,15 +931,7 @@ class _GameDetailScreenState extends State<GameDetailScreen>
           onTap: _toggleFavorite,
         ),
         const SizedBox(width: 6),
-        _toggleButton(
-          icon: _stats.completed
-              ? Icons.emoji_events
-              : Icons.emoji_events_outlined,
-          tooltip: _stats.completed ? '取消通关标记' : '标记为已通关',
-          active: _stats.completed,
-          activeColor: AppTheme.success,
-          onTap: _toggleCompleted,
-        ),
+        _syncSaveButton(),
       ],
     );
   }
@@ -1007,16 +995,6 @@ class _GameDetailScreenState extends State<GameDetailScreen>
       ),
     );
   }
-
-  /// 本地存档时间卡片。
-  ///
-  /// 云同步时间已上移到顶栏的同步按钮旁；游玩统计（累计时长 / 启动次数 /
-  /// 最近游玩）在标题行右侧，这里只保留本地存档修改时间。
-  Widget _saveTimesCard() => SaveTimesCard(
-    cloudSyncMs: _cloudSyncMs,
-    localSaveTime: _localSaveTime,
-    showCloud: false,
-  );
 
   /// 顶部标题行右侧的游玩统计：累计时长 / 启动次数 / 最近游玩。
   ///
@@ -1295,11 +1273,10 @@ class _GameDetailScreenState extends State<GameDetailScreen>
                     ],
                   ),
                 ),
-                // 启动入口只保留信息栏里的主按钮；收藏 / 通关 / 映射 / 编辑收进右侧
-                // 溢出菜单。云存档同步提到菜单左侧的图标按钮上，点一次即同步当前
-                // 游戏，不必再展开菜单。
+                // 通关标记紧挨标题行右侧的游玩统计；映射 / 编辑收进溢出菜单。
+                // 云存档同步与收藏已移到信息栏底部的一行操作里。
                 actions: [
-                  _cloudSyncAction(overImage),
+                  _completedAction(overImage),
                   _moreActionMenu(overImage),
                   const SizedBox(width: 4),
                 ],
@@ -1537,31 +1514,28 @@ class _GameDetailScreenState extends State<GameDetailScreen>
     ];
   }
 
-  /// 存档时间 / 简介 / 文件信息。
+  /// 简介（本地存档时间卡片已移除：同步时间改在信息栏的云同步按钮里）。
   List<Widget> _detailSection(String description, {bool dense = false}) {
+    if (description.isEmpty) return const <Widget>[];
     return [
-      SizedBox(height: dense ? 8 : 10),
-      _saveTimesCard(),
-      if (description.isNotEmpty) ...[
-        SizedBox(height: dense ? 12 : 16),
-        Text(
-          '游戏简介',
-          style: TextStyle(
-            color: AppTheme.textPrimary,
-            fontSize: dense ? 12.5 : 13,
-            fontWeight: FontWeight.w600,
-          ),
+      SizedBox(height: dense ? 12 : 16),
+      Text(
+        '游戏简介',
+        style: TextStyle(
+          color: AppTheme.textPrimary,
+          fontSize: dense ? 12.5 : 13,
+          fontWeight: FontWeight.w600,
         ),
-        const SizedBox(height: 6),
-        SelectableText(
-          description,
-          style: TextStyle(
-            color: AppTheme.textSecondary,
-            fontSize: dense ? 12.5 : 13,
-            height: 1.65,
-          ),
+      ),
+      const SizedBox(height: 6),
+      SelectableText(
+        description,
+        style: TextStyle(
+          color: AppTheme.textSecondary,
+          fontSize: dense ? 12.5 : 13,
+          height: 1.65,
         ),
-      ],
+      ),
     ];
   }
 
