@@ -8,6 +8,8 @@ import 'package:path_provider/path_provider.dart';
 import '../models/gamepad_binding.dart';
 import '../models/library.dart';
 import '../models/resource_fields.dart';
+import '../services/audio_preferences.dart';
+import '../services/dual_screen_service.dart';
 import '../services/emulator_preflight.dart';
 import '../services/emulator_service.dart';
 import '../services/favorites_service.dart';
@@ -24,6 +26,7 @@ import '../theme.dart';
 import '../theme_controller.dart';
 import '../widgets/accent_color_picker.dart';
 import '../widgets/app_toast.dart';
+import '../widgets/gamepad_navigation.dart';
 import '../widgets/permission_dialog.dart';
 import '../widgets/settings/settings_nav.dart';
 import 'file_browser_screen.dart';
@@ -41,6 +44,9 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen>
     with WidgetsBindingObserver {
+  /// 顶栏「恢复默认设置」按钮：内容区按 ↑ 走到头时的焦点落点。
+  final FocusNode _chromeFocus = FocusNode(debugLabel: 'settings-chrome');
+
   final _devIdController = TextEditingController();
   final _devPasswordController = TextEditingController();
   final _userController = TextEditingController();
@@ -66,6 +72,19 @@ class _SettingsScreenState extends State<SettingsScreen>
 
   /// 主界面右侧是否显示后台任务进度竖条。
   bool _scrapeRail = true;
+
+  /// 双屏异显开关（副屏内容由 [DualScreenService] 统一派发）。
+  bool _dualScreen = false;
+
+  /// 系统检测到的屏幕数量（含主屏），用于提示是否插了副屏。
+  int _screenCount = 1;
+
+  /// 按键音开关（手柄 / 键盘导航反馈音）。
+  bool _uiSounds = AudioPreferences.instance.uiSounds.value;
+
+  /// 媒体资源声音开关（简介视频、媒体轮播视频是否出声）。
+  bool _mediaSound = AudioPreferences.instance.mediaSound.value;
+
   MotionLevel _motion = MotionLevel.full;
   GamepadBindings _bindings = GamepadBindings.defaults;
   String _gamepadHint = 'auto';
@@ -88,6 +107,9 @@ class _SettingsScreenState extends State<SettingsScreen>
 
   /// 轮播视图下背景是否跟随中间卡片的同人图。
   bool _carouselFollowBackdrop = true;
+
+  /// 轮播视图卡片大小（占可用区域的百分比，60–100）。
+  double _carouselCardScale = 100;
 
   /// 配置备份的手动导出目录；null 表示使用应用默认目录。
   String? _exportDir;
@@ -115,6 +137,22 @@ class _SettingsScreenState extends State<SettingsScreen>
   /// 否则从「高级」这类短分组切回长分组会停在上一次的滚动位置。
   final ScrollController _scrollController = ScrollController();
 
+  /// 右侧设置项所在的焦点作用域。
+  ///
+  /// 独立成一个作用域只为一件事：切换分组后能确定地聚焦「第一个设置项」。
+  /// 以前靠 [FocusNode.focusInDirection] 按几何位置找，命中的是离分组条目
+  /// 最近的那一项——也就是用户看到的「焦点跳到右边第二个/第三个选项」。
+  final FocusScopeNode _contentScope = FocusScopeNode(
+    debugLabel: 'settings-content',
+    // 作用域边界不能「停住」：左侧分组栏 / 窄屏分组条都在作用域外，
+    // 方向键走到设置项边缘时要能交回上一层作用域继续找。
+    directionalTraversalEdgeBehavior: TraversalEdgeBehavior.parentScope,
+  );
+
+  /// 把焦点送回左侧分组栏（按 B 时从设置项退回分组栏）。
+  final SettingsGroupFocusController _groupFocus =
+      SettingsGroupFocusController();
+
   /// 是否因缺少权限而等待用户从系统设置返回后自动继续选择目录。
   bool _pendingPick = false;
 
@@ -126,17 +164,64 @@ class _SettingsScreenState extends State<SettingsScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _load();
+    _initDualScreen();
+  }
+
+  /// 双屏异显：读取开关与屏幕数量，并在进入设置页时接管副屏内容。
+  void _initDualScreen() {
+    final service = DualScreenService.instance;
+    _dualScreen = service.enabled.value;
+    _screenCount = service.displayCount.value;
+    service.displayCount.addListener(_onDisplayCountChanged);
+    service.error.addListener(_onDisplayCountChanged);
+    service.errorCode.addListener(_onDisplayCountChanged);
+    service.active.addListener(_onDisplayCountChanged);
+    service.displays.addListener(_onDisplayCountChanged);
+    service.claim(
+      this,
+      const SecondaryPanel.settingsDetail(
+        title: '设置',
+        subtitle: '选择一个设置项',
+        body: '在主屏聚焦或展开某个设置项后，副屏会同步显示该项的说明与当前值。',
+      ),
+    );
+    service.refreshDisplays().then((_) {
+      if (mounted) setState(() => _screenCount = service.displayCount.value);
+    });
+  }
+
+  /// 插拔副屏时更新卡片上的状态提示。
+  void _onDisplayCountChanged() {
+    if (!mounted) return;
+    final service = DualScreenService.instance;
+    setState(() {
+      _screenCount = service.displayCount.value;
+      _dualScreen = service.enabled.value;
+    });
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    DualScreenService.instance.displayCount.removeListener(
+      _onDisplayCountChanged,
+    );
+    DualScreenService.instance.error.removeListener(_onDisplayCountChanged);
+    DualScreenService.instance.errorCode.removeListener(
+      _onDisplayCountChanged,
+    );
+    DualScreenService.instance.active.removeListener(_onDisplayCountChanged);
+    DualScreenService.instance.displays.removeListener(_onDisplayCountChanged);
+    DualScreenService.instance.release(this);
     _devIdController.dispose();
     _devPasswordController.dispose();
     _userController.dispose();
     _passwordController.dispose();
     _translateKeyController.dispose();
     _scrollController.dispose();
+    _contentScope.dispose();
+    _groupFocus.dispose();
+    _chromeFocus.dispose();
     super.dispose();
   }
 
@@ -208,6 +293,7 @@ class _SettingsScreenState extends State<SettingsScreen>
     final detailBlur = await PreferencesService.gameDetailBlur;
     final detailFanart = await PreferencesService.gameDetailFanartBackdrop;
     final carouselFollow = await PreferencesService.carouselFollowBackdrop;
+    final carouselCardScale = await PreferencesService.carouselCardScale;
     final exportDir = await PreferencesService.backupExportDir;
     final playtimeMin = await PreferencesService.playtimeMinSessionSeconds;
     final playtimeMax = await PreferencesService.playtimeMaxSessionMinutes;
@@ -245,6 +331,7 @@ class _SettingsScreenState extends State<SettingsScreen>
       _detailBlur = detailBlur;
       _detailFanartBackdrop = detailFanart;
       _carouselFollowBackdrop = carouselFollow;
+      _carouselCardScale = carouselCardScale;
       _exportDir = exportDir;
       _playtimeMinSeconds = playtimeMin;
       _playtimeMaxMinutes = playtimeMax;
@@ -256,6 +343,7 @@ class _SettingsScreenState extends State<SettingsScreen>
     AppTheme.detailBlur.value = detailBlur;
     AppTheme.detailFanartBackdrop.value = detailFanart;
     AppTheme.carouselBackdropFollow.value = carouselFollow;
+    AppTheme.carouselCardScale.value = carouselCardScale;
     AppTheme.scrapeRail.value = scrapeRail;
   }
 
@@ -271,58 +359,81 @@ class _SettingsScreenState extends State<SettingsScreen>
         title: const Text('设置'),
         actions: [
           IconButton(
+            // 内容区按 ↑ 走到头之后的焦点落点：顶栏最右侧按钮。
+            focusNode: _chromeFocus,
             tooltip: '恢复默认设置',
             onPressed: _restoreDefaults,
             icon: const Icon(Icons.settings_backup_restore),
           ),
         ],
       ),
-      body: SafeArea(
-        child: AppTheme.backdrop(
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              // 宽屏（平板 / 横屏）用左侧分组栏，窄屏用横向分组条，
-              // 360dp 竖屏下不牺牲正文宽度。
-              final wide = constraints.maxWidth >= 700;
-              // 左右两栏共用同一组上下留白，首行才能对齐在同一水平线上；
-              // 侧栏再往下补 4dp，让选项文字与卡片标题的文字基线对齐。
-              final topInset = dense ? 8.0 : 14.0;
-              final bottomInset = dense ? 16.0 : 32.0;
-              if (!wide) {
-                return _contentList(
-                  showStrip: true,
-                  topInset: topInset,
-                  bottomInset: bottomInset,
-                );
-              }
-              return Row(
-                // 两栏等高：侧栏的选中底色一直铺到页面底部，与内容列等长。
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  SizedBox(
-                    width: dense ? 168 : 196,
-                    child: SettingsGroupRail(
-                      value: _group,
-                      onChanged: _selectGroup,
-                      dense: dense,
-                      padding: EdgeInsets.fromLTRB(
-                        12,
-                        topInset + 4,
-                        8,
-                        bottomInset,
-                      ),
-                    ),
-                  ),
-                  Expanded(
-                    child: _contentList(
-                      showStrip: false,
+      // 手柄：进页面后焦点直接落在设置列表上，方向键可用、A 键选中当前项。
+      // 作用域只包 body（包住顶栏会让第一下 ↓ 落到返回按钮上），
+      // 顶栏由 chromeFocusNode 承接。
+      // B 键分层返回：先从右侧设置项退回左侧分组栏，再退出设置页。
+      // 这个 Focus 不参与拖拽走查，只做按键兜底，事件从设置项冒泡上来
+      // 时先经过它，因此能抢在全局「返回上一页」之前把焦点送回分组栏。
+      body: GamepadPageScope(
+        chromeFocusNode: _chromeFocus,
+        child: Focus(
+          canRequestFocus: false,
+          skipTraversal: true,
+          onKeyEvent: _handlePageKey,
+          child: SafeArea(
+            child: AppTheme.backdrop(
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  // 宽屏（平板 / 横屏）用左侧分组栏，窄屏用横向分组条，
+                  // 360dp 竖屏下不牺牲正文宽度。
+                  final wide = constraints.maxWidth >= 700;
+                  // 更宽的主屏（双屏掌机的主屏通常是这类分辨率）把设置项排成两栏：
+                  // 单列长列表会让内容全挤在左侧、右侧大片留空，滚动距离也翻倍。
+                  final twoColumn = constraints.maxWidth >= 1060;
+                  // 左右两栏共用同一组上下留白，首行才能对齐在同一水平线上；
+                  // 侧栏再往下补 4dp，让选项文字与卡片标题的文字基线对齐。
+                  final topInset = dense ? 8.0 : 14.0;
+                  final bottomInset = dense ? 16.0 : 32.0;
+                  if (!wide) {
+                    return _contentList(
+                      showStrip: true,
                       topInset: topInset,
                       bottomInset: bottomInset,
-                    ),
-                  ),
-                ],
-              );
-            },
+                    );
+                  }
+                  return Row(
+                    // 两栏等高：侧栏的选中底色一直铺到页面底部，与内容列等长。
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      SizedBox(
+                        width: dense ? 168 : 196,
+                        child: SettingsGroupRail(
+                          value: _group,
+                          controller: _groupFocus,
+                          // 手柄 / 点击选中分组后，焦点顺势进入右侧设置项。
+                          onChanged: (value) =>
+                              _selectGroup(value, focusContent: true),
+                          dense: dense,
+                          padding: EdgeInsets.fromLTRB(
+                            12,
+                            topInset + 4,
+                            8,
+                            bottomInset,
+                          ),
+                        ),
+                      ),
+                      Expanded(
+                        child: _contentList(
+                          showStrip: false,
+                          topInset: topInset,
+                          bottomInset: bottomInset,
+                          twoColumn: twoColumn,
+                        ),
+                      ),
+                    ],
+                  );
+                },
+              ),
+            ),
           ),
         ),
       ),
@@ -333,6 +444,7 @@ class _SettingsScreenState extends State<SettingsScreen>
     required bool showStrip,
     required double topInset,
     required double bottomInset,
+    bool twoColumn = false,
   }) {
     final cards = _groupCards();
     return ListView(
@@ -340,24 +452,128 @@ class _SettingsScreenState extends State<SettingsScreen>
       padding: EdgeInsets.fromLTRB(16, topInset, 16, bottomInset),
       children: [
         if (showStrip)
-          SettingsGroupStrip(value: _group, onChanged: _selectGroup),
-        // 所有分组统一成「一个子项一行、整行等宽」的折叠列表：
-        // 行与行之间只靠固定间距分隔，左右边缘始终对齐，不再混排双列。
-        for (var i = 0; i < cards.length; i++) ...[
-          if (i > 0) const SizedBox(height: 10),
-          cards[i],
-        ],
+          SettingsGroupStrip(
+            value: _group,
+            controller: _groupFocus,
+            onChanged: (value) => _selectGroup(value, focusContent: true),
+          ),
+        // 设置项收进独立作用域，和分组条 / 分组栏隔开：
+        // 落点、B 键回退都以「右侧设置项」为边界，不会误判到分组条上。
+        // 边缘行为用 parentScope，让方向键在列表边界处仍能逃到分组栏 / 分组条。
+        FocusScope(
+          node: _contentScope,
+          // 作用域节点自己不参与方向键命中：它的矩形覆盖整个内容区，
+          // 一旦成为候选，从分组栏按方向键会「进」到作用域节点上而不是
+          // 第一个设置项（焦点看起来像消失了）。
+          skipTraversal: true,
+          // 普通宽度：一行一张卡片，左右边缘始终对齐；
+          // 超宽主屏：拆成两栏，避免单列长列表把屏幕右侧整片留空。
+          child: twoColumn
+              ? _twoColumnCards(cards)
+              : Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (var i = 0; i < cards.length; i++) ...[
+                      if (i > 0) const SizedBox(height: 10),
+                      cards[i],
+                    ],
+                  ],
+                ),
+        ),
       ],
     );
   }
 
+  /// 超宽屏双栏：卡片按奇偶分到左右两列，一屏能看更多设置项。
+  ///
+  /// 两列共用同一个滚动容器（外层 ListView），所以仍然是整体滚动；
+  /// 方向键按几何关系在列间左右移动，落点与单列时一致。
+  Widget _twoColumnCards(List<Widget> cards) {
+    final left = <Widget>[];
+    final right = <Widget>[];
+    for (var i = 0; i < cards.length; i++) {
+      final column = i.isEven ? left : right;
+      if (column.isNotEmpty) column.add(const SizedBox(height: 10));
+      column.add(cards[i]);
+    }
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: left,
+          ),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: right,
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// 页面级按键兜底：B 先从右侧设置项退回左侧分组栏。
+  ///
+  /// 返回 true 表示已消费，事件不会再冒泡到全局的「返回上一页」。
+  /// 焦点已经在分组栏（或页面上没有任何控件）时保持不消费，
+  /// 由全局处理器正常退出设置页。
+  KeyEventResult _handlePageKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+    final bindings = GamepadBindingService.instance.bindings;
+    final isBack =
+        key == bindings.keyOf(GamepadAction.back) ||
+        key == LogicalKeyboardKey.escape;
+    if (!isBack) return KeyEventResult.ignored;
+    // 只有焦点确实落在「设置项」上才做这层回退。
+    if (!_contentScope.hasFocus) return KeyEventResult.ignored;
+    if (!_groupFocus.isAttached) return KeyEventResult.ignored;
+    _groupFocus.focus(_group);
+    return KeyEventResult.handled;
+  }
+
   /// 切换设置分组：回到列表顶部，避免从短分组切回长分组时停在中间。
-  void _selectGroup(SettingsGroup value) {
-    if (value == _group) return;
+  ///
+  /// [focusContent] 用于「用户在左侧分组栏按 A / 点击选中分组」的场景：把手柄
+  /// 焦点顺势送进右侧该分组的第一个设置项，否则焦点留在分组栏上，方向键只会
+  /// 在顶部几个分组之间打转，看起来就是「进不去这一级的设置项」。
+  void _selectGroup(SettingsGroup value, {bool focusContent = false}) {
+    if (value == _group) {
+      if (focusContent) _focusContentPane();
+      return;
+    }
     setState(() => _group = value);
     if (_scrollController.hasClients) {
       _scrollController.jumpTo(0);
     }
+    if (focusContent) _focusContentPane();
+  }
+
+  /// 帧尾把焦点从分组栏送进内容区。
+  ///
+  /// 取「内容区阅读顺序上的第一个设置项」，而不是按几何方向找最近的
+  /// 那个：分组条目与设置卡片在纵向上并排，方向键命中哪一张取决于两栏的
+  /// 行高差，结果经常是右边第二个 / 第三个选项。
+  void _focusContentPane() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final scopeContext = _contentScope.context;
+      if (scopeContext == null) return;
+      // ignoreCurrentFocus 是关键：作用域里还留着上一次的落点，
+      // 不忽略它的话「第一个」会变成「旧落点的下一个」。
+      final policy =
+          FocusTraversalGroup.maybeOf(scopeContext) ??
+          ReadingOrderTraversalPolicy();
+      final first = policy.findFirstFocus(
+        _contentScope,
+        ignoreCurrentFocus: true,
+      );
+      first?.requestFocus();
+    });
   }
 
   /// 当前分组的设置项：一个子项一行，全部整行、默认折叠。
@@ -379,9 +595,12 @@ class _SettingsScreenState extends State<SettingsScreen>
           _sideMenuCard(),
           _scrapeRailCard(),
           _carouselBackdropCard(),
+          _carouselCardScaleCard(),
           _mainBackgroundCard(),
           _detailBackdropCard(),
           _motionCard(),
+          _dualScreenCard(),
+          _audioCard(),
         ];
       case SettingsGroup.scrape:
         return <Widget>[_accountCard(), _translateCard(), _optionsCard()];
@@ -936,6 +1155,71 @@ class _SettingsScreenState extends State<SettingsScreen>
     );
   }
 
+  /// 轮播视图卡片大小：卡片太大时上下会顶满整块区域，留白不足且压迫感强。
+  ///
+  /// 这里只暴露百分比，实际换算在主界面轮播组件里按可用区域做，横屏 / 竖屏 /
+  /// 分屏都能得到一致的比例；拖动过程中即时预览，松手才落盘。
+  Widget _carouselCardScaleCard() {
+    final percent = _carouselCardScale.round();
+    return GlassExpansionCard(
+      key: const ValueKey('settings-carousel-card-scale'),
+      title: '轮播视图卡片大小',
+      icon: Icons.aspect_ratio_rounded,
+      summary: percent >= 100 ? '铺满可用区域' : '占可用区域 $percent%',
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: SliderTheme(
+                data: SliderThemeData(
+                  trackHeight: 3,
+                  activeTrackColor: AppTheme.accent,
+                  inactiveTrackColor: AppTheme.border,
+                  thumbColor: AppTheme.accent,
+                  overlayShape: const RoundSliderOverlayShape(
+                    overlayRadius: 14,
+                  ),
+                ),
+                child: Slider(
+                  value: _carouselCardScale.clamp(60, 100),
+                  min: 60,
+                  max: 100,
+                  divisions: 8,
+                  label: '$percent%',
+                  onChanged: (v) {
+                    setState(() => _carouselCardScale = v);
+                    // 同步全局状态：主界面轮播立即按新尺寸重排。
+                    AppTheme.carouselCardScale.value = v;
+                  },
+                  onChangeEnd: (v) =>
+                      PreferencesService.setCarouselCardScale(v),
+                ),
+              ),
+            ),
+            SizedBox(
+              width: 44,
+              child: Text(
+                '$percent%',
+                textAlign: TextAlign.end,
+                style: TextStyle(
+                  color: AppTheme.textPrimary,
+                  fontSize: 12,
+                  fontFeatures: const <FontFeature>[
+                    FontFeature.tabularFigures(),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+        Text(
+          '调小后卡片四周留白更多，横屏时相邻卡片露出的部分也更多。',
+          style: TextStyle(color: AppTheme.textSecondary, fontSize: 11),
+        ),
+      ],
+    );
+  }
+
   /// 主界面背景：自定义图片 + 模糊度（同时作用于轮播同人图背景）。
   Widget _mainBackgroundCard() {
     return GlassExpansionCard(
@@ -1232,6 +1516,308 @@ class _SettingsScreenState extends State<SettingsScreen>
         ),
       ],
     );
+  }
+
+  /// 双屏异显：把第二块屏幕变成游戏简介 / 媒体资源 / 设置项的第二画面。
+  Widget _dualScreenCard() {
+    final service = DualScreenService.instance;
+    final hasSecondary = _screenCount > 1;
+    // 以原生是否真的把副屏窗口展示出来为准：只相信自己开启了开关时，
+    // 副屏失败（镜像屏 / 窗口被拒）会表现为「两块屏还是同一画面」。
+    final displayed = service.active.value;
+    final failure = service.error.value;
+    // 错误码比文案有用得多：文案只描述现象，码能定位到具体环节。
+    final code = service.errorCode.value;
+    final failureText = failure == null
+        ? null
+        : (code == null || code.isEmpty ? failure : '[$code] $failure');
+    final summary = service.displaySummary;
+    final displayLines = _displayLines(service.displays.value);
+    final String status;
+    if (!_dualScreen) {
+      status = '关闭';
+    } else if (displayed) {
+      status = '已开启';
+    } else if (failureText != null) {
+      status = '无法显示';
+    } else if (hasSecondary) {
+      status = '正在启动';
+    } else {
+      status = '等待副屏';
+    }
+    return GlassExpansionCard(
+      key: const ValueKey('settings-dual-screen'),
+      title: '双屏异显',
+      icon: Icons.connected_tv,
+      summary: status,
+      secondaryFacts: <String>[
+        '检测到屏幕：$_screenCount 块',
+        if (summary != null) summary,
+        if (!hasSecondary) '当前未检测到副屏',
+        if (failureText != null) failureText,
+      ],
+      secondaryBody:
+          '开启后，第二块屏幕会同步显示主界面焦点卡片的简介与视频、'
+          '游戏详情页的媒体资源轮播，以及这里选中的设置项说明。',
+      children: [
+        _switchTile(
+          '开启双屏异显',
+          _dualScreen,
+          (v) {
+            setState(() => _dualScreen = v);
+          },
+          (v) async {
+            await DualScreenService.instance.setEnabled(v);
+            if (!mounted) return;
+            setState(
+              () =>
+                  _screenCount = DualScreenService.instance.displayCount.value,
+            );
+          },
+        ),
+        const SizedBox(height: 4),
+        Text(
+          failureText ??
+              (hasSecondary
+                  ? '已检测到 $_screenCount 块屏幕：主界面的焦点卡片、'
+                        '详情页的媒体资源与选中的设置项会同步到副屏。'
+                  : '当前只有一块屏幕。连接副屏（折叠屏外屏 / 外接显示器）后，'
+                        '开启本项即可自动显示。'),
+          style: TextStyle(
+            color: failureText != null ? AppTheme.accent : AppTheme.textSecondary,
+            fontSize: 12,
+            height: 1.5,
+          ),
+        ),
+        // 出故障时即使拿不到显示器清单也要能看到诊断入口。
+        if (displayLines.isNotEmpty || failureText != null) ...[
+          const SizedBox(height: 12),
+          _diagnosticsBox(displayLines),
+        ],
+      ],
+    );
+  }
+
+  /// 声音开关：按键音与媒体资源声音。
+  Widget _audioCard() {
+    return GlassExpansionCard(
+      key: const ValueKey('settings-audio'),
+      title: '声音',
+      icon: Icons.volume_up_outlined,
+      summary:
+          '${_uiSounds ? '按键音开' : '按键音关'} · '
+          '${_mediaSound ? '媒体声音开' : '媒体声音关'}',
+      secondaryFacts: <String>[
+        '按键音：${_uiSounds ? '开启' : '关闭'}',
+        '媒体资源声音：${_mediaSound ? '开启' : '关闭'}',
+      ],
+      secondaryBody:
+          '按键音：手柄方向键、确认键与返回键的点击反馈音。'
+          '媒体资源声音：主界面简介视频和游戏详情页轮播视频是否出声；'
+          '关闭后视频仍然播放，只是静音。',
+      children: [
+        _switchTile('按键音', _uiSounds, (v) => setState(() => _uiSounds = v), (
+          v,
+        ) async {
+          await AudioPreferences.instance.setUiSounds(v);
+          if (!mounted) return;
+          setState(() => _uiSounds = AudioPreferences.instance.uiSounds.value);
+        }),
+        _switchTile(
+          '媒体资源声音',
+          _mediaSound,
+          (v) => setState(() => _mediaSound = v),
+          (v) async {
+            await AudioPreferences.instance.setMediaSound(v);
+            if (!mounted) return;
+            setState(
+              () => _mediaSound = AudioPreferences.instance.mediaSound.value,
+            );
+          },
+        ),
+        const SizedBox(height: 4),
+        Text(
+          '进入模拟器后主屏与副屏的媒体视频都会自动暂停，'
+          '不会在后台继续播放声音。',
+          style: TextStyle(
+            color: AppTheme.textSecondary,
+            fontSize: 12,
+            height: 1.5,
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// 显示器诊断信息：把原生真实探测结果摊开，避免「双屏不生效」时无从排查。
+  Widget _diagnosticsBox(List<String> lines) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: AppTheme.subtleFill,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Icon(
+                Icons.monitor_heart_outlined,
+                size: 14,
+                color: AppTheme.accent,
+              ),
+              const SizedBox(width: 6),
+              Text(
+                '显示器诊断',
+                style: TextStyle(
+                  color: AppTheme.textPrimary,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const Spacer(),
+              // 副屏黑屏时最需要的就是这一屏：错误码 + 各阶段耗时 + 时间线。
+              TextButton(
+                onPressed: _showDualScreenDiagnostics,
+                style: TextButton.styleFrom(
+                  padding: EdgeInsets.zero,
+                  minimumSize: const Size(0, 24),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                child: Text(
+                  '诊断代码',
+                  style: TextStyle(
+                    color: AppTheme.accent,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          for (final line in lines)
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Text(
+                line,
+                style: TextStyle(
+                  color: AppTheme.textSecondary,
+                  fontSize: 11,
+                  height: 1.45,
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// 打开完整诊断报告：错误码、各阶段耗时、引擎状态与最近时间线。
+  ///
+  /// 只展示不可编辑的 `SelectableText` + 一键复制，方便直接贴出来排查。
+  Future<void> _showDualScreenDiagnostics() async {
+    final service = DualScreenService.instance;
+    final data = await service.fetchDiagnostics();
+    if (!mounted) return;
+    if (data.isEmpty) {
+      AppToast.show(context, '当前环境不支持双屏诊断');
+      return;
+    }
+    final report = service.buildDiagnosticsReport(data);
+    final code = data['errorCode'];
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Row(
+          children: [
+            Icon(Icons.bug_report_outlined, size: 18, color: AppTheme.accent),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                code is String && code.isNotEmpty ? '双屏诊断 · $code' : '双屏诊断',
+                style: TextStyle(color: AppTheme.textPrimary, fontSize: 16),
+              ),
+            ),
+          ],
+        ),
+        content: SizedBox(
+          width: 560,
+          child: SingleChildScrollView(
+            child: SelectableText(
+              report,
+              style: TextStyle(
+                color: AppTheme.textSecondary,
+                fontSize: 11,
+                height: 1.45,
+              ),
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: report));
+              if (!dialogContext.mounted) return;
+              AppToast.show(dialogContext, '诊断信息已复制');
+            },
+            child: const Text('复制'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('关闭'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 把原生回传的显示器参数整理成人类可读的诊断行。
+  List<String> _displayLines(List<Map<String, Object?>> displays) {
+    const stateNames = <int, String>{
+      0: '状态未知',
+      1: '熄屏',
+      2: '点亮',
+      3: '休眠',
+      4: '休眠',
+      5: 'VR',
+      6: '挂起',
+    };
+    final lines = <String>[];
+    for (final display in displays) {
+      final id = display['id'];
+      final name = '${display['name'] ?? '未命名'}';
+      final width = display['width'];
+      final height = display['height'];
+      final density = display['density'];
+      final state = display['state'];
+      final usable = display['usable'] == true;
+      // 会参与副屏展示尝试的屏（含厂商 private 屏 / 镜像克隆屏）：原生会
+      // 按 rank 挨个试，所以这里不能只按 usable 判「不可用」。
+      final candidate = (display['candidate'] ?? usable) == true;
+      final size = (width is num && height is num) ? '$width×$height' : '尺寸未知';
+      final stateName = state is num
+          ? (stateNames[state.toInt()] ?? '状态未知')
+          : '状态未知';
+      final label = id == 0 ? '主屏' : '屏幕 $id';
+      // `usable` 是「能否独立显示」的静态判定（presentation 且非 private）；
+      // private 屏（镜像 / 厂商双屏服务持有）仍会被尝试，单独提示。
+      final capability = id == 0
+          ? '主屏'
+          : usable
+          ? '可独立显示'
+          : candidate
+          ? '镜像 / 厂商持有（仍会尝试）'
+          : '不可用';
+      lines.add(
+        '$label · $name · $size'
+        '${density is num ? ' · ${density}dpi' : ''} · $stateName · $capability',
+      );
+    }
+    return lines;
   }
 
   /// 手柄按键映射：每个动作可单独重新绑定，立即生效。
@@ -1735,6 +2321,12 @@ class _SettingsScreenState extends State<SettingsScreen>
     if (!mounted) return;
     await ThemeController.instance.load();
     await _load();
+    if (mounted) {
+      setState(() {
+        _dualScreen = DualScreenService.instance.enabled.value;
+        _screenCount = DualScreenService.instance.displayCount.value;
+      });
+    }
     _showMessage('已恢复默认设置');
   }
 

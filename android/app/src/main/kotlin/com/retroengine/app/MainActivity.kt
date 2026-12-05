@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
+import android.content.ClipData
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -19,10 +20,12 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.Process
+import android.os.StrictMode
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Base64
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
@@ -50,17 +53,37 @@ class MainActivity : FlutterActivity() {
             "com.retroarch.browser.retroactivity.RetroActivityFuture"
     }
 
+    /** 双屏异显桥接（副屏 Activity + 第二个 Flutter 引擎）。 */
+    private var dualScreenBridge: DualScreenBridge? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         allowDrawingIntoCutout()
         // 必须放在 super.onCreate 之后：FlutterActivity 会在 onCreate 末尾调用
         // configureStatusBarForFullscreenFlutterExperience，把系统栏重新显示出来。
         hideSystemBars()
+        suppressSystemFocusHighlight()
     }
 
     override fun onResume() {
         super.onResume()
         hideSystemBars()
+        // 副屏 Activity 可能已被系统回收（例如内存紧张时），
+        // 回到前台时补展示一次，否则用户会以为双屏功能失效了。
+        dualScreenBridge?.onHostResume()
+    }
+
+    override fun onPause() {
+        // 主屏离开前台后副屏会被系统单独回收，桥接据此区分「后台回收」与
+        // 「用户主动关闭」，避免无意义的自动重试。
+        dualScreenBridge?.onHostPause()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        dualScreenBridge?.dispose()
+        dualScreenBridge = null
+        super.onDestroy()
     }
 
     /**
@@ -72,7 +95,42 @@ class MainActivity : FlutterActivity() {
      */
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) hideSystemBars()
+        if (hasFocus) {
+            hideSystemBars()
+            suppressSystemFocusHighlight()
+        }
+    }
+
+    /**
+     * 关掉 Android 的 DPad 默认焦点高亮（整屏外面那圈绿线）。
+     *
+     * 手柄按方向键时 [FlutterView] 会拿到系统焦点，Android 26+ 会对「获得焦点
+     * 的视图」绘制 `defaultFocusHighlight`（颜色取自 `colorControlHighlight`，
+     * 很多掌机 ROM 是绿色），而 FlutterView 铺满整屏，于是看起来就是窗口四周
+     * 套了一圈绿框。焦点环我们自己在 Flutter 里用 `FocusGlow` 画（更精确、可控），
+     * 系统这层纯属重复，直接全树关掉。
+     *
+     * 主题里的 `android:defaultFocusHighlightEnabled=false` 已覆盖新建视图，
+     * 这里再对已存在的视图补一刀（FlutterView 是在 configureFlutterEngine
+     * 之后才加到窗口上的，theme 属性对它有效，但装饰视图需要显式设置）。
+     */
+    private fun suppressSystemFocusHighlight() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        try {
+            window.decorView.defaultFocusHighlightEnabled = false
+            disableFocusHighlightRecursively(window.decorView)
+        } catch (e: Exception) {
+            // 窗口尚未就绪时忽略，下次焦点变化会再补一次。
+        }
+    }
+
+    private fun disableFocusHighlightRecursively(view: View) {
+        view.defaultFocusHighlightEnabled = false
+        if (view is ViewGroup) {
+            for (index in 0 until view.childCount) {
+                disableFocusHighlightRecursively(view.getChildAt(index))
+            }
+        }
     }
 
     /** 允许内容画到刘海 / 挖孔区域，否则状态栏隐藏后屏幕顶部仍会空出一条。 */
@@ -115,6 +173,8 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        dualScreenBridge?.dispose()
+        dualScreenBridge = DualScreenBridge(this, flutterEngine).also { it.attach() }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -581,15 +641,51 @@ class MainActivity : FlutterActivity() {
         val builders = ArrayList<() -> LaunchAttempt>()
         when (mode) {
             "retroarch" -> builders.add { buildRetroArchIntent(pkg, activity, rom, core, cores, extras) }
-            "aethersx2" -> builders.add { buildAetherSx2Intent(pkg, activity, rom, extras) }
+            "aethersx2" -> {
+                // 旧配置里 ARMSX2 曾被归入 AetherSX2 系：先按它真正支持的
+                // ACTION_VIEW 启动，失败再退回 bootPath 兜底。
+                if (isArmsx2Package(pkg)) {
+                    builders.add { buildArmsx2Intent(pkg, activity, rom, extras) }
+                }
+                builders.add { buildAetherSx2Intent(pkg, activity, rom, extras) }
+                // 类名对不上时，退到主 Activity 再试。
+                builders.add { buildAetherSx2Intent(pkg, "", rom, extras, forceLauncher = true) }
+            }
+            // Citra / Azahar / Lime3DS：EmulationActivity + content:// + SelectedGame。
+            // "gamepath" 是旧版本写下的标识，按同一套方式处理。
+            "citra", "gamepath" -> {
+                builders.add { buildCitraIntent(pkg, activity, rom, mime, extras) }
+                // 类名对不上时，退一步把内容交给主 Activity 再试一次。
+                builders.add { buildCitraIntent(pkg, "", rom, mime, extras, forceLauncher = true) }
+            }
+            // DraStic：data 必须是 file:// 绝对路径。
+            "fileuri" -> {
+                builders.add { buildFileUriIntent(pkg, activity, rom, extras) }
+                builders.add { buildFileUriIntent(pkg, "", rom, extras, forceLauncher = true) }
+            }
             else -> {
+                // Citra 系改包名版本（Azahar RF 等）存的是通用模式：仍然先按
+                // EmulationActivity 直载，失败再退回普通 ACTION_VIEW。
+                if (isCitraFamilyPackage(pkg)) {
+                    builders.add { buildCitraIntent(pkg, activity, rom, mime, extras) }
+                    builders.add { buildCitraIntent(pkg, "", rom, mime, extras, forceLauncher = true) }
+                }
                 if (isAetherSx2Package(pkg)) {
                     builders.add { buildAetherSx2Intent(pkg, activity, rom, extras) }
+                }
+                // ARMSX2 的 intent-filter 只声明了 octet-stream，且需要
+                // ClipData + 授权才能真正读取 FileProvider 的 URI。
+                if (isArmsx2Package(pkg)) {
+                    builders.add { buildArmsx2Intent(pkg, activity, rom, extras) }
+                    // 渠道版可能改了类名，退回它自己的出口再试一次。
+                    builders.add { buildArmsx2Intent(pkg, "", rom, extras) }
                 }
                 builders.add {
                     LaunchAttempt(
                         Intent(Intent.ACTION_VIEW).apply {
-                            setDataAndType(contentUri(rom), mime)
+                            val uri = contentUri(rom)
+                            setDataAndType(uri, mime)
+                            clipData = ClipData.newRawUri(rom.name, uri)
                             setPackage(pkg)
                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                             extras.forEach { (k, v) -> putExtra(k, v) }
@@ -600,6 +696,7 @@ class MainActivity : FlutterActivity() {
             }
         }
 
+        val tried = HashSet<String>()
         for (build in builders) {
             val attempt = try {
                 build()
@@ -608,13 +705,17 @@ class MainActivity : FlutterActivity() {
             }
             val intent = attempt.intent
             if (pm.resolveActivity(intent, 0) == null) continue
+            // 多个 builder 可能解析到同一个组件（例如都退回主 Activity），
+            // 同一个组件只试一次，避免无意义的重复启动。
+            val key = intent.component?.flattenToShortString() ?: intent.`package`.orEmpty()
+            if (key.isNotEmpty() && !tried.add(key)) continue
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             try {
                 startActivity(intent)
                 return launchResult(
                     success = true,
                     direct = attempt.direct,
-                    reason = if (attempt.direct) "ok" else "core_unresolved",
+                    reason = if (attempt.direct) "ok" else if (mode == "retroarch") "core_unresolved" else "fallback",
                     message = attempt.message ?: "",
                     packageName = pkg,
                     mode = mode,
@@ -668,6 +769,32 @@ class MainActivity : FlutterActivity() {
         pkg == "xyz.aethersx2.android" || pkg == "org.pcsx2.pcsx2"
 
     /**
+     * ARMSX2 系包名。
+     *
+     * 官方包名是 `com.armsx2`；国内渠道分发版把 com 拼成了 come
+     * （`come.nanodata.armsx2` / `.debug`），启动方式一致。
+     */
+    private fun isArmsx2Package(pkg: String): Boolean =
+        pkg == "com.armsx2" || pkg == "com.armsx2.debug" ||
+            pkg == "come.nanodata.armsx2" || pkg == "come.nanodata.armsx2.debug"
+
+    /**
+     * Citra 系包名判定，与 Dart 侧 `isCitraFamilyPackage` 保持一致。
+     *
+     * Azahar 的第三方构建 / 改包名版本（例如 Azahar RF）applicationId 常带
+     * 后缀，白名单精确匹配不到就会落到通用 ACTION_VIEW，只打开模拟器主界面。
+     * 这里按命名空间前缀识别，Activity 类名交给 [resolveTargetActivity] 探测。
+     */
+    private fun isCitraFamilyPackage(pkg: String): Boolean =
+        pkg == "org.citra_emu.citra" || pkg == "org.citra_emu.citra.canary" ||
+            pkg == "org.azahar_emu.azahar" || pkg == "io.github.lime3ds.android" ||
+            pkg.startsWith("org.citra_emu.") ||
+            pkg.startsWith("org.azahar_emu.") ||
+            pkg.startsWith("io.github.lime3ds.") ||
+            pkg.startsWith("io.github.azahar") ||
+            pkg.contains("azahar") || pkg.contains("lime3ds")
+
+    /**
      * AetherSX2 / PCSX2 Android：EmulationActivity 通过 `bootPath` 字符串 extra
      * 接收 ROM。参照 Pegasus 等成熟前端验证过的命令，这里必须传**纯文件系统
      * 绝对路径**（如 /storage/emulated/0/ROM/PS2/game.iso），既不能加 file://
@@ -679,11 +806,14 @@ class MainActivity : FlutterActivity() {
         pkg: String,
         activity: String,
         rom: File,
-        extras: Map<String, String>
+        extras: Map<String, String>,
+        forceLauncher: Boolean = false
     ): LaunchAttempt {
-        val targetActivity = activity.ifEmpty {
-            findEmulationActivity(pkg) ?: "$pkg.EmulationActivity"
-        }
+        // 不能硬编码 "$pkg.EmulationActivity"：PCSX2 的类名不一定这么叫，
+        // 猜错时 resolveActivity 为 null，表现为「点了游戏只开主界面」。
+        val targetActivity = resolveTargetActivity(
+            pkg, activity, "EmulationActivity", forceLauncher
+        ) ?: throw IllegalStateException("找不到可用的启动 Activity")
         val intent = Intent(Intent.ACTION_MAIN).apply {
             component = ComponentName(pkg, targetActivity)
             // 直接传绝对路径字符串，不要包成 Uri。
@@ -693,17 +823,172 @@ class MainActivity : FlutterActivity() {
             addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
             addFlags(Intent.FLAG_ACTIVITY_NO_HISTORY)
         }
+        // 退回主 Activity 时无法保证它真的读 bootPath，按「只打开主界面」上报。
+        return LaunchAttempt(intent, direct = !forceLauncher)
+    }
+
+    /**
+     * ARMSX2：通过 ACTION_VIEW + content:// 文档 URI 直接加载光盘镜像。
+     *
+     * 它虽然源自 PCSX2，但启动入口与 AetherSX2 不同：入口 Activity 是
+     * `com.armsx2.Main`，读取 `intent.data`（其次 EXTRA_STREAM / ClipData /
+     * `path|game|rom|uri`），**不读** `bootPath`。之前按 AetherSX2 的方式
+     * 传 bootPath，结果只会打开模拟器主界面。
+     *
+     * 必须显式指定组件：清单里 BootSplashActivity、Main、MainActivity
+     * （alias）都注册了同样的 ACTION_VIEW 过滤器，只 setPackage 会命中多个
+     * 匹配项并弹出选择器。ClipData 与 GRANT_READ_URI_PERMISSION 缺一不可，
+     * 否则目标应用打开 FileProvider URI 时会抛 SecurityException。
+     */
+    private fun buildArmsx2Intent(
+        pkg: String,
+        activity: String,
+        rom: File,
+        extras: Map<String, String>
+    ): LaunchAttempt {
+        val target = resolveTargetActivity(pkg, activity, "Main")
+            ?: throw IllegalStateException("找不到 ARMSX2 的启动 Activity")
+        val uri = contentUri(rom)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            component = ComponentName(pkg, target)
+            // 必须给 octet-stream：ARMSX2 的 filter 只声明了 ISO / gzip /
+            // octet-stream，给 */* 时无法命中。
+            setDataAndType(uri, "application/octet-stream")
+            clipData = ClipData.newRawUri(rom.name, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            extras.forEach { (k, v) -> putExtra(k, v) }
+        }
         return LaunchAttempt(intent, direct = true)
     }
 
-    /** 在该应用内查找名为 *EmulationActivity 的 Activity（不同分支类名略有差异）。 */
-    private fun findEmulationActivity(pkg: String): String? {
+    /**
+     * Citra / Azahar / Lime3DS：EmulationActivity 从 Intent 的 data
+     * （content:// 文档 URI）打开游戏，`SelectedGame` / `SelectedTitle`
+     * 两个 extra 用于标题回显。
+     *
+     * 这些应用的主 Activity 只负责游戏列表，普通 ACTION_VIEW 会被忽略。
+     * 另外，旧实现只传 `GamePath` 绝对路径也是错的：Citra 的 GameHelper
+     * 用 `data ?: Uri.parse(SelectedGame)` 交给 ContentResolver 打开文件
+     * 描述符，根本不读 GamePath，表现同样是「只打开主界面」。
+     */
+    private fun buildCitraIntent(
+        pkg: String,
+        activity: String,
+        rom: File,
+        mime: String,
+        extras: Map<String, String>,
+        forceLauncher: Boolean = false
+    ): LaunchAttempt {
+        val target = resolveTargetActivity(pkg, activity, "EmulationActivity", forceLauncher)
+            ?: throw IllegalStateException("找不到可用的启动 Activity")
+        val uri = contentUri(rom)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            component = ComponentName(pkg, target)
+            setDataAndType(uri, mime.ifBlank { "application/octet-stream" })
+            // ClipData 让授权在 Android 5.0+ 上随 Intent 一起传递。
+            clipData = ClipData.newRawUri(rom.name, uri)
+            putExtra("SelectedGame", uri.toString())
+            putExtra("SelectedTitle", rom.nameWithoutExtension)
+            // 兼容极少数仍读 GamePath 的旧分支；官方 Citra/Azahar 会忽略。
+            putExtra("GamePath", rom.absolutePath)
+            extras.forEach { (k, v) -> putExtra(k, v) }
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK)
+            addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        }
+        // 退回主 Activity 时无法保证它真的读 data，按「只打开主界面」上报。
+        return LaunchAttempt(intent, direct = !forceLauncher)
+    }
+
+    /**
+     * DraStic：把 ROM 绝对路径以 `file://` 形式放进 data。
+     *
+     * DraStic 会把 data 交给 File 解析，拿到 FileProvider 的 content://
+     * （`content://com.retroengine.app.fileprovider/...`）时还原不出真实
+     * 路径，于是弹「unable to open game from content://...」。换成 file://
+     * 才能直载 —— 代价是必须豁免 FileUriExposed 检查，目标应用拿到路径后
+     * 自己按存储权限读文件。
+     */
+    private fun buildFileUriIntent(
+        pkg: String,
+        activity: String,
+        rom: File,
+        extras: Map<String, String>,
+        forceLauncher: Boolean = false
+    ): LaunchAttempt {
+        try {
+            // `StrictMode.disableDeathOnFileUriExposure()` 是隐藏 API，编译期不可见。
+            // 它做的事就是清掉 VmPolicy 里的 DEATH_ON_FILE_URI_EXPOSURE 惩罚，
+            // 这里装一份不含该惩罚的空策略即可等效豁免，且不用碰反射黑名单。
+            StrictMode.setVmPolicy(StrictMode.VmPolicy.Builder().build())
+        } catch (e: Exception) {
+            // 策略已被冻结等极端情况忽略，最坏结果仍是 file:// 被拦截。
+        }
+        val target = resolveTargetActivity(pkg, activity, "DraSticActivity", forceLauncher)
+            ?: throw IllegalStateException("找不到可用的启动 Activity")
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            component = ComponentName(pkg, target)
+            setData(Uri.fromFile(rom))
+            extras.forEach { (k, v) -> putExtra(k, v) }
+            addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK)
+            addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        }
+        // 退回主 Activity 时无法保证它真的读 data，按「只打开主界面」上报。
+        return LaunchAttempt(intent, direct = !forceLauncher)
+    }
+
+    /**
+     * 解析「应当接收 ROM 的 Activity」类名。
+     *
+     * 优先用配置里显式指定的（支持 `.DraSticActivity` 这种相对写法），其次按
+     * 类名后缀在清单里找（EmulationActivity / DraSticActivity），最后退回应用
+     * 的启动 Activity —— 有些分支把入口就做在主界面上，只能退而求其次。
+     */
+    private fun resolveTargetActivity(
+        pkg: String,
+        explicit: String,
+        suffix: String?,
+        forceLauncher: Boolean = false
+    ): String? {
+        if (!forceLauncher) {
+            val requested = explicit.trim()
+            if (requested.isNotEmpty()) {
+                val full = when {
+                    requested.startsWith(".") -> pkg + requested
+                    requested.contains('.') -> requested
+                    else -> "$pkg.$requested"
+                }
+                // 配置里写错类名（应用升级后改了包结构）时不能死磕，
+                // 否则会直接落到「打不开」；继续按后缀在清单里找一遍。
+                if (activityExists(pkg, full)) return full
+            }
+            if (suffix != null) {
+                findActivityEndingWith(pkg, suffix)?.let { return it }
+            }
+        }
+        return try {
+            packageManager.getLaunchIntentForPackage(pkg)?.component?.className
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** 该类名在目标应用清单里是否真的存在（含未导出的 Activity）。 */
+    private fun activityExists(pkg: String, className: String): Boolean = try {
+        packageManager.getActivityInfo(ComponentName(pkg, className), 0)
+        true
+    } catch (e: Exception) {
+        false
+    }
+
+    /** 在该应用内查找类名以 [suffix] 结尾的 Activity（不同分支类名略有差异）。 */
+    private fun findActivityEndingWith(pkg: String, suffix: String): String? {
         return try {
             @Suppress("DEPRECATION")
             packageManager.getPackageInfo(pkg, PackageManager.GET_ACTIVITIES)
                 .activities
                 ?.mapNotNull { it.name }
-                ?.firstOrNull { it.substringAfterLast('.').endsWith("EmulationActivity") }
+                ?.firstOrNull { it.substringAfterLast('.').endsWith(suffix) }
         } catch (e: Exception) {
             null
         }

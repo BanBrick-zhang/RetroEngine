@@ -9,7 +9,7 @@ import 'package:retroengine/widgets/decoded_file_image.dart';
 import 'package:retroengine/widgets/library/game_card.dart';
 
 /// 网格卡片只保留四项信息：游玩时长（右上）、游戏名 / 开发商 / 发售日期
-/// （底部居中），封面按 cover 裁切填满，不留空白。
+/// （叠在封面内侧底部），封面按 cover 裁切填满整个正方形卡片。
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -50,7 +50,7 @@ void main() {
             crossAxisCount: 2,
             mainAxisSpacing: 10,
             crossAxisSpacing: 10,
-            childAspectRatio: 0.62,
+            childAspectRatio: 1,
             children: [
               GameGridCard(
                 platform: platform,
@@ -68,18 +68,30 @@ void main() {
     await tester.pump();
   }
 
-  testWidgets('底部居中显示游戏名与开发商 · 发售日期', (tester) async {
+  testWidgets('游戏名与开发商 · 发售日期叠在封面内侧底部', (tester) async {
     await pumpCard(tester);
 
     final Finder name = find.text('Super Mario Advance');
     final Finder meta = find.text('Nintendo · 2001-03-21');
     expect(name, findsOneWidget);
     expect(meta, findsOneWidget);
-    expect(tester.widget<Text>(name).textAlign, TextAlign.center);
-    expect(tester.widget<Text>(meta).textAlign, TextAlign.center);
 
-    // 两者水平中线一致，即居中排布。
-    expect(tester.getCenter(name).dx, closeTo(tester.getCenter(meta).dx, 1.5));
+    final Rect card = tester.getRect(find.byType(GameGridCard));
+    final Rect nameRect = tester.getRect(name);
+    final Rect metaRect = tester.getRect(meta);
+
+    // 文字整体落在卡片内部（封面之上），而不是卡片下方的独立文字区。
+    expect(card.contains(nameRect.center), isTrue);
+    expect(card.contains(metaRect.center), isTrue);
+    expect(nameRect.bottom, lessThanOrEqualTo(card.bottom));
+    expect(metaRect.bottom, lessThanOrEqualTo(card.bottom));
+
+    // 纵向顺序：游戏名在上，元信息在下，且都靠底部。
+    expect(nameRect.top, lessThan(metaRect.top));
+    expect(nameRect.top, greaterThan(card.center.dy));
+
+    // 左对齐排布（同一左边界）。
+    expect(nameRect.left, closeTo(metaRect.left, 0.5));
   });
 
   testWidgets('游玩时长固定在封面右上角', (tester) async {
@@ -113,7 +125,7 @@ void main() {
             crossAxisCount: 2,
             mainAxisSpacing: 10,
             crossAxisSpacing: 10,
-            childAspectRatio: 0.62,
+            childAspectRatio: 1,
             children: [
               GameGridCard(
                 platform: platform,

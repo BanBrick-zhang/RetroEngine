@@ -9,6 +9,23 @@ enum LaunchMode {
   /// AetherSX2 系（含 PCSX2 Android）：EmulationActivity + bootPath 文档 URI。
   aetherSx2,
 
+  /// Citra / Azahar / Lime3DS 系：EmulationActivity + content:// + `SelectedGame`。
+  ///
+  /// 这类模拟器的主 Activity 只负责游戏列表，收到 content:// 的 ACTION_VIEW
+  /// 会直接忽略并停在主界面；真正能直载游戏的是 `EmulationActivity`。
+  /// 它读取的是 Intent 的 data（content:// 文档 URI），并通过
+  /// `contentResolver.openFileDescriptor` 打开文件；`SelectedGame` /
+  /// `SelectedTitle` 两个 extra 用于回显游戏名。只传 `GamePath` 绝对路径
+  /// 不会被识别，表现就是停在模拟器主界面。
+  citra,
+
+  /// DraStic：DraSticActivity + ACTION_VIEW + `file://` 本地路径 data。
+  ///
+  /// DraStic 会把 data 里的字符串当路径解析，拿到我们 FileProvider 的
+  /// content://（`content://com.retroengine.app.fileprovider/...`）时解析不出
+  /// 真实路径，直接弹「unable to open game」；换成 file:// 绝对路径才行。
+  fileUri,
+
   /// 通用 ACTION_VIEW：把 ROM 以 content:// 形式交给目标应用。
   view,
 
@@ -18,7 +35,7 @@ enum LaunchMode {
 
 /// 传给原生层的启动方式标识。
 ///
-/// 原生侧按小写字符串分支（`retroarch` / `aethersx2` / `view` / `app`），
+/// 原生侧按小写字符串分支（`retroarch` / `aethersx2` / `citra` / `view` / `app`），
 /// 这里统一转换，避免枚举名大小写与原生判断不一致导致启动方式被忽略。
 extension LaunchModeWire on LaunchMode {
   String get wireName {
@@ -27,6 +44,10 @@ extension LaunchModeWire on LaunchMode {
         return 'retroarch';
       case LaunchMode.aetherSx2:
         return 'aethersx2';
+      case LaunchMode.citra:
+        return 'citra';
+      case LaunchMode.fileUri:
+        return 'fileuri';
       case LaunchMode.view:
         return 'view';
       case LaunchMode.app:
@@ -41,6 +62,10 @@ extension LaunchModeWire on LaunchMode {
         return 'RetroArch 组件';
       case LaunchMode.aetherSx2:
         return 'AetherSX2 组件';
+      case LaunchMode.citra:
+        return '直接加载（Citra/Azahar 组件）';
+      case LaunchMode.fileUri:
+        return '直接加载（文件路径）';
       case LaunchMode.view:
         return '直接加载 ROM';
       case LaunchMode.app:
@@ -55,6 +80,14 @@ LaunchMode launchModeFromName(String? value) {
       return LaunchMode.retroArch;
     case 'aethersx2':
       return LaunchMode.aetherSx2;
+    case 'citra':
+      return LaunchMode.citra;
+    // 旧版本把 Citra 系写成 gamepath（误以为它们读 GamePath），
+    // 这里保留别名，保证历史配置能正常升级到新启动方式。
+    case 'gamepath':
+      return LaunchMode.citra;
+    case 'fileuri':
+      return LaunchMode.fileUri;
     case 'view':
       return LaunchMode.view;
     default:

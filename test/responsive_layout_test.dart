@@ -191,7 +191,7 @@ void main() {
       '返回',
       '搜索',
       '切换游戏',
-      '切换平台',
+      '切换标签',
       '选项',
     ]) {
       expect(find.text(label), findsOneWidget, reason: '缺少手柄提示：$label');

@@ -8,6 +8,8 @@
         <!-- 冷启动时的系统预览窗口也直接全屏，避免首帧前闪一下状态栏 -->
         <item name="android:windowFullscreen">true</item>
         <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+        <!-- 手柄方向键不要给整屏套系统焦点高亮框，焦点环由 Flutter 自己画 -->
+        <item name="android:defaultFocusHighlightEnabled">false</item>
     </style>
     <!-- Theme applied to the Android Window as soon as the process has started.
          This theme determines the color of the Android Window while your
@@ -17,5 +19,20 @@
          This Theme is only used starting with V2 of Flutter's Android embedding. -->
     <style name="NormalTheme" parent="@android:style/Theme.Light.NoTitleBar">
         <item name="android:windowBackground">?android:colorBackground</item>
+        <!-- 同上：运行期窗口也不套系统焦点高亮框 -->
+        <item name="android:defaultFocusHighlightEnabled">false</item>
+    </style>
+
+    <!--
+        副屏专用主题。副屏只在内容就绪后才显示，不需要启动闪屏；
+        纯黑背景最接近掌机下屏的实际外观，也能避免主题色在副屏上闪过一帧。
+        另外故意不继承浅色主题，防止副屏系统栏短暂出现白底。
+    -->
+    <style name="SecondaryDisplayTheme" parent="@android:style/Theme.Black.NoTitleBar.Fullscreen">
+        <item name="android:windowBackground">@android:color/black</item>
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+        <item name="android:defaultFocusHighlightEnabled">false</item>
+        <item name="android:windowContentOverlay">@null</item>
     </style>
 </resources>

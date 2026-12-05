@@ -17,10 +17,10 @@ enum GamepadAction {
   /// 切换到下一款游戏。
   nextGame,
 
-  /// 切换到上一个平台。
+  /// 按顶部标签条顺序切到上一个标签（含最近游玩 / 收藏 / 已安装应用）。
   prevPlatform,
 
-  /// 切换到下一个平台。
+  /// 按顶部标签条顺序切到下一个标签（含最近游玩 / 收藏 / 已安装应用）。
   nextPlatform,
 
   /// 打开侧边菜单 / 选项（设置 / 工具入口）。
@@ -41,9 +41,9 @@ extension GamepadActionInfo on GamepadAction {
       case GamepadAction.nextGame:
         return '下一款游戏';
       case GamepadAction.prevPlatform:
-        return '上一个平台';
+        return '上一个标签';
       case GamepadAction.nextPlatform:
-        return '下一个平台';
+        return '下一个标签';
       case GamepadAction.menu:
         return '选项菜单';
     }
@@ -62,9 +62,9 @@ extension GamepadActionInfo on GamepadAction {
       case GamepadAction.nextGame:
         return '在当前列表中切换到下一款游戏';
       case GamepadAction.prevPlatform:
-        return '按顺序向前切换平台标签';
+        return '按顶部标签顺序向前切换（最近游玩 / 收藏 / 应用 / 平台）';
       case GamepadAction.nextPlatform:
-        return '按顺序向后切换平台标签';
+        return '按顶部标签顺序向后切换（最近游玩 / 收藏 / 应用 / 平台）';
       case GamepadAction.menu:
         return '打开选项菜单，进入设置与工具';
     }
@@ -87,23 +87,24 @@ extension GamepadActionInfo on GamepadAction {
 /// [LogicalKeyboardKey.findKeyByKeyId] 还原，避免直接序列化对象。
 class GamepadBindings {
   const GamepadBindings(Map<GamepadAction, LogicalKeyboardKey> bindings)
-      : _bindings = bindings;
+    : _bindings = bindings;
 
   final Map<GamepadAction, LogicalKeyboardKey> _bindings;
 
   /// 默认映射：A 确认、B 返回、X 搜索、←/→ 切换游戏、
-  /// L1/R1 切换平台、START 选项菜单。
+  /// L1/R1 切换顶部标签、START 选项菜单。
   static const GamepadBindings defaults = GamepadBindings(
-      <GamepadAction, LogicalKeyboardKey>{
-    GamepadAction.open: LogicalKeyboardKey.gameButtonA,
-    GamepadAction.back: LogicalKeyboardKey.gameButtonB,
-    GamepadAction.search: LogicalKeyboardKey.gameButtonX,
-    GamepadAction.prevGame: LogicalKeyboardKey.arrowLeft,
-    GamepadAction.nextGame: LogicalKeyboardKey.arrowRight,
-    GamepadAction.prevPlatform: LogicalKeyboardKey.gameButtonLeft1,
-    GamepadAction.nextPlatform: LogicalKeyboardKey.gameButtonRight1,
-    GamepadAction.menu: LogicalKeyboardKey.gameButtonStart,
-  });
+    <GamepadAction, LogicalKeyboardKey>{
+      GamepadAction.open: LogicalKeyboardKey.gameButtonA,
+      GamepadAction.back: LogicalKeyboardKey.gameButtonB,
+      GamepadAction.search: LogicalKeyboardKey.gameButtonX,
+      GamepadAction.prevGame: LogicalKeyboardKey.arrowLeft,
+      GamepadAction.nextGame: LogicalKeyboardKey.arrowRight,
+      GamepadAction.prevPlatform: LogicalKeyboardKey.gameButtonLeft1,
+      GamepadAction.nextPlatform: LogicalKeyboardKey.gameButtonRight1,
+      GamepadAction.menu: LogicalKeyboardKey.gameButtonStart,
+    },
+  );
 
   /// 没有绑定时的兜底键：优先取该动作的默认键；默认键已被
   /// 其它动作占用时退到 B（与旧版行为一致，保证不会出现空绑定）。
@@ -149,9 +150,8 @@ class GamepadBindings {
   }
 
   Map<String, dynamic> toJson() => <String, dynamic>{
-        for (final action in GamepadAction.values)
-          action.name: keyOf(action).keyId,
-      };
+    for (final action in GamepadAction.values) action.name: keyOf(action).keyId,
+  };
 
   static GamepadBindings fromJson(Map<String, dynamic>? json) {
     if (json == null || json.isEmpty) return defaults;
@@ -176,9 +176,8 @@ class GamepadBindings {
   }
 
   @override
-  int get hashCode => Object.hashAll(
-        GamepadAction.values.map((action) => keyOf(action).keyId),
-      );
+  int get hashCode =>
+      Object.hashAll(GamepadAction.values.map((action) => keyOf(action).keyId));
 
   /// 便于界面展示的按键名：优先使用物理键标签（A / X / L1）。
   static String labelOf(LogicalKeyboardKey key) {

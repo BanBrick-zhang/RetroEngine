@@ -4,6 +4,8 @@ import 'dart:ui' show ImageFilter, TileMode;
 
 import 'package:flutter/material.dart';
 
+import 'services/dual_screen_service.dart';
+
 /// 全局路由观察者：供 [GlassBackdrop] 判断自己所在页面是否仍可见。
 final RouteObserver<Route<dynamic>> appRouteObserver =
     RouteObserver<Route<dynamic>>();
@@ -225,6 +227,10 @@ class AppTheme {
     useMaterial3: true,
     brightness: palette.isDark ? Brightness.dark : Brightness.light,
     scaffoldBackgroundColor: background,
+    // 手柄 / 键盘导航时，Material 按钮（图标按钮、文字按钮、开关等）默认的
+    // 焦点叠加色几乎不可见；统一给一层强调色，按钮类控件也有了明确的选中提示。
+    focusColor: palette.accent.withValues(alpha: 0.22),
+    hoverColor: palette.accent.withValues(alpha: 0.12),
     colorScheme: palette.isDark
         ? ColorScheme.dark(
             primary: palette.accent,
@@ -348,8 +354,9 @@ class AppTheme {
   ///
   /// 关闭后详情页回落到默认背景，连模糊层也不再构建；
   /// 详情页监听这个 notifier，改完返回立即生效，不必重新进入。
-  static final ValueNotifier<bool> detailFanartBackdrop =
-      ValueNotifier<bool>(true);
+  static final ValueNotifier<bool> detailFanartBackdrop = ValueNotifier<bool>(
+    true,
+  );
 
   /// 主界面右侧悬浮的后台任务进度竖条是否显示（默认显示）。
   ///
@@ -361,8 +368,17 @@ class AppTheme {
   ///
   /// 关闭后 [mainBackdrop] 忽略 [carouselBackdrop]，始终使用用户背景图或
   /// 默认背景；主界面无需重启即可生效。
-  static final ValueNotifier<bool> carouselBackdropFollow =
-      ValueNotifier<bool>(true);
+  static final ValueNotifier<bool> carouselBackdropFollow = ValueNotifier<bool>(
+    true,
+  );
+
+  /// 轮播视图卡片大小（占可用区域的百分比，60–100，默认 100）。
+  ///
+  /// 100 表示卡片按高度铺满；调小后卡片四周留白，不会再上下顶满整块
+  /// 区域，手柄切换时的缩放手感也更轻。
+  static final ValueNotifier<double> carouselCardScale = ValueNotifier<double>(
+    100,
+  );
 
   /// 主界面背景：轮播选中的同人图 > 自定义背景图 > 默认光斑背景。
   ///
@@ -769,8 +785,9 @@ class _GlassCardState extends State<GlassCard> {
   @override
   Widget build(BuildContext context) {
     final radius = widget.radius;
-    // 只有可点击的卡片才响应焦点：纯展示卡没有焦点语义。
-    final focused = _focused && widget.onTap != null;
+    // 卡片内部任何控件获得焦点都算这张卡被选中：设置页的折叠卡片只有标题行
+    // 是可聚焦的 InkWell，只看卡片自身是否可点就永远显示不出焦点态。
+    final focused = _focused;
     final content = AnimatedContainer(
       duration: const Duration(milliseconds: 170),
       curve: Curves.easeOutCubic,
@@ -784,18 +801,29 @@ class _GlassCardState extends State<GlassCard> {
               (focused ? AppTheme.accent : AppTheme.palette.glassBorder),
           width: 1,
         ),
+        // 焦点态叠两层阴影：一层压在卡片下方的深色投影，让选中项像被托离
+        // 背景；一层强调色光晕，远距离、复杂背景下也能一眼认出当前选中项。
         boxShadow: <BoxShadow>[
           BoxShadow(
             color: AppTheme.palette.glassShadow,
             blurRadius: 16,
             offset: const Offset(0, 5),
           ),
-          if (focused)
+          if (focused) ...[
             BoxShadow(
-              color: AppTheme.accent.withValues(alpha: 0.38),
-              blurRadius: 20,
-              spreadRadius: 1,
+              color: Colors.black.withValues(
+                alpha: AppTheme.isDark ? 0.55 : 0.26,
+              ),
+              blurRadius: 32,
+              spreadRadius: 2,
+              offset: const Offset(0, 14),
             ),
+            BoxShadow(
+              color: AppTheme.accent.withValues(alpha: 0.45),
+              blurRadius: 26,
+              spreadRadius: 3,
+            ),
+          ],
         ],
       ),
       padding: widget.padding,
@@ -814,34 +842,114 @@ class _GlassCardState extends State<GlassCard> {
             )
           : content,
     );
-    if (widget.onTap == null) return card;
-    return Listener(
-      onPointerDown: (_) => _setPressed(true),
-      onPointerUp: (_) => _setPressed(false),
-      onPointerCancel: (_) => _setPressed(false),
-      child: AnimatedScale(
-        scale: _pressed ? 0.985 : (focused ? 1.03 : 1),
-        duration: const Duration(milliseconds: 160),
-        curve: Curves.easeOutCubic,
-        child: Material(
-          color: Colors.transparent,
-          child: InkWell(
-            onTap: widget.onTap,
-            onLongPress: widget.onLongPress,
-            onFocusChange: _setFocused,
-            borderRadius: BorderRadius.circular(radius),
-            // 焦点底色由上面的描边 + 发光负责，这里不再叠一层色块。
-            focusColor: Colors.transparent,
-            child: card,
+    Widget surface = card;
+    if (widget.onTap != null) {
+      surface = Listener(
+        onPointerDown: (_) => _setPressed(true),
+        onPointerUp: (_) => _setPressed(false),
+        onPointerCancel: (_) => _setPressed(false),
+        child: AnimatedScale(
+          scale: _pressed ? 0.985 : (focused ? 1.03 : 1),
+          duration: const Duration(milliseconds: 160),
+          curve: Curves.easeOutCubic,
+          child: Material(
+            color: Colors.transparent,
+            child: InkWell(
+              onTap: widget.onTap,
+              onLongPress: widget.onLongPress,
+              borderRadius: BorderRadius.circular(radius),
+              // 焦点底色由上面的描边 + 发光负责，这里不再叠一层色块。
+              focusColor: Colors.transparent,
+              child: card,
+            ),
           ),
         ),
+      );
+    }
+    // 监听「后代是否获得焦点」：只做视觉反馈，自身不可聚焦、不参与遍历，
+    // 避免给手柄导航平白多出一个空焦点。
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onFocusChange: _setFocused,
+      child: surface,
+    );
+  }
+}
+
+/// 为任意可聚焦子树加一层「焦点光晕」。
+///
+/// 子树里任意控件获得焦点时，外圈浮现深色投影 + 强调色光晕。用于本身不带
+/// 卡片外观的菜单项（选项菜单、侧边栏按钮），让手柄 / 键盘导航时的当前位置
+/// 在深色毛玻璃背景上依然一眼可辨。
+class FocusGlow extends StatefulWidget {
+  const FocusGlow({
+    super.key,
+    required this.child,
+    this.radius = 14,
+    this.enabled = true,
+  });
+
+  final Widget child;
+  final double radius;
+
+  /// 置 false 时只做透传（例如子项本身已有卡片级焦点效果）。
+  final bool enabled;
+
+  @override
+  State<FocusGlow> createState() => _FocusGlowState();
+}
+
+class _FocusGlowState extends State<FocusGlow> {
+  bool _focused = false;
+
+  void _setFocused(bool value) {
+    if (_focused == value) return;
+    setState(() => _focused = value);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onFocusChange: _setFocused,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 150),
+        curve: Curves.easeOutCubic,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(widget.radius),
+          // 描边常驻但透明，避免状态切换时布局跳动。
+          border: Border.all(
+            color: _focused ? AppTheme.accent : Colors.transparent,
+            width: 1.5,
+          ),
+          boxShadow: !widget.enabled || !_focused
+              ? null
+              : <BoxShadow>[
+                  BoxShadow(
+                    color: Colors.black.withValues(
+                      alpha: AppTheme.isDark ? 0.5 : 0.22,
+                    ),
+                    blurRadius: 18,
+                    spreadRadius: 1,
+                    offset: const Offset(0, 8),
+                  ),
+                  BoxShadow(
+                    color: AppTheme.accent.withValues(alpha: 0.42),
+                    blurRadius: 16,
+                    spreadRadius: 2,
+                  ),
+                ],
+        ),
+        child: widget.child,
       ),
     );
   }
 }
 
 /// 小号标签胶囊。
-class GlassChip extends StatelessWidget {
+class GlassChip extends StatefulWidget {
   final String label;
   final bool selected;
   final VoidCallback? onTap;
@@ -850,6 +958,14 @@ class GlassChip extends StatelessWidget {
   /// 选中时是否追加对勾。主界面平台标签不显示，只靠强调色区分。
   final bool showCheck;
 
+  /// 外部提供的焦点节点：设置页的分组条需要在按 B 时把焦点精确送回
+  /// 某个分组，靠方向键找不可靠。
+  final FocusNode? focusNode;
+
+  /// 是否参与手柄焦点遍历。主界面的平台标签由 L/R 键切换，
+  /// 不进入方向键遍历，避免焦点从卡片区往上跑到标签条。
+  final bool canRequestFocus;
+
   const GlassChip({
     super.key,
     required this.label,
@@ -857,26 +973,65 @@ class GlassChip extends StatelessWidget {
     this.onTap,
     this.icon,
     this.showCheck = true,
+    this.focusNode,
+    this.canRequestFocus = true,
   });
 
   @override
+  State<GlassChip> createState() => _GlassChipState();
+}
+
+class _GlassChipState extends State<GlassChip> {
+  bool _focused = false;
+
+  void _setFocused(bool value) {
+    if (_focused == value) return;
+    setState(() => _focused = value);
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final selected = widget.selected;
+    // 手柄选中时同样给出深阴影 + 强调色光晕：胶囊本身没有背景块，
+    // 只靠描边换色在密集的标签行里几乎看不出来。
+    final focused = _focused;
     return Material(
       color: Colors.transparent,
       child: InkWell(
-        onTap: onTap,
+        focusNode: widget.focusNode,
+        canRequestFocus: widget.canRequestFocus,
+        onTap: widget.onTap,
+        onFocusChange: widget.canRequestFocus ? _setFocused : null,
         borderRadius: BorderRadius.circular(30),
+        focusColor: Colors.transparent,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOutCubic,
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(30),
             color: selected ? AppTheme.accent : AppTheme.palette.glassFill,
             border: Border.all(
-              color: selected ? AppTheme.accent : AppTheme.border,
+              color: selected
+                  ? AppTheme.accent
+                  : (focused ? AppTheme.accent : AppTheme.border),
             ),
             boxShadow: <BoxShadow>[
-              if (selected)
+              if (focused) ...[
+                BoxShadow(
+                  color: Colors.black.withValues(
+                    alpha: AppTheme.isDark ? 0.5 : 0.24,
+                  ),
+                  blurRadius: 18,
+                  spreadRadius: 1,
+                  offset: const Offset(0, 8),
+                ),
+                BoxShadow(
+                  color: AppTheme.accent.withValues(alpha: 0.5),
+                  blurRadius: 16,
+                  spreadRadius: 2,
+                ),
+              ] else if (selected)
                 BoxShadow(
                   color: AppTheme.accent.withValues(alpha: 0.3),
                   blurRadius: 10,
@@ -893,16 +1048,16 @@ class GlassChip extends StatelessWidget {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (icon != null) ...[
+              if (widget.icon != null) ...[
                 Icon(
-                  icon,
+                  widget.icon,
                   size: 16,
                   color: selected ? AppTheme.onAccent : AppTheme.textSecondary,
                 ),
                 const SizedBox(width: 6),
               ],
               Text(
-                label,
+                widget.label,
                 style: TextStyle(
                   fontSize: 13,
                   fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
@@ -911,7 +1066,7 @@ class GlassChip extends StatelessWidget {
               ),
               // 选中态除底色外再给出对勾，避免只靠颜色区分
               // （色觉障碍 / 低对比环境同样可辨）。
-              if (selected && showCheck) ...[
+              if (selected && widget.showCheck) ...[
                 const SizedBox(width: 4),
                 Icon(Icons.check_rounded, size: 15, color: AppTheme.onAccent),
               ],
@@ -1034,6 +1189,12 @@ class GlassExpansionCard extends StatefulWidget {
   /// 折叠时右侧显示的当前值（如「深色」「标准」），让整行选项不展开也能读数。
   final String? summary;
 
+  /// 双屏异显时副屏展示的补充条目（默认只展示标题 + 当前值）。
+  final List<String> secondaryFacts;
+
+  /// 双屏异显时副屏展示的说明文字。
+  final String secondaryBody;
+
   const GlassExpansionCard({
     super.key,
     required this.title,
@@ -1041,6 +1202,8 @@ class GlassExpansionCard extends StatefulWidget {
     this.icon,
     this.initiallyExpanded = false,
     this.summary,
+    this.secondaryFacts = const <String>[],
+    this.secondaryBody = '',
     this.contentPadding = const EdgeInsets.fromLTRB(16, 0, 16, 14),
   });
 
@@ -1055,6 +1218,38 @@ class _GlassExpansionCardState extends State<GlassExpansionCard> {
   void initState() {
     super.initState();
     _expanded = widget.initiallyExpanded;
+    if (_expanded) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _publishSecondary();
+      });
+    }
+  }
+
+  /// 双屏异显：把当前设置项（标题 + 当前值 + 展开说明）投放到副屏。
+  ///
+  /// 设置项内容本身是交互式 Widget，无法跨引擎传递，因此这里传的是
+  /// 结构化的文字摘要；选中 / 展开哪一项，副屏就同步显示哪一项。
+  void _publishSecondary() {
+    final body = widget.secondaryBody.isNotEmpty
+        ? widget.secondaryBody
+        : (_expanded
+              ? '已展开「${widget.title}」，可在主屏直接调整其中的选项。'
+              : '聚焦「${widget.title}」，在主屏展开后可调整其中的选项。');
+    DualScreenService.instance.claim(
+      this,
+      SecondaryPanel.settingsDetail(
+        title: widget.title,
+        subtitle: widget.summary ?? '',
+        body: body,
+        facts: widget.secondaryFacts,
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    DualScreenService.instance.release(this);
+    super.dispose();
   }
 
   @override
@@ -1069,7 +1264,13 @@ class _GlassExpansionCardState extends State<GlassExpansionCard> {
               top: const Radius.circular(18),
               bottom: _expanded ? Radius.zero : const Radius.circular(18),
             ),
-            onTap: () => setState(() => _expanded = !_expanded),
+            onTap: () {
+              setState(() => _expanded = !_expanded);
+              _publishSecondary();
+            },
+            onFocusChange: (focused) {
+              if (focused) _publishSecondary();
+            },
             child: Padding(
               // 统一的标题行高度：所有设置项折叠后都是同样高的一整行。
               padding: const EdgeInsets.fromLTRB(16, 13, 16, 13),

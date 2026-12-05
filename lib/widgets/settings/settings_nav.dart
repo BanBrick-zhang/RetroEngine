@@ -21,21 +21,58 @@ enum SettingsGroup {
   final String description;
 }
 
+/// 分组栏的焦点控制器。
+///
+/// 分组条目自己的 [FocusNode] 只有条目本身持有，外部想「把焦点送回当前
+/// 分组」只能通过这个控制器：设置页在右侧内容区按 B 时用得上——焦点先
+/// 退回左侧分组栏，再按一次 B 才离开设置页。
+class SettingsGroupFocusController {
+  Object? _owner;
+  void Function(SettingsGroup group)? _focus;
+
+  /// 是否已经挂上分组栏（宽屏侧栏 / 窄屏分组条各有一份实现）。
+  bool get isAttached => _focus != null;
+
+  /// 把焦点交给 [group] 对应的条目，并保证它滚动可见。
+  void focus(SettingsGroup group) => _focus?.call(group);
+
+  void _attach(Object owner, void Function(SettingsGroup group) focus) {
+    _owner = owner;
+    _focus = focus;
+  }
+
+  void _detach(Object owner) {
+    if (!identical(_owner, owner)) return;
+    _owner = null;
+    _focus = null;
+  }
+
+  /// 页面销毁时调用，避免控制器还握着已卸载分组栏的回调。
+  void dispose() {
+    _owner = null;
+    _focus = null;
+  }
+}
+
 /// 宽屏下的左侧分组导航。
 ///
 /// 上下留白与右侧内容列共用同一组数值（由调用方传入），两栏的首行才能
 /// 真正处在同一条水平线上；[dense] 用于矮屏（横屏手机 / 分屏）压缩行距。
-class SettingsGroupRail extends StatelessWidget {
+class SettingsGroupRail extends StatefulWidget {
   const SettingsGroupRail({
     super.key,
     required this.value,
     required this.onChanged,
+    this.controller,
     this.padding = const EdgeInsets.fromLTRB(12, 12, 4, 100),
     this.dense = false,
   });
 
   final SettingsGroup value;
   final ValueChanged<SettingsGroup> onChanged;
+
+  /// 供页面把焦点送回分组栏。
+  final SettingsGroupFocusController? controller;
 
   /// 整列外边距，需与右侧内容的 padding 对齐。
   final EdgeInsetsGeometry padding;
@@ -44,18 +81,68 @@ class SettingsGroupRail extends StatelessWidget {
   final bool dense;
 
   @override
+  State<SettingsGroupRail> createState() => _SettingsGroupRailState();
+}
+
+class _SettingsGroupRailState extends State<SettingsGroupRail> {
+  final Map<SettingsGroup, FocusNode> _nodes = <SettingsGroup, FocusNode>{
+    for (final group in SettingsGroup.values)
+      group: FocusNode(debugLabel: 'settings-rail-${group.name}'),
+  };
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller?._attach(this, _focusGroup);
+  }
+
+  @override
+  void didUpdateWidget(covariant SettingsGroupRail oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (identical(oldWidget.controller, widget.controller)) return;
+    oldWidget.controller?._detach(this);
+    widget.controller?._attach(this, _focusGroup);
+  }
+
+  @override
+  void dispose() {
+    widget.controller?._detach(this);
+    for (final node in _nodes.values) {
+      node.dispose();
+    }
+    super.dispose();
+  }
+
+  void _focusGroup(SettingsGroup group) {
+    if (!mounted) return;
+    final node = _nodes[group];
+    if (node == null) return;
+    node.requestFocus();
+    final context = node.context;
+    // 分组多时列表可能滚出视口，先把目标条目滚进来再交焦点。
+    if (context != null) {
+      Scrollable.ensureVisible(
+        context,
+        alignment: 0.5,
+        duration: const Duration(milliseconds: 120),
+      );
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     return ListView(
-      padding: padding,
+      padding: widget.padding,
       children: [
         for (final group in SettingsGroup.values)
           Padding(
-            padding: EdgeInsets.only(bottom: dense ? 4 : 6),
+            padding: EdgeInsets.only(bottom: widget.dense ? 4 : 6),
             child: _RailItem(
               group: group,
-              selected: group == value,
-              dense: dense,
-              onTap: () => onChanged(group),
+              focusNode: _nodes[group]!,
+              selected: group == widget.value,
+              dense: widget.dense,
+              onTap: () => widget.onChanged(group),
             ),
           ),
       ],
@@ -66,12 +153,16 @@ class SettingsGroupRail extends StatelessWidget {
 class _RailItem extends StatefulWidget {
   const _RailItem({
     required this.group,
+    required this.focusNode,
     required this.selected,
     required this.onTap,
     this.dense = false,
   });
 
   final SettingsGroup group;
+
+  /// 由分组栏统一持有，页面才能按分组把焦点送回来。
+  final FocusNode focusNode;
   final bool selected;
   final VoidCallback onTap;
   final bool dense;
@@ -99,11 +190,30 @@ class _RailItemState extends State<_RailItem> {
           color: _focused ? AppTheme.accent : Colors.transparent,
           width: 1.5,
         ),
+        // 焦点项加深阴影：侧栏条目贴在一起，只换描边颜色不容易看出光标在哪。
+        boxShadow: _focused
+            ? <BoxShadow>[
+                BoxShadow(
+                  color: Colors.black.withValues(
+                    alpha: AppTheme.isDark ? 0.5 : 0.22,
+                  ),
+                  blurRadius: 18,
+                  spreadRadius: 1,
+                  offset: const Offset(0, 8),
+                ),
+                BoxShadow(
+                  color: AppTheme.accent.withValues(alpha: 0.45),
+                  blurRadius: 16,
+                  spreadRadius: 2,
+                ),
+              ]
+            : null,
       ),
       child: Material(
         color: selected ? AppTheme.accent : Colors.transparent,
         borderRadius: BorderRadius.circular(12),
         child: InkWell(
+          focusNode: widget.focusNode,
           borderRadius: BorderRadius.circular(12),
           onTap: widget.onTap,
           onFocusChange: (value) {
@@ -143,15 +253,67 @@ class _RailItemState extends State<_RailItem> {
 }
 
 /// 窄屏下的横向分组条，避免 360dp 宽度下侧栏挤占正文。
-class SettingsGroupStrip extends StatelessWidget {
+class SettingsGroupStrip extends StatefulWidget {
   const SettingsGroupStrip({
     super.key,
     required this.value,
     required this.onChanged,
+    this.controller,
   });
 
   final SettingsGroup value;
   final ValueChanged<SettingsGroup> onChanged;
+
+  /// 供页面把焦点送回分组条。
+  final SettingsGroupFocusController? controller;
+
+  @override
+  State<SettingsGroupStrip> createState() => _SettingsGroupStripState();
+}
+
+class _SettingsGroupStripState extends State<SettingsGroupStrip> {
+  final Map<SettingsGroup, FocusNode> _nodes = <SettingsGroup, FocusNode>{
+    for (final group in SettingsGroup.values)
+      group: FocusNode(debugLabel: 'settings-strip-${group.name}'),
+  };
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller?._attach(this, _focusGroup);
+  }
+
+  @override
+  void didUpdateWidget(covariant SettingsGroupStrip oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (identical(oldWidget.controller, widget.controller)) return;
+    oldWidget.controller?._detach(this);
+    widget.controller?._attach(this, _focusGroup);
+  }
+
+  @override
+  void dispose() {
+    widget.controller?._detach(this);
+    for (final node in _nodes.values) {
+      node.dispose();
+    }
+    super.dispose();
+  }
+
+  void _focusGroup(SettingsGroup group) {
+    if (!mounted) return;
+    final node = _nodes[group];
+    if (node == null) return;
+    node.requestFocus();
+    final context = node.context;
+    if (context != null) {
+      Scrollable.ensureVisible(
+        context,
+        alignment: 0.5,
+        duration: const Duration(milliseconds: 120),
+      );
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -165,8 +327,9 @@ class SettingsGroupStrip extends StatelessWidget {
               padding: const EdgeInsets.only(right: 8),
               child: GlassChip(
                 label: group.label,
-                selected: group == value,
-                onTap: () => onChanged(group),
+                focusNode: _nodes[group],
+                selected: group == widget.value,
+                onTap: () => widget.onChanged(group),
               ),
             ),
         ],

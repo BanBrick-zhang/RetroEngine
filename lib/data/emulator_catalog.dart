@@ -1,5 +1,6 @@
 /// 预置模拟器目录：按平台给出推荐模拟器、RetroArch 核心，以及常见包名。
 library;
+
 import '../models/emulator.dart';
 import '../models/library.dart';
 
@@ -19,25 +20,113 @@ const List<String> retroArchPackages = <String>[
 /// AetherSX2 系模拟器包名（PCSX2 Android 沿用同一套启动方式）。
 ///
 /// 这些应用不响应普通的 ACTION_VIEW，而是由 EmulationActivity 接收 `bootPath`
-/// 额外参数（file:// 本地文件 URI），因此单独使用 [LaunchMode.aetherSx2] 启动。
+/// 额外参数（纯文件系统绝对路径，不加 URI 前缀），因此单独使用
+/// [LaunchMode.aetherSx2] 启动。
 const List<String> aetherSx2Packages = <String>[
   'xyz.aethersx2.android',
   'org.pcsx2.pcsx2',
+];
+
+/// ARMSX2 系包名。
+///
+/// ARMSX2 虽然源自 PCSX2，但启动入口与 AetherSX2 不同：它注册了 ACTION_VIEW
+/// 的 intent-filter，通过 content:// 文档 URI 直接加载 ISO/CHD/CSO，不需要也
+/// 不识别 `bootPath`。这里单独归类，按通用 ACTION_VIEW 启动。
+///
+/// `com.armsx2` 是官方包名；`come.nanodata.armsx2*` 是国内渠道的分发版本
+/// （包名把 com 拼成了 come），两者启动方式一致。
+const List<String> armsx2Packages = <String>[
+  'com.armsx2',
+  'com.armsx2.debug',
+  'come.nanodata.armsx2',
+  'come.nanodata.armsx2.debug',
 ];
 
 /// 是否为 AetherSX2 系模拟器（旧配置里可能仍记为 [LaunchMode.view]）。
 bool isAetherSx2Package(String packageName) =>
     aetherSx2Packages.contains(packageName.trim());
 
+/// 是否为 ARMSX2（含国内分发版）。
+bool isArmsx2Package(String packageName) =>
+    armsx2Packages.contains(packageName.trim());
+
+/// Citra 系（Citra / Citra Canary / Azahar / Lime3DS）。
+///
+/// 它们共用 `EmulationActivity` 直载：主 Activity 只显示游戏列表，收到
+/// content:// 的 ACTION_VIEW 会被忽略；直载必须显式指定 EmulationActivity，
+/// 并把 ROM 的 content:// URI 同时放进 data 与 `SelectedGame` extra。
+const List<String> citraFamilyPackages = <String>[
+  'org.citra_emu.citra',
+  'org.citra_emu.citra.canary',
+  'org.azahar_emu.azahar',
+  'io.github.lime3ds.android',
+];
+
+/// Citra 系统一的直载 Activity 类名（Azahar / Lime3DS 保留了 Citra 的包结构）。
+const String citraEmulationActivity =
+    'org.citra.citra_emu.activities.EmulationActivity';
+
+/// 只认 data 里文件路径、不接受 content:// 的模拟器（DraStic）。
+const List<String> fileUriPackages = <String>['com.dsemu.drastic'];
+
+/// 该包名需要哪种直载方式；返回 null 表示走通用 ACTION_VIEW（content://）。
+///
+/// 手动从「其他已安装应用」里挑模拟器、以及旧配置迁移都走这里，避免同一个
+/// 包名在不同入口拿到的启动方式不一致。
+LaunchMode? preferredLaunchModeForPackage(String packageName) {
+  final pkg = packageName.trim();
+  if (pkg.isEmpty) return null;
+  if (isAetherSx2Package(pkg)) return LaunchMode.aetherSx2;
+  if (isArmsx2Package(pkg)) return LaunchMode.view;
+  if (fileUriPackages.contains(pkg)) return LaunchMode.fileUri;
+  if (isCitraFamilyPackage(pkg)) return LaunchMode.citra;
+  return null;
+}
+
 /// 包名是否属于某个 RetroArch 变体（共享同一启动 Activity，仅包名不同）。
 bool isRetroArchPackage(String packageName) =>
     packageName.trim().startsWith('com.retroarch');
 
-/// 把旧配置中误记为 ACTION_VIEW 的 AetherSX2 系配置升级为专用启动方式。
+/// Citra 系包名判定（含各种分支 / 改包名版本）。
+///
+/// 不能只做白名单精确匹配：Azahar 的第三方构建（例如 Azahar RF 这类改包名
+/// 版本）applicationId 常带后缀，精确匹配不到就会退回通用 ACTION_VIEW，
+/// 结果只打开模拟器主界面而不是进游戏。这里按命名空间前缀识别，具体的
+/// Activity 类名由原生侧探测。
+bool isCitraFamilyPackage(String packageName) {
+  final pkg = packageName.trim();
+  if (pkg.isEmpty) return false;
+  if (citraFamilyPackages.contains(pkg)) return true;
+  if (pkg.startsWith('org.citra_emu.') ||
+      pkg.startsWith('org.azahar_emu.') ||
+      pkg.startsWith('io.github.lime3ds.') ||
+      pkg.startsWith('io.github.azahar')) {
+    return true;
+  }
+  // 兜底：改包名的分支版本（如 Azahar RF）常把标识挪到包名任意位置，
+  // 直接用关键字识别；这个名字专属于 3DS 模拟器，误判风险很低。
+  return pkg.contains('azahar') || pkg.contains('lime3ds');
+}
+
+/// 把旧配置中误记的启动方式升级为对应的专用启动方式。
+///
+/// - `view` → 各模拟器真正可用的直载方式；
+/// - ARMSX2 曾被错误归入 AetherSX2 系（存成 `aetherSx2`），这里纠正为
+///   `view`，否则会带着不存在的 `bootPath` 参数启动，只能打开主界面。
+///
+/// 用户手动改成「仅打开应用」等其它模式时不覆盖。
 EmulatorConfig? upgradeLegacyConfig(EmulatorConfig config) {
+  // ARMSX2 只支持 ACTION_VIEW；除用户显式选择的「仅打开应用」外，
+  // 其它历史模式（aetherSx2 / citra / gamePath）都纠正为 view。
+  if (isArmsx2Package(config.packageName) &&
+      config.mode != LaunchMode.view &&
+      config.mode != LaunchMode.app) {
+    return config.copyWith(mode: LaunchMode.view, clearActivity: true);
+  }
   if (config.mode != LaunchMode.view) return null;
-  if (!isAetherSx2Package(config.packageName)) return null;
-  return config.copyWith(mode: LaunchMode.aetherSx2);
+  final mode = preferredLaunchModeForPackage(config.packageName);
+  if (mode == null || mode == LaunchMode.view) return null;
+  return config.copyWith(mode: mode);
 }
 
 /// 各平台常用的 RetroArch 核心（第一个作为默认值）。
@@ -56,10 +145,7 @@ const Map<String, List<String>> retroArchCores = <String, List<String>>{
     'snes9x_libretro_android.so',
     'bsnes_libretro_android.so',
   ],
-  'GB': <String>[
-    'gambatte_libretro_android.so',
-    'sameboy_libretro_android.so',
-  ],
+  'GB': <String>['gambatte_libretro_android.so', 'sameboy_libretro_android.so'],
   'GBC': <String>[
     'gambatte_libretro_android.so',
     'sameboy_libretro_android.so',
@@ -77,9 +163,7 @@ const Map<String, List<String>> retroArchCores = <String, List<String>>{
     'melonds_libretro_android.so',
     'desmume2015_libretro_android.so',
   ],
-  'PSP': <String>[
-    'ppsspp_libretro_android.so',
-  ],
+  'PSP': <String>['ppsspp_libretro_android.so'],
   'PSX': <String>[
     'pcsx_rearmed_libretro_android.so',
     'swanstation_libretro_android.so',
@@ -101,9 +185,7 @@ const Map<String, List<String>> retroArchCores = <String, List<String>>{
     'gearsystem_libretro_android.so',
     'genesis_plus_gx_libretro_android.so',
   ],
-  'PCE': <String>[
-    'mednafen_pce_fast_libretro_android.so',
-  ],
+  'PCE': <String>['mednafen_pce_fast_libretro_android.so'],
   'NeoGeo': <String>[
     'fbneo_libretro_android.so',
     'fbalpha2012_libretro_android.so',
@@ -112,18 +194,10 @@ const Map<String, List<String>> retroArchCores = <String, List<String>>{
     'mame2003_plus_libretro_android.so',
     'fbneo_libretro_android.so',
   ],
-  'DC': <String>[
-    'flycast_libretro_android.so',
-  ],
-  'Saturn': <String>[
-    'yabause_libretro_android.so',
-  ],
-  'NGC': <String>[
-    'dolphin_libretro_android.so',
-  ],
-  'Wii': <String>[
-    'dolphin_libretro_android.so',
-  ],
+  'DC': <String>['flycast_libretro_android.so'],
+  'Saturn': <String>['yabause_libretro_android.so'],
+  'NGC': <String>['dolphin_libretro_android.so'],
+  'Wii': <String>['dolphin_libretro_android.so'],
   'A2600': <String>[
     'stella_libretro_android.so',
     'stella2014_libretro_android.so',
@@ -138,31 +212,61 @@ class _StandaloneDef {
   final String packageName;
   final LaunchMode mode;
 
-  const _StandaloneDef(this.label, this.packageName, this.mode);
+  /// 明确的启动 Activity（可空，原生侧会按类名后缀自动查找）。
+  final String? activity;
+
+  const _StandaloneDef(
+    this.label,
+    this.packageName,
+    this.mode, {
+    this.activity,
+  });
 }
 
 /// 各平台的独立模拟器候选。
 ///
 /// 绝大多数第三方模拟器通过 ACTION_VIEW + content URI 接收 ROM；
 /// AetherSX2/PCSX2 必须走专用的 bootPath 启动方式。
-const Map<String, List<_StandaloneDef>> _standaloneEmulators =
-    <String, List<_StandaloneDef>>{
+const Map<String, List<_StandaloneDef>>
+_standaloneEmulators = <String, List<_StandaloneDef>>{
   '3DS': <_StandaloneDef>[
-    _StandaloneDef('Citra', 'org.citra_emu.citra', LaunchMode.view),
+    // Citra 系的主 Activity 只显示游戏列表，必须显式指定 EmulationActivity，
+    // 并用 content:// + `SelectedGame` 才能直载；只传 GamePath 只会停在主界面。
     _StandaloneDef(
-        'Citra Canary', 'org.citra_emu.citra.canary', LaunchMode.view),
+      'Azahar',
+      'org.azahar_emu.azahar',
+      LaunchMode.citra,
+      activity: citraEmulationActivity,
+    ),
     _StandaloneDef(
-        'Azahar', 'org.azahar_emu.azahar', LaunchMode.view),
+      'Citra',
+      'org.citra_emu.citra',
+      LaunchMode.citra,
+      activity: citraEmulationActivity,
+    ),
+    _StandaloneDef(
+      'Citra Canary',
+      'org.citra_emu.citra.canary',
+      LaunchMode.citra,
+      activity: citraEmulationActivity,
+    ),
     // Azahar 早期版本沿用 Lime3DS 的包名。
-    _StandaloneDef('Azahar / Lime3DS（旧包名）',
-        'io.github.lime3ds.android', LaunchMode.view),
+    _StandaloneDef(
+      'Azahar / Lime3DS（旧包名）',
+      'io.github.lime3ds.android',
+      LaunchMode.citra,
+      activity: citraEmulationActivity,
+    ),
   ],
   'PS2': <_StandaloneDef>[
-    // PCSX2 / AetherSX2 不支持 ACTION_VIEW，必须用 EmulationActivity 接收
-    // bootPath（file:// 本地文件 URI），否则只会打开应用主界面。
+    // ARMSX2 注册了 ACTION_VIEW：content:// + octet-stream 直接加载光盘镜像。
+    _StandaloneDef('ARMSX2', 'com.armsx2', LaunchMode.view),
+    // 国内渠道包名（com 被拼成 come），启动方式与官方一致。
+    _StandaloneDef('ARMSX2（国内版）', 'come.nanodata.armsx2', LaunchMode.view),
+    // PCSX2 / AetherSX2 不响应 ACTION_VIEW，必须用 EmulationActivity
+    // 接收 bootPath（绝对路径），否则只会打开应用主界面。
     _StandaloneDef('PCSX2', 'org.pcsx2.pcsx2', LaunchMode.aetherSx2),
-    _StandaloneDef(
-        'AetherSX2', 'xyz.aethersx2.android', LaunchMode.aetherSx2),
+    _StandaloneDef('AetherSX2', 'xyz.aethersx2.android', LaunchMode.aetherSx2),
   ],
   'PSP': <_StandaloneDef>[
     _StandaloneDef('PPSSPP', 'org.ppsspp.ppsspp', LaunchMode.view),
@@ -170,16 +274,24 @@ const Map<String, List<_StandaloneDef>> _standaloneEmulators =
   ],
   'PSX': <_StandaloneDef>[
     _StandaloneDef(
-        'DuckStation', 'com.github.stenzek.duckstation', LaunchMode.view),
+      'DuckStation',
+      'com.github.stenzek.duckstation',
+      LaunchMode.view,
+    ),
     _StandaloneDef('ePSXe', 'com.epsxe.ePSXe', LaunchMode.view),
   ],
   'N64': <_StandaloneDef>[
     _StandaloneDef(
-        'Mupen64Plus FZ', 'org.mupen64plusae.v3.alpha', LaunchMode.view),
+      'Mupen64Plus FZ',
+      'org.mupen64plusae.v3.alpha',
+      LaunchMode.view,
+    ),
   ],
   'NDS': <_StandaloneDef>[
     _StandaloneDef('melonDS', 'me.magnum.melonds', LaunchMode.view),
-    _StandaloneDef('DraStic', 'com.dsemu.drastic', LaunchMode.view),
+    // DraStic 把 data 当**文件路径**解析：给它我们的 content:// 会直接报
+    // 「unable to open game」。必须换成 file:// 绝对路径。
+    _StandaloneDef('DraStic', 'com.dsemu.drastic', LaunchMode.fileUri),
   ],
   'DC': <_StandaloneDef>[
     _StandaloneDef('Redream', 'io.recompiled.redream', LaunchMode.view),
@@ -187,7 +299,10 @@ const Map<String, List<_StandaloneDef>> _standaloneEmulators =
   ],
   'Saturn': <_StandaloneDef>[
     _StandaloneDef(
-        'Yaba Sanshiro 2', 'org.devmiyax.yabasanshioro2', LaunchMode.view),
+      'Yaba Sanshiro 2',
+      'org.devmiyax.yabasanshioro2',
+      LaunchMode.view,
+    ),
   ],
   'NGC': <_StandaloneDef>[
     _StandaloneDef('Dolphin', 'org.dolphinemu.dolphinemu', LaunchMode.view),
@@ -196,16 +311,14 @@ const Map<String, List<_StandaloneDef>> _standaloneEmulators =
     _StandaloneDef('Dolphin', 'org.dolphinemu.dolphinemu', LaunchMode.view),
   ],
   'MAME': <_StandaloneDef>[
-    _StandaloneDef(
-        'MAME4droid', 'com.seleuco.mame4droid', LaunchMode.view),
+    _StandaloneDef('MAME4droid', 'com.seleuco.mame4droid', LaunchMode.view),
   ],
   // Robert Broglia 的 .emu 系列均通过 ACTION_VIEW 接收 ROM。
   'FC': <_StandaloneDef>[
     _StandaloneDef('NES.emu', 'com.explusalpha.NesEmu', LaunchMode.view),
   ],
   'SFC': <_StandaloneDef>[
-    _StandaloneDef(
-        'Snes9x EX+', 'com.explusalpha.Snes9xPlus', LaunchMode.view),
+    _StandaloneDef('Snes9x EX+', 'com.explusalpha.Snes9xPlus', LaunchMode.view),
   ],
   'GBA': <_StandaloneDef>[
     _StandaloneDef('My Boy!', 'com.fastemulator.gba', LaunchMode.view),
@@ -263,13 +376,16 @@ List<EmulatorCandidate> emulatorCandidates(String platformKey) {
   // 1. 独立模拟器：第一个标记为推荐。
   for (var i = 0; i < standalone.length; i++) {
     final def = standalone[i];
-    list.add(EmulatorCandidate(
-      label: def.label,
-      packageName: def.packageName,
-      mode: def.mode,
-      kind: EmulatorKind.standalone,
-      recommended: i == 0,
-    ));
+    list.add(
+      EmulatorCandidate(
+        label: def.label,
+        packageName: def.packageName,
+        activity: def.activity,
+        mode: def.mode,
+        kind: EmulatorKind.standalone,
+        recommended: i == 0,
+      ),
+    );
   }
 
   // 2. RetroArch 变体：仅在知道可用核心时推荐，避免列出无法直接启动的选项。
@@ -278,16 +394,18 @@ List<EmulatorCandidate> emulatorCandidates(String platformKey) {
     final hasStandalone = standalone.isNotEmpty;
     for (var i = 0; i < retroArchPackages.length; i++) {
       final pkg = retroArchPackages[i];
-      list.add(EmulatorCandidate(
-        label: 'RetroArch (${_archLabel(pkg)})',
-        packageName: pkg,
-        activity: retroArchActivity,
-        mode: LaunchMode.retroArch,
-        core: cores.first,
-        kind: EmulatorKind.retroArch,
-        // 没有独立模拟器时，64 位 RetroArch 作为首推项。
-        recommended: !hasStandalone && i == 0,
-      ));
+      list.add(
+        EmulatorCandidate(
+          label: 'RetroArch (${_archLabel(pkg)})',
+          packageName: pkg,
+          activity: retroArchActivity,
+          mode: LaunchMode.retroArch,
+          core: cores.first,
+          kind: EmulatorKind.retroArch,
+          // 没有独立模拟器时，64 位 RetroArch 作为首推项。
+          recommended: !hasStandalone && i == 0,
+        ),
+      );
     }
   }
 
@@ -402,10 +520,16 @@ String mimeTypeForRom(String filePath) {
       return 'application/zip';
     case '7z':
       return 'application/x-7z-compressed';
+    // 光盘镜像统一按二进制流处理：ARMSX2 等只注册了
+    // `application/octet-stream`，给成 `*/*` 时 resolveActivity 会失败。
     case 'iso':
     case 'cso':
     case 'chd':
     case 'gdi':
+    case 'bin':
+    case 'img':
+    case 'mdf':
+    case 'nrg':
       return 'application/octet-stream';
     case '3ds':
     case 'cci':

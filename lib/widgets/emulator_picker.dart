@@ -21,10 +21,8 @@ Future<EmulatorPickResult?> showEmulatorPicker(
 }) {
   return showDialog<EmulatorPickResult>(
     context: context,
-    builder: (context) => _EmulatorPickerDialog(
-      platformName: platformName,
-      initial: initial,
-    ),
+    builder: (context) =>
+        _EmulatorPickerDialog(platformName: platformName, initial: initial),
   );
 }
 
@@ -32,10 +30,7 @@ class _EmulatorPickerDialog extends StatefulWidget {
   final String platformName;
   final EmulatorConfig? initial;
 
-  const _EmulatorPickerDialog({
-    required this.platformName,
-    this.initial,
-  });
+  const _EmulatorPickerDialog({required this.platformName, this.initial});
 
   @override
   State<_EmulatorPickerDialog> createState() => _EmulatorPickerDialogState();
@@ -100,7 +95,12 @@ class _EmulatorPickerDialogState extends State<_EmulatorPickerDialog> {
       _selected = EmulatorConfig(
         label: app.label,
         packageName: app.packageName,
-        mode: _passRom ? LaunchMode.view : LaunchMode.app,
+        // DraStic / Citra 系 / ARMSX2 这类模拟器不接受通用的 content://，
+        // 手选后也要落到它们各自的直载方式上，否则只会打开主界面。
+        mode: _passRom
+            ? (preferredLaunchModeForPackage(app.packageName) ??
+                  LaunchMode.view)
+            : LaunchMode.app,
       );
     });
   }
@@ -124,12 +124,15 @@ class _EmulatorPickerDialogState extends State<_EmulatorPickerDialog> {
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text('默认模拟器 · ${widget.platformName}',
-              style: TextStyle(
-                  color: AppTheme.textPrimary, fontSize: 17)),
+          Text(
+            '默认模拟器 · ${widget.platformName}',
+            style: TextStyle(color: AppTheme.textPrimary, fontSize: 17),
+          ),
           const SizedBox(height: 4),
-          Text('启动该平台游戏时使用的应用',
-              style: TextStyle(color: AppTheme.textSecondary, fontSize: 11)),
+          Text(
+            '启动该平台游戏时使用的应用',
+            style: TextStyle(color: AppTheme.textSecondary, fontSize: 11),
+          ),
         ],
       ),
       content: SizedBox(
@@ -160,8 +163,9 @@ class _EmulatorPickerDialogState extends State<_EmulatorPickerDialog> {
                         '未检测到该平台的推荐模拟器，请先安装，'
                         '或从下方已安装应用中选择',
                         style: TextStyle(
-                            color: AppTheme.warning.withValues(alpha: 0.9),
-                            fontSize: 11),
+                          color: AppTheme.warning.withValues(alpha: 0.9),
+                          fontSize: 11,
+                        ),
                       ),
                     ),
                   if (_notInstalled.isNotEmpty) ...[
@@ -182,12 +186,20 @@ class _EmulatorPickerDialogState extends State<_EmulatorPickerDialog> {
                     child: SwitchListTile(
                       contentPadding: EdgeInsets.zero,
                       dense: true,
-                      title: Text('把游戏文件传给所选应用',
-                          style: TextStyle(
-                              color: AppTheme.textPrimary, fontSize: 12)),
-                      subtitle: Text('关闭后仅打开应用主界面',
-                          style: TextStyle(
-                              color: AppTheme.textSecondary, fontSize: 11)),
+                      title: Text(
+                        '把游戏文件传给所选应用',
+                        style: TextStyle(
+                          color: AppTheme.textPrimary,
+                          fontSize: 12,
+                        ),
+                      ),
+                      subtitle: Text(
+                        '关闭后仅打开应用主界面',
+                        style: TextStyle(
+                          color: AppTheme.textSecondary,
+                          fontSize: 11,
+                        ),
+                      ),
                       value: _passRom,
                       onChanged: (value) {
                         setState(() {
@@ -196,7 +208,13 @@ class _EmulatorPickerDialogState extends State<_EmulatorPickerDialog> {
                           if (selected != null &&
                               selected.mode != LaunchMode.retroArch) {
                             _selected = selected.copyWith(
-                                mode: value ? LaunchMode.view : LaunchMode.app);
+                              mode: value
+                                  ? (preferredLaunchModeForPackage(
+                                          selected.packageName,
+                                        ) ??
+                                        LaunchMode.view)
+                                  : LaunchMode.app,
+                            );
                           }
                         });
                       },
@@ -205,9 +223,13 @@ class _EmulatorPickerDialogState extends State<_EmulatorPickerDialog> {
                   if (_otherApps.isEmpty)
                     Padding(
                       padding: EdgeInsets.symmetric(vertical: 12),
-                      child: Text('未读取到其他应用',
-                          style: TextStyle(
-                              color: AppTheme.textSecondary, fontSize: 11)),
+                      child: Text(
+                        '未读取到其他应用',
+                        style: TextStyle(
+                          color: AppTheme.textSecondary,
+                          fontSize: 11,
+                        ),
+                      ),
                     )
                   else
                     for (final app in _otherApps)
@@ -224,10 +246,9 @@ class _EmulatorPickerDialogState extends State<_EmulatorPickerDialog> {
       actions: [
         if (widget.initial != null)
           TextButton(
-            onPressed: () => Navigator.pop(
-                context, const EmulatorPickResult(removed: true)),
-            child: Text('清除设置',
-                style: TextStyle(color: AppTheme.danger)),
+            onPressed: () =>
+                Navigator.pop(context, const EmulatorPickResult(removed: true)),
+            child: Text('清除设置', style: TextStyle(color: AppTheme.danger)),
           ),
         TextButton(
           onPressed: () => Navigator.pop(context),
@@ -237,7 +258,9 @@ class _EmulatorPickerDialogState extends State<_EmulatorPickerDialog> {
           onPressed: _selected == null
               ? null
               : () => Navigator.pop(
-                  context, EmulatorPickResult(config: _normalizedSelection())),
+                  context,
+                  EmulatorPickResult(config: _normalizedSelection()),
+                ),
           child: const Text('保存'),
         ),
       ],
@@ -255,13 +278,16 @@ class _EmulatorPickerDialogState extends State<_EmulatorPickerDialog> {
   }
 
   Widget _sectionTitle(String text) => Padding(
-        padding: const EdgeInsets.fromLTRB(4, 8, 4, 4),
-        child: Text(text,
-            style: TextStyle(
-                color: AppTheme.textSecondary,
-                fontSize: 11,
-                fontWeight: FontWeight.w600)),
-      );
+    padding: const EdgeInsets.fromLTRB(4, 8, 4, 4),
+    child: Text(
+      text,
+      style: TextStyle(
+        color: AppTheme.textSecondary,
+        fontSize: 11,
+        fontWeight: FontWeight.w600,
+      ),
+    ),
+  );
 
   Widget _candidateTile(EmulatorCandidate c, {bool installed = true}) {
     return Opacity(
@@ -300,7 +326,9 @@ class _EmulatorPickerDialogState extends State<_EmulatorPickerDialog> {
               : Colors.transparent,
           borderRadius: BorderRadius.circular(10),
           border: Border.all(
-              color: selected ? AppTheme.accent : AppTheme.border, width: 1),
+            color: selected ? AppTheme.accent : AppTheme.border,
+            width: 1,
+          ),
         ),
         child: Row(
           children: [
@@ -320,13 +348,16 @@ class _EmulatorPickerDialogState extends State<_EmulatorPickerDialog> {
                   Row(
                     children: [
                       Flexible(
-                        child: Text(title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                                color: AppTheme.textPrimary,
-                                fontSize: 13,
-                                fontWeight: FontWeight.w500)),
+                        child: Text(
+                          title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: AppTheme.textPrimary,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
                       ),
                       if (recommended) ...[
                         const SizedBox(width: 6),
@@ -343,25 +374,31 @@ class _EmulatorPickerDialogState extends State<_EmulatorPickerDialog> {
                     ],
                   ),
                   const SizedBox(height: 2),
-                  Text(subtitle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                          color: AppTheme.textSecondary, fontSize: 11)),
+                  Text(
+                    subtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: AppTheme.textSecondary,
+                      fontSize: 11,
+                    ),
+                  ),
                 ],
               ),
             ),
             if (!enabled)
               Padding(
                 padding: EdgeInsets.only(left: 6),
-                child: Text('未安装',
-                    style:
-                        TextStyle(color: AppTheme.textSecondary, fontSize: 11)),
+                child: Text(
+                  '未安装',
+                  style: TextStyle(color: AppTheme.textSecondary, fontSize: 11),
+                ),
               )
             else if (trailing != null)
-              Text(trailing,
-                  style: TextStyle(
-                      color: AppTheme.textSecondary, fontSize: 11)),
+              Text(
+                trailing,
+                style: TextStyle(color: AppTheme.textSecondary, fontSize: 11),
+              ),
           ],
         ),
       ),
@@ -383,15 +420,20 @@ class _EmulatorPickerDialogState extends State<_EmulatorPickerDialog> {
                 label: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text(cores[i].replaceAll('_libretro_android.so', ''),
-                        style: const TextStyle(fontSize: 11)),
+                    Text(
+                      cores[i].replaceAll('_libretro_android.so', ''),
+                      style: const TextStyle(fontSize: 11),
+                    ),
                     if (i == 0) ...[
                       const SizedBox(width: 5),
-                      Text('默认',
-                          style: TextStyle(
-                              fontSize: 11,
-                              color: AppTheme.accent,
-                              fontWeight: FontWeight.w700)),
+                      Text(
+                        '默认',
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: AppTheme.accent,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
                     ],
                   ],
                 ),

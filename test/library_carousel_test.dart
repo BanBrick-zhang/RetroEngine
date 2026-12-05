@@ -1,8 +1,10 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
+import 'package:retroengine/models/gamepad_binding.dart';
 import 'package:retroengine/models/library.dart';
 import 'package:retroengine/theme.dart';
 import 'package:retroengine/widgets/library_carousel.dart';
@@ -67,6 +69,24 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  testWidgets('卡片大小设置可缩小轮播卡片，并即时生效', (tester) async {
+    addTearDown(() => AppTheme.carouselCardScale.value = 100);
+    AppTheme.carouselCardScale.value = 100;
+    final controller = LibraryCarouselController();
+    await pumpCarousel(tester, controller);
+
+    final full = tester.getSize(find.byType(GlassCard).first);
+
+    // 调到 60%：卡片四周留白，边长按比例缩小，不再顶满整块可用区域。
+    AppTheme.carouselCardScale.value = 60;
+    await tester.pumpAndSettle();
+    final small = tester.getSize(find.byType(GlassCard).first);
+
+    expect(small.width, lessThan(full.width));
+    expect(small.height, closeTo(small.width, 1.0));
+    expect(small.width / full.width, closeTo(0.6, 0.05));
+  });
+
   testWidgets('跨平台条目可以混排在同一轮播里', (tester) async {
     final controller = LibraryCarouselController();
     await pumpCarousel(tester, controller);
@@ -92,23 +112,24 @@ void main() {
     expect(controller.index, 1);
   });
 
-  testWidgets('首 / 尾页继续翻页时通知上层切换标签', (tester) async {
+  testWidgets('首 / 尾页继续翻页时停在端点，不再切换标签', (tester) async {
     final controller = LibraryCarouselController();
     final overflows = <int>[];
     await pumpCarousel(tester, controller, onOverflow: overflows.add);
 
+    // 已经是第一页：继续往前翻停在原地，不能跳去「上一个平台」。
     controller.jump(-1);
     await tester.pumpAndSettle();
     expect(controller.index, 0);
-    expect(overflows, <int>[-1]);
+    expect(overflows, isEmpty);
 
-    // 移到末页后继续向后翻。
+    // 移到末页后继续向后翻，同样停在末页。
     controller.jump(1);
     await tester.pumpAndSettle();
     controller.jump(1);
     await tester.pumpAndSettle();
     expect(controller.index, 1);
-    expect(overflows, <int>[-1, 1]);
+    expect(overflows, isEmpty);
   });
 
   testWidgets('initialIndex 可以让轮播从末页开始', (tester) async {
@@ -116,6 +137,42 @@ void main() {
     await pumpCarousel(tester, controller, initialIndex: 1);
 
     expect(controller.index, 1);
+  });
+
+  testWidgets('轮播持有焦点时按 A 直接打开当前这张', (tester) async {
+    final controller = LibraryCarouselController();
+    CarouselEntry? opened;
+    tester.view.physicalSize = const Size(420, 820);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.theme,
+        home: Scaffold(
+          body: LibraryCarousel(
+            entries: <CarouselEntry>[
+              CarouselEntry(platform: gba, game: gba.games.first),
+              CarouselEntry(platform: gbc, game: gbc.games.first),
+            ],
+            controller: controller,
+            bindings: GamepadBindings.defaults,
+            onOpen: (entry) => opened = entry,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.gameButtonA);
+    await tester.pumpAndSettle();
+    expect(opened?.game.name, 'Mario', reason: 'A 键应打开居中这张');
+
+    // 翻页后焦点仍在轮播上，A 键打开的必须是新的当前这张。
+    controller.jump(1);
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.gameButtonA);
+    await tester.pumpAndSettle();
+    expect(opened?.game.name, 'Zelda', reason: 'A 键应跟随当前页');
   });
 
   testWidgets('没有开发商 / 发售日期时游戏名位置与有信息时一致', (tester) async {

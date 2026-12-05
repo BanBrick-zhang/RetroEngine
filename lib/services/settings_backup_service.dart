@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../theme.dart';
 import '../theme_controller.dart';
+import 'dual_screen_service.dart';
 import 'gamepad_binding_service.dart';
 import 'playtime_service.dart';
 import 'preferences_service.dart';
@@ -159,6 +160,8 @@ class SettingsBackupService {
         await PreferencesService.carouselFollowBackdrop;
     // 游玩统计阈值（最短计入 / 单次上限）也随配置导入变化。
     await PlaytimeService.instance.reloadLimits();
+    // 双屏异显开关同样属于外观设置，导入 / 恢复默认后立即生效。
+    await DualScreenService.instance.reload();
   }
 
   /// 应用私有文档目录：Android 上形如

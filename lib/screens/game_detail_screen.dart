@@ -7,17 +7,20 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
 import '../models/emulator.dart';
+import '../models/gamepad_binding.dart';
 import '../models/library.dart';
 import '../models/play_stats.dart';
 import '../models/resource_fields.dart';
 import '../models/save_snapshot.dart';
 import '../services/background_scrape_service.dart';
 import '../services/cloud_save_service.dart';
+import '../services/dual_screen_service.dart';
 import '../services/emulator_preflight.dart';
 import '../services/emulator_save_service.dart';
 import '../services/emulator_service.dart';
 import '../services/favorites_service.dart';
 import '../services/game_emulator_service.dart';
+import '../services/gamepad_binding_service.dart';
 import '../services/library_controller.dart';
 import '../services/playtime_service.dart';
 import '../services/preferences_service.dart';
@@ -27,6 +30,7 @@ import '../widgets/app_toast.dart';
 import '../widgets/decoded_file_image.dart';
 import '../widgets/emulator_picker.dart';
 import '../widgets/game_edit_dialog.dart';
+import '../widgets/gamepad_navigation.dart';
 import '../widgets/video_preview.dart';
 import 'save_binding_screen.dart';
 
@@ -56,6 +60,11 @@ class GameDetailScreen extends StatefulWidget {
 class _GameDetailScreenState extends State<GameDetailScreen>
     with WidgetsBindingObserver {
   late GameEntry _game = widget.game;
+
+  /// 顶栏「通关标记」按钮：内容区按 ↑ 走到头时的焦点落点。
+  ///
+  /// 落在这里，按 ← 是返回、按 → 是「更多」菜单，顶栏按钮都能走到。
+  final FocusNode _chromeFocus = FocusNode(debugLabel: 'detail-chrome');
 
   /// 平台对象始终来自 [LibraryController] 的最新快照：重新扫描后平台与游戏
   /// 都会是新对象，本页随之重新指向新对象，不会停留在旧数据上。
@@ -110,6 +119,11 @@ class _GameDetailScreenState extends State<GameDetailScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    // 先用缓存里的统计填一次：顶栏的通关标记不必等异步读取就能显示正确状态。
+    final key = PlaytimeService.gameKeyOf(_platform, _game);
+    _stats = PlaytimeService.instance.cachedStatsFor(key) ?? _stats;
+    _favorite = FavoritesService.instance.isFavorite(key);
+    DualScreenService.instance.active.addListener(_onSecondaryActiveChanged);
     _resolveMedia();
     _loadOverride();
     _loadEmulator();
@@ -127,9 +141,13 @@ class _GameDetailScreenState extends State<GameDetailScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    DualScreenService.instance.active.removeListener(_onSecondaryActiveChanged);
+    // 只有仍持有副屏内容权时才会真正清空，返回游戏库后库页面已重新接管。
+    DualScreenService.instance.release(this);
     PlaytimeService.instance.removeListener(_onStatsChanged);
     BackgroundScrapeService.instance.removeListener(_onBackgroundScrape);
     LibraryController.instance.removeListener(_onLibraryChanged);
+    _chromeFocus.dispose();
     super.dispose();
   }
 
@@ -360,6 +378,36 @@ class _GameDetailScreenState extends State<GameDetailScreen>
       items.add(_MediaItem(label: ResourceFields.labelOf(tag), path: path));
     }
     _mediaItems = items;
+    _publishSecondary();
+  }
+
+  /// 双屏异显开关 / 副屏接入状态变化：主屏需要切换成「只显示左侧信息」的布局。
+  void _onSecondaryActiveChanged() {
+    if (!mounted) return;
+    setState(() {});
+    _publishSecondary();
+  }
+
+  /// 把右侧媒体轮播整体投放到副屏。
+  ///
+  /// 副屏跑在独立引擎里，这里只传可序列化的资源路径，由副屏自己解码渲染。
+  void _publishSecondary() {
+    DualScreenService.instance.claim(
+      this,
+      SecondaryPanel.gameMedia(
+        title: _game.name.isEmpty ? _game.file : _game.name,
+        subtitle: _metaLine(),
+        media: _mediaItems
+            .map(
+              (item) => SecondaryMediaItem(
+                label: item.label,
+                path: item.path,
+                isVideo: item.isVideo,
+              ),
+            )
+            .toList(growable: false),
+      ),
+    );
   }
 
   void _onBackgroundScrape() {
@@ -784,32 +832,38 @@ class _GameDetailScreenState extends State<GameDetailScreen>
     final idleColor = overImage ? Colors.white : AppTheme.textSecondary;
     return Tooltip(
       message: active ? '取消通关标记' : '标记为已通关',
-      child: InkWell(
-        onTap: _toggleCompleted,
-        borderRadius: BorderRadius.circular(10),
-        child: Container(
-          width: 34,
-          height: 34,
-          margin: const EdgeInsets.symmetric(horizontal: 2),
-          decoration: BoxDecoration(
-            color: active
-                ? AppTheme.success.withValues(alpha: 0.2)
-                : overImage
-                ? Colors.black.withValues(alpha: 0.34)
-                : AppTheme.subtleFill,
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(
+      child: FocusGlow(
+        radius: 10,
+        child: InkWell(
+          // 内容区按 ↑ 走到头之后的落点：顶栏最靠右的可用按钮，
+          // 再按 ← / → 就能走到返回与「更多」菜单。
+          focusNode: _chromeFocus,
+          onTap: _toggleCompleted,
+          borderRadius: BorderRadius.circular(10),
+          child: Container(
+            width: kDetailHeaderChipHeight,
+            height: kDetailHeaderChipHeight,
+            margin: const EdgeInsets.symmetric(horizontal: 2),
+            decoration: BoxDecoration(
               color: active
-                  ? AppTheme.success.withValues(alpha: 0.6)
+                  ? AppTheme.success.withValues(alpha: 0.2)
                   : overImage
-                  ? Colors.white.withValues(alpha: 0.22)
-                  : AppTheme.border,
+                  ? Colors.black.withValues(alpha: 0.34)
+                  : AppTheme.subtleFill,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: active
+                    ? AppTheme.success.withValues(alpha: 0.6)
+                    : overImage
+                    ? Colors.white.withValues(alpha: 0.22)
+                    : AppTheme.border,
+              ),
             ),
-          ),
-          child: Icon(
-            active ? Icons.emoji_events : Icons.emoji_events_outlined,
-            size: 18,
-            color: active ? AppTheme.success : idleColor,
+            child: Icon(
+              active ? Icons.emoji_events : Icons.emoji_events_outlined,
+              size: 18,
+              color: active ? AppTheme.success : idleColor,
+            ),
           ),
         ),
       ),
@@ -867,28 +921,31 @@ class _GameDetailScreenState extends State<GameDetailScreen>
 
   /// 溢出菜单：存档映射、诊断与编辑等低频操作收进这里。
   Widget _moreActionMenu(bool overImage) {
-    return PopupMenuButton<_DetailAction>(
-      tooltip: '更多操作',
-      icon: Icon(
-        Icons.more_vert_rounded,
-        color: overImage ? Colors.white : null,
-        shadows: overImage
-            ? const <Shadow>[Shadow(color: Color(0x99000000), blurRadius: 6)]
-            : null,
+    return FocusGlow(
+      radius: 24,
+      child: PopupMenuButton<_DetailAction>(
+        tooltip: '更多操作',
+        icon: Icon(
+          Icons.more_vert_rounded,
+          color: overImage ? Colors.white : null,
+          shadows: overImage
+              ? const <Shadow>[Shadow(color: Color(0x99000000), blurRadius: 6)]
+              : null,
+        ),
+        onSelected: _handleDetailAction,
+        itemBuilder: (context) {
+          return <PopupMenuEntry<_DetailAction>>[
+            PopupMenuItem<_DetailAction>(
+              value: _DetailAction.binding,
+              child: _menuRow(Icons.rule_folder_outlined, '存档映射…'),
+            ),
+            PopupMenuItem<_DetailAction>(
+              value: _DetailAction.edit,
+              child: _menuRow(Icons.edit_outlined, '编辑游戏'),
+            ),
+          ];
+        },
       ),
-      onSelected: _handleDetailAction,
-      itemBuilder: (context) {
-        return <PopupMenuEntry<_DetailAction>>[
-          PopupMenuItem<_DetailAction>(
-            value: _DetailAction.binding,
-            child: _menuRow(Icons.rule_folder_outlined, '存档映射…'),
-          ),
-          PopupMenuItem<_DetailAction>(
-            value: _DetailAction.edit,
-            child: _menuRow(Icons.edit_outlined, '编辑游戏'),
-          ),
-        ];
-      },
     );
   }
 
@@ -919,19 +976,22 @@ class _GameDetailScreenState extends State<GameDetailScreen>
   Widget _actionRow() {
     return Row(
       children: [
-        Expanded(child: _launchButton()),
+        Expanded(child: FocusGlow(radius: 10, child: _launchButton())),
         const SizedBox(width: 8),
-        _toggleButton(
-          icon: _favorite
-              ? Icons.favorite_rounded
-              : Icons.favorite_border_rounded,
-          tooltip: _favorite ? '取消收藏' : '收藏',
-          active: _favorite,
-          activeColor: AppTheme.danger,
-          onTap: _toggleFavorite,
+        FocusGlow(
+          radius: 10,
+          child: _toggleButton(
+            icon: _favorite
+                ? Icons.favorite_rounded
+                : Icons.favorite_border_rounded,
+            tooltip: _favorite ? '取消收藏' : '收藏',
+            active: _favorite,
+            activeColor: AppTheme.danger,
+            onTap: _toggleFavorite,
+          ),
         ),
         const SizedBox(width: 6),
-        _syncSaveButton(),
+        FocusGlow(radius: 10, child: _syncSaveButton()),
       ],
     );
   }
@@ -1143,26 +1203,32 @@ class _GameDetailScreenState extends State<GameDetailScreen>
   /// 左上角返回按钮：有同人图铺底时加半透明圆底 + 白图标，避免和背景糊在一起。
   Widget _backButton(bool overImage) {
     if (!overImage) {
-      return IconButton(
-        tooltip: '返回',
-        icon: const Icon(Icons.arrow_back),
-        onPressed: () => Navigator.of(context).pop(_changed),
+      return FocusGlow(
+        radius: 24,
+        child: IconButton(
+          tooltip: '返回',
+          icon: const Icon(Icons.arrow_back),
+          onPressed: () => Navigator.of(context).pop(_changed),
+        ),
       );
     }
     return Center(
-      child: IconButton(
-        tooltip: '返回',
-        onPressed: () => Navigator.of(context).pop(_changed),
-        style: IconButton.styleFrom(
-          foregroundColor: Colors.white,
-          backgroundColor: Colors.black.withValues(alpha: 0.38),
-          shape: const CircleBorder(),
-          side: BorderSide(color: Colors.white.withValues(alpha: 0.22)),
-          padding: EdgeInsets.zero,
-          fixedSize: const Size(38, 38),
-          minimumSize: const Size(38, 38),
+      child: FocusGlow(
+        radius: 19,
+        child: IconButton(
+          tooltip: '返回',
+          onPressed: () => Navigator.of(context).pop(_changed),
+          style: IconButton.styleFrom(
+            foregroundColor: Colors.white,
+            backgroundColor: Colors.black.withValues(alpha: 0.38),
+            shape: const CircleBorder(),
+            side: BorderSide(color: Colors.white.withValues(alpha: 0.22)),
+            padding: EdgeInsets.zero,
+            fixedSize: const Size(38, 38),
+            minimumSize: const Size(38, 38),
+          ),
+          icon: const Icon(Icons.arrow_back_rounded, size: 20),
         ),
-        icon: const Icon(Icons.arrow_back_rounded, size: 20),
       ),
     );
   }
@@ -1281,7 +1347,16 @@ class _GameDetailScreenState extends State<GameDetailScreen>
                   const SizedBox(width: 4),
                 ],
               ),
-              body: Stack(children: [Positioned.fill(child: _carouselBody())]),
+              // 手柄：进页面后焦点落在详情内容上，方向键 / A 键可直接操作。
+              // 手柄作用域只包 body：包住 AppBar 会让第一下 ↓ 落到返回按钮上。
+              // 顶栏（返回 / 通关 / 更多）由 chromeFocusNode 承接 —— 内容区
+              // 按 ↑ 走到顶后焦点交给「更多」，再按 ← 依次是通关、返回。
+              body: GamepadPageScope(
+                chromeFocusNode: _chromeFocus,
+                child: Stack(
+                  children: [Positioned.fill(child: _carouselBody())],
+                ),
+              ),
             ),
           ],
         ),
@@ -1329,6 +1404,9 @@ class _GameDetailScreenState extends State<GameDetailScreen>
     final items = _mediaItems;
     final size = MediaQuery.sizeOf(context);
     if (size.width < 600) return _compactBody(items, size);
+    // 双屏异显：媒体轮播交给副屏，主屏只保留「单一屏幕详情界面左侧」的信息栏。
+    if (DualScreenService.instance.active.value)
+      return _secondarySplitBody(size);
 
     final landscape = size.width > size.height;
     final infoWidth = landscape
@@ -1362,9 +1440,153 @@ class _GameDetailScreenState extends State<GameDetailScreen>
     );
   }
 
+  /// 双屏模式下的主屏内容：媒体轮播已经交给副屏，这里把腾出来的空间用满。
+  ///
+  /// 原先只把信息栏居中、限制在 520 宽，两侧留出大片空白，横屏下浪费了将近
+  /// 一半屏幕。现在横屏做「封面 + 信息」双栏：封面按比例铺满左栏，名称 /
+  /// 元信息 / 操作 / 简介占据右栏整宽；竖屏则上下排列，同样铺满。
+  Widget _secondarySplitBody(Size size) {
+    final landscape = size.width > size.height;
+    final description = (_game.description ?? '').trim();
+    final content = landscape
+        ? Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              SizedBox(
+                width: (size.width * 0.34).clamp(260.0, 520.0),
+                child: GlassCard(
+                  padding: const EdgeInsets.all(14),
+                  child: _secondaryCoverPane(),
+                ),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: GlassCard(
+                  padding: const EdgeInsets.all(18),
+                  child: _secondaryInfoPane(description),
+                ),
+              ),
+            ],
+          )
+        : Column(
+            children: [
+              SizedBox(
+                height: (size.height * 0.3).clamp(140.0, 260.0),
+                child: GlassCard(
+                  padding: const EdgeInsets.all(14),
+                  child: _secondaryCoverPane(),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Expanded(
+                child: GlassCard(
+                  padding: const EdgeInsets.all(16),
+                  child: _secondaryInfoPane(description),
+                ),
+              ),
+            ],
+          );
+    return Padding(
+      padding: landscape
+          ? const EdgeInsets.fromLTRB(16, 4, 16, 12)
+          : const EdgeInsets.fromLTRB(18, 8, 18, 16),
+      child: Column(
+        children: [
+          _progressBar(),
+          Expanded(child: content),
+          const SizedBox(height: 6),
+          _secondaryHint(),
+        ],
+      ),
+    );
+  }
+
+  /// 双屏提示条：说明媒体资源在副屏播放。
+  Widget _secondaryHint() {
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        Icon(
+          Icons.connected_tv,
+          size: 13,
+          color: AppTheme.textSecondary.withValues(alpha: 0.8),
+        ),
+        const SizedBox(width: 6),
+        Text(
+          '媒体资源正在副屏播放',
+          style: TextStyle(
+            fontSize: 11.5,
+            height: 1.2,
+            color: AppTheme.textSecondary.withValues(alpha: 0.9),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// 双屏左栏封面：按容器高度等比铺满，不拉伸。
+  Widget _secondaryCoverPane() {
+    final cover = _coverPath;
+    if (cover == null) {
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(12),
+        child: _placeholderBox(),
+      );
+    }
+    return LayoutBuilder(
+      builder: (context, constraints) => DecodedFileImage(
+        cover,
+        displayWidth: constraints.maxWidth,
+        displayHeight: constraints.maxHeight,
+        fit: BoxFit.contain,
+        errorBuilder: (_, __, ___) => _placeholderBox(),
+      ),
+    );
+  }
+
+  /// 双屏右栏信息：名称 / 元信息 / 操作 / 简介，左对齐占满整栏。
+  Widget _secondaryInfoPane(String description) {
+    final meta = _metaLine();
+    return SingleChildScrollView(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            _game.name,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: AppTheme.textPrimary,
+              fontSize: 20,
+              fontWeight: FontWeight.w800,
+              height: 1.25,
+            ),
+          ),
+          if (meta.isNotEmpty) ...[
+            const SizedBox(height: 5),
+            Text(
+              meta,
+              style: TextStyle(
+                color: AppTheme.textSecondary,
+                fontSize: 13,
+                height: 1.2,
+              ),
+            ),
+          ],
+          const SizedBox(height: 16),
+          // 启动 / 收藏 / 云同步：不再拉伸成整行宽，固定一段宽度即可。
+          SizedBox(width: 340, child: _actionRow()),
+          ..._detailSection(description),
+        ],
+      ),
+    );
+  }
+
   /// 窄屏：封面信息卡 + Tab（信息 / 媒体）。
   Widget _compactBody(List<_MediaItem> items, Size size) {
     final coverHeight = (size.height * 0.2).clamp(96.0, 190.0);
+    // 双屏异显时媒体资源在副屏播放，窄屏的「媒体」页改成提示，避免两边重复。
+    final dual = DualScreenService.instance.active.value;
     return DefaultTabController(
       length: 2,
       child: Padding(
@@ -1404,17 +1626,31 @@ class _GameDetailScreenState extends State<GameDetailScreen>
                       unselectedLabelStyle: const TextStyle(fontSize: 13),
                       tabs: [
                         const Tab(text: '信息'),
-                        Tab(text: '媒体（${items.length}）'),
+                        Tab(text: dual ? '媒体（副屏）' : '媒体（${items.length}）'),
                       ],
                     ),
                     Expanded(
                       child: TabBarView(
                         children: [
                           _infoTab(),
-                          Padding(
-                            padding: const EdgeInsets.all(10),
-                            child: _MediaCarousel(items: items),
-                          ),
+                          dual
+                              ? Center(
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(16),
+                                    child: Text(
+                                      '媒体资源正在副屏播放',
+                                      textAlign: TextAlign.center,
+                                      style: TextStyle(
+                                        color: AppTheme.textSecondary,
+                                        fontSize: 13,
+                                      ),
+                                    ),
+                                  ),
+                                )
+                              : Padding(
+                                  padding: const EdgeInsets.all(10),
+                                  child: _MediaCarousel(items: items),
+                                ),
                         ],
                       ),
                     ),
@@ -1642,12 +1878,69 @@ class _MediaCarousel extends StatefulWidget {
 
 class _MediaCarouselState extends State<_MediaCarousel> {
   final PageController _controller = PageController();
+
+  /// 媒体区自己的焦点节点：手柄要在「信息栏」和「媒体资源」之间来回走，
+  /// 所以这里必须是一个可聚焦节点，而不是只能摸的 PageView。
+  final FocusNode _focusNode = FocusNode(debugLabel: 'media-carousel');
+
+  /// 翻页箭头不参与手柄遍历，避免方向键停在两个小箭头上。
+  final FocusNode _arrowFocus = FocusNode(
+    debugLabel: 'media-arrow',
+    skipTraversal: true,
+    canRequestFocus: false,
+  );
   int _index = 0;
 
   @override
   void dispose() {
+    _arrowFocus.dispose();
+    _focusNode.dispose();
     _controller.dispose();
     super.dispose();
+  }
+
+  /// 手柄：左右翻页，A 看大图。
+  ///
+  /// 翻到头之后不再吃掉左右键，把它交还给焦点遍历，
+  /// 这样从媒体区还能继续走到左侧信息栏或顶栏。
+  KeyEventResult _onKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    final bindings = GamepadBindingService.instance.bindings;
+    final key = event.logicalKey;
+    final prev =
+        key == bindings.keyOf(GamepadAction.prevGame) ||
+        key == LogicalKeyboardKey.arrowLeft;
+    final next =
+        key == bindings.keyOf(GamepadAction.nextGame) ||
+        key == LogicalKeyboardKey.arrowRight;
+    if (prev || next) {
+      if (widget.items.length <= 1) return KeyEventResult.ignored;
+      final target = prev ? _index - 1 : _index + 1;
+      if (target < 0 || target >= widget.items.length) {
+        return KeyEventResult.ignored;
+      }
+      _jump(prev ? -1 : 1);
+      return KeyEventResult.handled;
+    }
+    final open =
+        key == bindings.keyOf(GamepadAction.open) ||
+        key == LogicalKeyboardKey.gameButtonA;
+    if (open) {
+      if (widget.items.isEmpty) return KeyEventResult.ignored;
+      _openViewer(widget.items[_index.clamp(0, widget.items.length - 1)]);
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  /// 全屏查看当前媒体：手柄 A 打开，A / B / 点击任意处关闭。
+  void _openViewer(_MediaItem item) {
+    if (item.isVideo) return;
+    showDialog<void>(
+      context: context,
+      barrierColor: Colors.black.withValues(alpha: 0.9),
+      builder: (_) => _MediaViewer(item: item),
+    );
   }
 
   @override
@@ -1723,36 +2016,43 @@ class _MediaCarouselState extends State<_MediaCarousel> {
     }
 
     // 不再额外占用底部空间放页码标志点：资源区直接铺满，与右侧简介区等高。
-    return Stack(
-      children: [
-        PageView.builder(
-          controller: _controller,
-          itemCount: widget.items.length,
-          onPageChanged: (i) => _index = i,
-          itemBuilder: (context, i) => Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 4),
-            child: _MediaPage(
-              item: widget.items[i],
-              index: i,
-              total: widget.items.length,
+    return FocusGlow(
+      radius: 14,
+      child: Focus(
+        focusNode: _focusNode,
+        onKeyEvent: _onKey,
+        child: Stack(
+          children: [
+            PageView.builder(
+              controller: _controller,
+              itemCount: widget.items.length,
+              onPageChanged: (i) => _index = i,
+              itemBuilder: (context, i) => Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                child: _MediaPage(
+                  item: widget.items[i],
+                  index: i,
+                  total: widget.items.length,
+                ),
+              ),
             ),
-          ),
+            if (widget.items.length > 1) ...[
+              Positioned(
+                left: 0,
+                top: 0,
+                bottom: 0,
+                child: Center(child: _arrow(Icons.chevron_left, -1)),
+              ),
+              Positioned(
+                right: 0,
+                top: 0,
+                bottom: 0,
+                child: Center(child: _arrow(Icons.chevron_right, 1)),
+              ),
+            ],
+          ],
         ),
-        if (widget.items.length > 1) ...[
-          Positioned(
-            left: 0,
-            top: 0,
-            bottom: 0,
-            child: Center(child: _arrow(Icons.chevron_left, -1)),
-          ),
-          Positioned(
-            right: 0,
-            top: 0,
-            bottom: 0,
-            child: Center(child: _arrow(Icons.chevron_right, 1)),
-          ),
-        ],
-      ],
+      ),
     );
   }
 
@@ -1760,6 +2060,9 @@ class _MediaCarouselState extends State<_MediaCarousel> {
   Widget _arrow(IconData icon, int delta) {
     return IconButton(
       tooltip: delta > 0 ? '下一张' : '上一张',
+      // 箭头只服务手指：手柄翻页由媒体区的焦点节点统一处理，
+      // 否则方向键会先落在这两个小箭头上，看起来像「卡住」。
+      focusNode: _arrowFocus,
       iconSize: 18,
       padding: EdgeInsets.zero,
       visualDensity: VisualDensity.compact,
@@ -1845,6 +2148,63 @@ class _MediaPage extends StatelessWidget {
   }
 }
 
+/// 媒体全屏查看：手柄 A / B、Esc 或点击任意处关闭。
+class _MediaViewer extends StatelessWidget {
+  const _MediaViewer({required this.item});
+
+  final _MediaItem item;
+
+  KeyEventResult _onKey(BuildContext context, KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    final bindings = GamepadBindingService.instance.bindings;
+    final key = event.logicalKey;
+    final close =
+        key == bindings.keyOf(GamepadAction.back) ||
+        key == bindings.keyOf(GamepadAction.open) ||
+        key == LogicalKeyboardKey.gameButtonA ||
+        key == LogicalKeyboardKey.gameButtonB ||
+        key == LogicalKeyboardKey.escape ||
+        key == LogicalKeyboardKey.enter ||
+        key == LogicalKeyboardKey.select;
+    if (!close) return KeyEventResult.ignored;
+    Navigator.of(context).maybePop();
+    return KeyEventResult.handled;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Focus(
+      autofocus: true,
+      onKeyEvent: (_, event) => _onKey(context, event),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => Navigator.of(context).maybePop(),
+        child: Center(
+          child: InteractiveViewer(
+            maxScale: 4,
+            child: DecodedFileImage(
+              item.path,
+              displayWidth: MediaQuery.sizeOf(context).width,
+              displayHeight: MediaQuery.sizeOf(context).height,
+              fit: BoxFit.contain,
+              errorBuilder: (_, __, ___) => Icon(
+                Icons.broken_image_outlined,
+                size: 48,
+                color: AppTheme.textSecondary,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 顶栏统计项与「通关标记」按钮的统一高度。
+///
+/// 两者高度不一致会让整行统计高低不齐，这里抽成常量统一约束。
+const double kDetailHeaderChipHeight = 34;
+
 /// 详情页溢出菜单中的操作。
 ///
 /// 存档同步已提到顶栏图标按钮；「复制启动诊断」移到
@@ -1894,17 +2254,20 @@ class _HeaderStat extends StatelessWidget {
     );
     return Tooltip(
       message: tooltip,
-      child: overImage
-          ? Container(
-              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-              decoration: BoxDecoration(
+      child: Container(
+        // 与右侧「通关标记」按钮共用同一高度，顶栏四项统计不再高低不齐。
+        height: kDetailHeaderChipHeight,
+        alignment: Alignment.center,
+        padding: EdgeInsets.symmetric(horizontal: overImage ? 7 : 2),
+        decoration: overImage
+            ? BoxDecoration(
                 color: Colors.black.withValues(alpha: 0.34),
-                borderRadius: BorderRadius.circular(20),
+                borderRadius: BorderRadius.circular(10),
                 border: Border.all(color: Colors.white.withValues(alpha: 0.22)),
-              ),
-              child: content,
-            )
-          : content,
+              )
+            : null,
+        child: content,
+      ),
     );
   }
 }

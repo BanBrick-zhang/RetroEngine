@@ -8,6 +8,9 @@
 .buildlog/
 .history
 .svn/
+.tmp/
+.tmpapi/
+.vscode/
 migrate_working_dir/
 
 # IntelliJ related

@@ -16,7 +16,7 @@ void main() {
     await GamepadBindingService.instance.load(force: true);
   });
 
-  test('默认映射：A 确认、B 返回、X 搜索、方向键切换游戏、L/R 切换平台、START 菜单', () {
+  test('默认映射：A 确认、B 返回、X 搜索、方向键切换游戏、L/R 切换标签、START 菜单', () {
     final bindings = GamepadBindings.defaults;
     expect(
       bindings.actionOf(LogicalKeyboardKey.gameButtonA),
@@ -60,25 +60,35 @@ void main() {
 
     // 把「打开」改到 B 键：A 必须同时解绑，避免一个键触发两个动作。
     await service.save(
-      service.bindings.rebind(GamepadAction.open, LogicalKeyboardKey.gameButtonB),
+      service.bindings.rebind(
+        GamepadAction.open,
+        LogicalKeyboardKey.gameButtonB,
+      ),
     );
 
     expect(notified, 1);
-    expect(service.bindings.actionOf(LogicalKeyboardKey.gameButtonB),
-        GamepadAction.open);
+    expect(
+      service.bindings.actionOf(LogicalKeyboardKey.gameButtonB),
+      GamepadAction.open,
+    );
     expect(service.bindings.actionOf(LogicalKeyboardKey.gameButtonA), isNull);
     expect(service.bindings.isDefault, isFalse);
 
     // 重启后（缓存失效）仍读到改后的映射。
     final restored = await GamepadBindingService.instance.load(force: true);
-    expect(restored.actionOf(LogicalKeyboardKey.gameButtonB),
-        GamepadAction.open);
+    expect(
+      restored.actionOf(LogicalKeyboardKey.gameButtonB),
+      GamepadAction.open,
+    );
   });
 
   test('损坏或空旷的配置回落到默认映射而不是崩溃', () async {
     await PreferencesService.setGamepadBindings('not-json');
     final bindings = await GamepadBindingService.instance.load(force: true);
-    expect(bindings.actionOf(LogicalKeyboardKey.gameButtonA), GamepadAction.open);
+    expect(
+      bindings.actionOf(LogicalKeyboardKey.gameButtonA),
+      GamepadAction.open,
+    );
 
     expect(GamepadBindings.fromJson(null).isDefault, isTrue);
     expect(GamepadBindings.fromJson(<String, dynamic>{}).isDefault, isTrue);
@@ -93,7 +103,10 @@ void main() {
   test('重置恢复默认映射', () async {
     final service = GamepadBindingService.instance;
     await service.save(
-      service.bindings.rebind(GamepadAction.menu, LogicalKeyboardKey.gameButtonY),
+      service.bindings.rebind(
+        GamepadAction.menu,
+        LogicalKeyboardKey.gameButtonY,
+      ),
     );
     expect(service.bindings.isDefault, isFalse);
 

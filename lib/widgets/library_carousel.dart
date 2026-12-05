@@ -118,6 +118,9 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
   /// 接收手柄左右方向键，切换上一款 / 下一款游戏。
   final FocusNode _focusNode = FocusNode(debugLabel: 'carousel');
 
+  /// 轮播是否持有焦点：居中的那张卡片据此画出焦点描边。
+  bool _focused = false;
+
   /// 上一次居中的字母下标，仅在切换字母时触发滚动，避免每帧重复滚动。
   int _centeredMarker = -1;
 
@@ -126,6 +129,11 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
   /// 封面按该尺寸解码，`precacheImage` 也复用同一尺寸，二者才能命中
   /// 同一份解码缓存；未布局前为 0，此时跳过预解码。
   double _cardSide = 0;
+
+  /// 按「卡片大小」设置换算出的目标边长（[LayoutBuilder] 内由
+  /// [_syncViewport] 写入）。[_pageItem] 直接复用它，避免视口比例被
+  /// clamp 之后卡片又被算大或算小。
+  double _targetSide = 0;
 
   /// 上一次的内容签名：父级重建会新建列表，只在内容真的变化时重置页码。
   String _signature = '';
@@ -144,6 +152,15 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
     // 首帧后预解码相邻封面，减少左右切换时图片从占位符跳出的闪烁。
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _precacheAround(_index);
+    });
+    // 换平台 / 分类时父级会用新 key 重建轮播，旧焦点节点随旧组件销毁，
+    // 焦点会掉回页面根节点；此时把焦点收回到轮播上，手柄 A 才有落点。
+    // 只在「作用域里没有任何子节点持有焦点」时抢，避免从工具栏切回来时
+    // 把用户刚聚焦的按钮夺走。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _focusNode.hasFocus || _focusNode.context == null) return;
+      final scope = FocusScope.of(context);
+      if (scope.focusedChild == null) _focusNode.requestFocus();
     });
   }
 
@@ -174,9 +191,14 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
     if (width <= 0 || height <= 0) return;
     final landscape = width > height * 1.2;
     // 竖屏卡片占屏宽 82%（受高度约束时收窄）；横屏则把高度用满。
-    final side = landscape
+    // 再乘上「卡片大小」设置（60%–100%）：低于 100% 时四周留白，
+    // 卡片不会上下顶满整块区域。
+    final scale = (AppTheme.carouselCardScale.value / 100).clamp(0.55, 1.0);
+    final baseSide = landscape
         ? math.min(height - 6, width * 0.5)
         : math.min(width * 0.82, height - 6);
+    final side = baseSide * scale;
+    _targetSide = side;
     final fraction = ((side + _cardGap) / width).clamp(0.2, 0.92);
     if ((fraction - _fraction).abs() < 0.01) return;
     final previous = _controller;
@@ -287,11 +309,10 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
     final count = widget.entries.length;
     if (count == 0) return;
     final target = _index + delta;
-    // 已经在首 / 尾页：把「继续翻」的意思交给上层，用于切换标签。
-    if (target < 0 || target >= count) {
-      widget.onOverflow?.call(delta);
-      return;
-    }
+    // 已经在首 / 尾页：停在这一页，不再把「继续翻」翻译成切换标签。
+    // 手柄左右键到平台首尾后应稳定停在端点上，换标签交给 L / R（以及滑动），
+    // 否则连按两下右就会莫名其妙跳到下一个平台。
+    if (target < 0 || target >= count) return;
     if (target == _index) return;
     _controller.animateToPage(
       target,
@@ -308,56 +329,75 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
     // 条目被外部删除后页码可能越界，取当前有效页。
     final index = _index.clamp(0, entries.length - 1);
 
-    return Padding(
-      padding: EdgeInsets.fromLTRB(6, 4, 6, AppTheme.bottomNavClearance + 8),
-      child: Column(
-        children: [
-          Expanded(
-            // 先拿到实际可用区域再换算视口比例：横屏 / 分屏 / 平板都按同一
-            // 规则得到「卡片贴卡片」的排布。
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                _syncViewport(constraints);
-                // 手柄左右方向键切换上一款 / 下一款；点击卡片仍由卡片自身处理。
-                return Focus(
-                  focusNode: _focusNode,
-                  autofocus: true,
-                  onKeyEvent: _handleKeyEvent,
-                  child: NotificationListener<ScrollNotification>(
-                    onNotification: _handleScrollNotification,
-                    child: PageView.builder(
-                      controller: _controller,
-                      itemCount: entries.length,
-                      allowImplicitScrolling: true,
-                      onPageChanged: (i) {
-                        setState(() => _index = i);
-                        widget.onIndexChanged?.call(i);
-                        _precacheAround(i);
-                      },
-                      itemBuilder: (context, i) => _pageItem(entries[i], i),
+    // 卡片大小是设置页可调的：监听变化后立刻重算视口比例，
+    // 不用退出库页面。
+    return ValueListenableBuilder<double>(
+      valueListenable: AppTheme.carouselCardScale,
+      builder: (context, _, __) => Padding(
+        padding: EdgeInsets.fromLTRB(6, 4, 6, AppTheme.bottomNavClearance + 8),
+        child: Column(
+          children: [
+            Expanded(
+              // 先拿到实际可用区域再换算视口比例：横屏 / 分屏 / 平板都按同一
+              // 规则得到「卡片贴卡片」的排布。
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  _syncViewport(constraints);
+                  // 手柄左右方向键切换上一款 / 下一款；点击卡片仍由卡片自身处理。
+                  return Focus(
+                    focusNode: _focusNode,
+                    autofocus: true,
+                    onKeyEvent: _handleKeyEvent,
+                    onFocusChange: (hasFocus) {
+                      if (_focused == hasFocus) return;
+                      setState(() => _focused = hasFocus);
+                    },
+                    child: NotificationListener<ScrollNotification>(
+                      onNotification: _handleScrollNotification,
+                      child: PageView.builder(
+                        controller: _controller,
+                        itemCount: entries.length,
+                        allowImplicitScrolling: true,
+                        onPageChanged: (i) {
+                          setState(() => _index = i);
+                          widget.onIndexChanged?.call(i);
+                          _precacheAround(i);
+                        },
+                        itemBuilder: (context, i) => _pageItem(entries[i], i),
+                      ),
                     ),
-                  ),
-                );
-              },
+                  );
+                },
+              ),
             ),
-          ),
-          if (entries.length > 1) ...[
-            // 字母条整体下移并缩小，把中间区域尽量留给封面卡片。
-            const SizedBox(height: 12),
-            _letterStrip(entries, index),
+            if (entries.length > 1) ...[
+              // 字母条整体下移并缩小，把中间区域尽量留给封面卡片。
+              const SizedBox(height: 12),
+              _letterStrip(entries, index),
+            ],
           ],
-        ],
+        ),
       ),
     );
   }
 
   /// 手柄 / 键盘左右键：切换上一款、下一款游戏。
   ///
-  /// L/R 在库页表示「切换平台」，这里不再拦截，交给上层处理。
+  /// L/R 在库页表示「切换标签」，这里不再拦截，交给上层处理。
   KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
     final key = event.logicalKey;
     final action = widget.bindings?.actionOf(key);
+    // A 键在这里直接打开居中这款：轮播把焦点固定在自己身上（卡片不可
+    // 聚焦），不能再依赖库页按「当前聚焦的卡片」二次解析，否则焦点一漂
+    // 移 A 键就没反应。返回 handled 也避免上层再打开一次。
+    if (action == GamepadAction.open) {
+      final entries = widget.entries;
+      if (entries.isEmpty) return KeyEventResult.ignored;
+      final index = _index.clamp(0, entries.length - 1);
+      widget.onOpen(entries[index]);
+      return KeyEventResult.handled;
+    }
     if (action == GamepadAction.prevGame) {
       _jump(-1);
       return KeyEventResult.handled;
@@ -386,10 +426,21 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
           builder: (context, constraints) {
             // 一页宽度已经等于「卡片边长 + 缝隙」，这里减去缝隙两侧的留白，
             // 卡片就能把高度用满，同时与相邻卡片只隔一条窄缝。
-            final cardSide = math.min(
+            // 目标边长由 [_syncViewport] 按「卡片大小」设置算好，这里只做
+            // 兜底收敛，防止视口比例被 clamp 后卡片超出一页的可用范围。
+            final fallback = math.min(
               constraints.maxWidth - _cardGap,
               constraints.maxHeight - 6,
             );
+            final cardSide = _targetSide > 0
+                ? math.min(
+                    _targetSide,
+                    math.min(
+                      constraints.maxWidth - _cardGap,
+                      constraints.maxHeight - 6,
+                    ),
+                  )
+                : fallback;
             // 封面显示区域要再减去卡片自身 8 的内边距。
             final coverSide = cardSide > 16 ? cardSide - 16 : 0.0;
             if (coverSide > 0 && coverSide != _cardSide) _cardSide = coverSide;
@@ -401,7 +452,13 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
                 ),
                 child: SizedBox.square(
                   dimension: cardSide,
-                  child: _gameCard(entry, index, coverSide),
+                  // 卡片内的 InkWell 默认可聚焦：焦点一旦落进某张卡片，
+                  // 「当前是哪一款」就会和轮播的居中页脱节，A 键也会变成
+                  // 点卡片（两侧卡片只是翻页）。整张卡片排除焦点，焦点
+                  // 始终由轮播节点承接。
+                  child: ExcludeFocus(
+                    child: _gameCard(entry, index, coverSide),
+                  ),
                 ),
               ),
             );
@@ -429,6 +486,9 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
       padding: const EdgeInsets.all(8),
       radius: 22,
       blur: 0,
+      // 卡片本身不可聚焦（见 [_pageItem]），焦点在轮播上时给居中卡片描边，
+      // 让手柄用户一眼看出「焦点就在这张游戏卡片上」。
+      borderColor: index == _index && _focused ? AppTheme.accent : null,
       onTap: () {
         // 点击两侧露出的卡片时先聚焦，再点一次才打开，避免误触。
         if (index != _index) {
@@ -521,8 +581,18 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
                 ),
               ),
             ),
-            // 游玩时长固定在封面右上角；其余角标（待搜刮 / 视频 / 缺 ROM /
-            // 页码）不再显示，卡片只保留这四项信息。
+            // 序号固定在封面左上角：让手柄用户在轮播里知道这款游戏在当前
+            // 平台（分类）里排第几。只在居中卡片上显示，相邻卡片保持干净。
+            if (index == _index)
+              Positioned(
+                left: 12,
+                top: 12,
+                child: _Pill(
+                  icon: Icons.format_list_numbered_rounded,
+                  text: '${index + 1} / ${widget.entries.length}',
+                ),
+              ),
+            // 游玩时长固定在封面右上角。
             if (playSeconds > 0)
               Positioned(
                 right: 12,
@@ -779,9 +849,10 @@ class _BookshelfPage extends StatelessWidget {
         // 失焦程度随距离增长：邻卡轻微发虚，滑动中更远的卡片明显模糊。
         // 模糊只作用在卡片本身上，不参与投影，避免阴影跟着糊成一片。
         final blur = (landscape ? 2.5 : 6.0) * distance;
-        // 投影同样按距离加深：中间卡片保持干净，两侧卡片下沉后带出落影。
-        final shadowAlpha = (landscape ? 0.18 : 0.34) * distance;
 
+        // 不再给整页加投影：`DecoratedBox` 的尺寸是「一页」的大小（远大于
+        // 卡片本身），卡片调小之后投影框仍按整页铺开，看起来就是轮播区域里
+        // 多出一个长方形阴影窗口。层次感改由模糊 + 缩放 + 下沉表达。
         Widget card = child!;
         if (blur > 0.05) {
           card = ImageFiltered(
@@ -789,22 +860,6 @@ class _BookshelfPage extends StatelessWidget {
               sigmaX: blur,
               sigmaY: blur,
               tileMode: TileMode.decal,
-            ),
-            child: card,
-          );
-        }
-        if (shadowAlpha > 0.01) {
-          card = DecoratedBox(
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(22),
-              boxShadow: <BoxShadow>[
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: shadowAlpha),
-                  blurRadius: 24 * distance + 10,
-                  spreadRadius: 3 * distance,
-                  offset: Offset(0, 10 * distance + 2),
-                ),
-              ],
             ),
             child: card,
           );

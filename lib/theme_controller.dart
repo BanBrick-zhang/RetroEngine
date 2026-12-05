@@ -169,6 +169,36 @@ class ThemeController extends ChangeNotifier {
     AppTheme.backgroundMotion.value = motionLevel == MotionLevel.full;
   }
 
+  /// 套用主屏通过双屏通道推来的外观快照。
+  ///
+  /// 副屏跑在独立引擎里，[mode] / [accent] / [fontScale] 都不会自己变化，
+  /// 只能由主屏下发。这里只套用内存状态并通知重建，**不写回偏好**，
+  /// 避免两个引擎互相覆盖对方刚写入的值。
+  void applyRemote(Map<String, dynamic> data) {
+    final dark = data['dark'];
+    if (dark is bool) {
+      mode = dark ? AppThemeMode.dark : AppThemeMode.light;
+    }
+    final accentValue = data['accent'];
+    if (accentValue is int && accentValue != accent.toARGB32()) {
+      accent = Color(accentValue);
+    }
+    final scale = data['fontScale'];
+    if (scale is num && (fontScale - scale.toDouble()).abs() > 0.001) {
+      fontScale = scale.toDouble();
+    }
+    final motion = data['motion'];
+    if (motion is String) {
+      final level = MotionLevel.fromId(motion);
+      if (level != motionLevel) {
+        motionLevel = level;
+        _applyMotion();
+      }
+    }
+    _apply();
+    notifyListeners();
+  }
+
   /// 系统明暗变化（仅「跟随系统」时生效）。
   void updateSystemBrightness(Brightness value) {
     if (_systemBrightness == value) return;

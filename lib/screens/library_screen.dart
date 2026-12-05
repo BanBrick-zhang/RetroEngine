@@ -8,6 +8,7 @@ import '../models/gamepad_binding.dart';
 import '../models/library.dart';
 import '../models/play_stats.dart';
 
+import '../services/dual_screen_service.dart';
 import '../services/favorites_service.dart';
 import '../services/game_query.dart';
 import '../services/gamepad_binding_service.dart';
@@ -231,13 +232,23 @@ class _LibraryScreenState extends State<LibraryScreen>
     }
   }
 
-  late final FocusNode _gamepadFocus;
+  /// 库页根焦点：必须是 [FocusScopeNode]。
+  ///
+  /// 普通 [FocusNode] 会被方向键遍历当成候选，而它的矩形是整个页面，导致
+  /// 从卡片往左右移动时「吸」回根节点——焦点高亮随之消失，看起来就是
+  /// 「网格视图里选不中游戏卡片」。作用域节点不参与命中，只作为遍历起点。
+  late final FocusScopeNode _gamepadFocus;
+
+  /// 顶栏的「筛选」按钮：↑ 从内容区跳到顶栏时的落点。
+  ///
+  /// 落在筛选上，按 ← 是搜索、按 → 是切换视图，顶栏所有按钮都能碰到。
+  final FocusNode _toolbarFocus = FocusNode(debugLabel: 'toolbar-entry');
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _gamepadFocus = FocusNode(debugLabel: 'gamepad');
+    _gamepadFocus = FocusScopeNode(debugLabel: 'gamepad');
     PlaytimeService.instance.addListener(_loadStats);
     FavoritesService.instance.addListener(_onFavoritesChanged);
     LibraryController.instance.addListener(_onLibraryChanged);
@@ -249,6 +260,8 @@ class _LibraryScreenState extends State<LibraryScreen>
     _loadViewMode();
     _loadGridColumns();
     _loadGamepadHint();
+    // 主界面是副屏的默认内容来源：先接管内容权，焦点卡片变化时再推送。
+    DualScreenService.instance.claim(this, null);
     _load();
   }
 
@@ -271,6 +284,8 @@ class _LibraryScreenState extends State<LibraryScreen>
     _loadGamepadHint();
     // 静默刷新数据，避免返回设置页后整屏闪一次扫描动画。
     _refreshIfAccessible();
+    // 从详情页 / 设置页返回：重新接管副屏，恢复焦点游戏的简介与视频。
+    _restoreSecondary();
   }
 
   /// 读取手柄映射（设置页可重新绑定，保存后立即生效）。
@@ -447,6 +462,9 @@ class _LibraryScreenState extends State<LibraryScreen>
       _focusedEntry = null;
       _carouselIndex = 0;
     });
+    // 两种视图的副屏策略不同（轮播不自动投放居中卡片），切换后立刻同步，
+    // 免得上一种视图的内容和视频继续留在副屏上。
+    _restoreSecondary();
     await PreferencesService.setLibraryViewMode(mode);
   }
 
@@ -671,48 +689,53 @@ class _LibraryScreenState extends State<LibraryScreen>
     required VoidCallback onTap,
     int badge = 0,
     bool active = false,
+    FocusNode? focusNode,
   }) {
     return Tooltip(
       message: tooltip,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(10),
-        onTap: onTap,
-        child: SizedBox(
-          width: 38,
-          height: 38,
-          child: Stack(
-            alignment: Alignment.center,
-            children: [
-              Icon(
-                icon,
-                size: 19,
-                color: (badge > 0 || active)
-                    ? AppTheme.accent
-                    : AppTheme.textPrimary,
-              ),
-              if (badge > 0)
-                Positioned(
-                  right: 4,
-                  top: 4,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 4),
-                    constraints: const BoxConstraints(minWidth: 14),
-                    decoration: BoxDecoration(
-                      color: AppTheme.accent,
-                      borderRadius: BorderRadius.circular(7),
-                    ),
-                    child: Text(
-                      '$badge',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        color: AppTheme.onAccent,
-                        fontSize: 11,
-                        height: 1.4,
+      child: FocusGlow(
+        radius: 10,
+        child: InkWell(
+          focusNode: focusNode,
+          borderRadius: BorderRadius.circular(10),
+          onTap: onTap,
+          child: SizedBox(
+            width: 38,
+            height: 38,
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                Icon(
+                  icon,
+                  size: 19,
+                  color: (badge > 0 || active)
+                      ? AppTheme.accent
+                      : AppTheme.textPrimary,
+                ),
+                if (badge > 0)
+                  Positioned(
+                    right: 4,
+                    top: 4,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      constraints: const BoxConstraints(minWidth: 14),
+                      decoration: BoxDecoration(
+                        color: AppTheme.accent,
+                        borderRadius: BorderRadius.circular(7),
+                      ),
+                      child: Text(
+                        '$badge',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: AppTheme.onAccent,
+                          fontSize: 11,
+                          height: 1.4,
+                        ),
                       ),
                     ),
                   ),
-                ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -721,6 +744,10 @@ class _LibraryScreenState extends State<LibraryScreen>
 
   Widget _filterButton() {
     return _toolbarIcon(
+      // ↑ 从内容区跳到顶栏时的落点。选它而不是最右侧的「切换视图」，
+      // 是因为 PopupMenuButton 不接受 focusNode；落在筛选上，按 ← 是搜索、
+      // 按 → 是切换视图，顶栏三个按钮都能走到。
+      focusNode: _toolbarFocus,
       icon: Icons.filter_alt_outlined,
       tooltip: _filter.isActive ? '筛选（${_filter.activeCount} 项生效）' : '筛选',
       badge: _filter.activeCount,
@@ -1003,6 +1030,7 @@ class _LibraryScreenState extends State<LibraryScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    DualScreenService.instance.release(this);
     PlaytimeService.instance.removeListener(_loadStats);
     FavoritesService.instance.removeListener(_onFavoritesChanged);
     LibraryController.instance.removeListener(_onLibraryChanged);
@@ -1011,10 +1039,11 @@ class _LibraryScreenState extends State<LibraryScreen>
     // 离开主界面时把轮播同人图背景收回去，避免影响其他页面。
     AppTheme.carouselBackdrop.value = null;
     _gamepadFocus.dispose();
+    _toolbarFocus.dispose();
     super.dispose();
   }
 
-  /// 手柄按键：A 确认、B 返回、X 搜索、←/→ 切换游戏、L/R 切换平台、
+  /// 手柄按键：A 确认、B 返回、X 搜索、←/→ 切换游戏、L/R 切换标签、
   /// START 打开选项菜单。
   ///
   /// 已处理的按键返回 `KeyEventResult.handled`，阻止事件继续冒泡到 `Shortcuts`
@@ -1040,20 +1069,42 @@ class _LibraryScreenState extends State<LibraryScreen>
         _openSearchDialog();
         return KeyEventResult.handled;
       case GamepadAction.prevGame:
+        // 焦点停在顶栏按钮 / 标签上时，左右键先交给焦点遍历（在按钮之间
+        // 移动），否则用户一旦走进工具栏就再也横移不了，只能靠 B 退回。
+        if (_focusOnChrome) return KeyEventResult.ignored;
         return _stepGame(-1);
       case GamepadAction.nextGame:
+        if (_focusOnChrome) return KeyEventResult.ignored;
         return _stepGame(1);
+      // L / R 走的是「顶部标签条」的顺序：最近游玩 → 收藏 → 已安装应用 →
+      // 各平台。以前直接按平台取模，导致这两个键永远到不了分类标签。
       case GamepadAction.prevPlatform:
-        _switchPlatform(-1);
+        _switchTab(-1);
         return KeyEventResult.handled;
       case GamepadAction.nextPlatform:
-        _switchPlatform(1);
+        _switchTab(1);
         return KeyEventResult.handled;
       case GamepadAction.menu:
         _openSideMenu();
         return KeyEventResult.handled;
       case null:
         break;
+    }
+
+    // ↑：内容区走到最上面后继续按，把焦点交给顶栏（搜索 / 筛选 / 视图切换）。
+    // 页面作用域只包 body，默认遍历看不到顶栏，不显式跳一下的话
+    // 手柄永远进不了顶栏——这正是「选不到视图切换和筛选」的原因。
+    if (key == LogicalKeyboardKey.arrowUp) {
+      final primary = FocusManager.instance.primaryFocus;
+      if (primary == null) return KeyEventResult.ignored;
+      // 先让默认遍历在内容区内部往上走（网格的上一行、标签条）。
+      if (!identical(primary, _gamepadFocus) &&
+          primary.focusInDirection(TraversalDirection.up)) {
+        return KeyEventResult.handled;
+      }
+      if (_toolbarFocus.context == null) return KeyEventResult.ignored;
+      _toolbarFocus.requestFocus();
+      return KeyEventResult.handled;
     }
 
     if (key == LogicalKeyboardKey.enter) {
@@ -1077,19 +1128,28 @@ class _LibraryScreenState extends State<LibraryScreen>
     return KeyEventResult.ignored;
   }
 
+  /// 焦点是否停在「页面控件」上（顶栏的搜索 / 筛选 / 视图切换、标签条、
+  /// 侧栏菜单……）。
+  ///
+  /// 这类控件参与方向键遍历，左右键应该移动焦点；而页面根节点、轮播与网格
+  /// 卡片上，左右键的语义是「切换游戏」。
+  bool get _focusOnChrome {
+    final primary = FocusManager.instance.primaryFocus;
+    if (primary == null) return false;
+    if (identical(primary, _gamepadFocus)) return false;
+    if (primary.debugLabel == 'carousel') return false;
+    if (_focusedEntry != null) return false;
+    return true;
+  }
+
   /// A / Enter：打开当前焦点卡片、轮播居中页，或当前视图的第一款游戏。
   KeyEventResult _openFocusedGame() {
     final primary = FocusManager.instance.primaryFocus;
     // 焦点在网格卡片（_focusedEntry 有值）或轮播上时，A 打开游戏本身；
     // 焦点停在工具栏按钮 / 平台标签上时，A 等价于「按下」：触发该控件的
     // ActivateIntent，而不是越过它去打开一款游戏。
-    final onGameArea =
-        _focusedEntry != null ||
-        primary == null ||
-        primary == _gamepadFocus ||
-        primary.debugLabel == 'carousel';
-    if (!onGameArea) {
-      final context = primary.context;
+    if (_focusOnChrome) {
+      final context = primary?.context;
       if (context != null) {
         Actions.maybeInvoke(context, const ActivateIntent());
         return KeyEventResult.handled;
@@ -1117,7 +1177,7 @@ class _LibraryScreenState extends State<LibraryScreen>
       setState(() => _focusedEntry = null);
     }
     _carouselIndex = 0;
-    // 焦点回到根节点后，方向键重新回到「切换游戏 / 切换平台」的语义。
+    // 焦点回到根节点后，方向键重新回到「切换游戏」的语义。
     _gamepadFocus.requestFocus();
     return KeyEventResult.handled;
   }
@@ -1134,6 +1194,12 @@ class _LibraryScreenState extends State<LibraryScreen>
     }
     final current = FocusManager.instance.primaryFocus;
     if (current == null) return KeyEventResult.ignored;
+    // 焦点还停在页面根作用域上（刚进页面 / 刚按 B 收起卡片）：先把焦点交给
+    // 网格里的第一张卡片。否则从作用域出发的左右移动找不到候选，表现为
+    // 「网格视图里按左右键没反应」。
+    if (identical(current, _gamepadFocus) && _gamepadFocus.nextFocus()) {
+      return KeyEventResult.handled;
+    }
     current.focusInDirection(
       delta < 0 ? TraversalDirection.left : TraversalDirection.right,
     );
@@ -1292,11 +1358,91 @@ class _LibraryScreenState extends State<LibraryScreen>
   void _onGameFocus(PlatformLibrary platform, GameEntry game, bool focused) {
     if (focused) {
       _focusedEntry = _CategoryGame(platform, game);
+      _publishSecondaryFor(platform, game);
       return;
     }
     if (_focusedEntry != null && identical(_focusedEntry!.game, game)) {
       _focusedEntry = null;
     }
+  }
+
+  /// 最近一次投放到副屏的游戏，返回主界面时用它恢复内容。
+  _CategoryGame? _secondaryFocus;
+
+  /// 双屏异显：把卡片对应的游戏投放到副屏。
+  ///
+  /// [withVideo] 为 false 时只放静态简介（封面 + 文字），不投放游戏视频。
+  /// 轮播视图里「居中卡片」只是浏览位置、用户并没有做选择，副屏不应该自己
+  /// 把它的视频播起来；只有网格里明确聚焦某张卡片、或进入详情页才投放媒体。
+  void _publishSecondaryFor(
+    PlatformLibrary platform,
+    GameEntry game, {
+    bool withVideo = true,
+  }) {
+    _secondaryFocus = _CategoryGame(platform, game);
+    final facts = <String>[];
+    final genre = game.genre;
+    if (genre != null && genre.isNotEmpty) facts.add(genre);
+    final platformName = platform.platform;
+    if (platformName.isNotEmpty) facts.add(platformName);
+    final seconds = _playSecondsOf(platform, game);
+    if (seconds > 0) {
+      facts.add('已游玩 ${PlayTimeFormat.compact(seconds)}');
+    }
+    final meta = <String>[];
+    final developer = game.developer;
+    if (developer != null && developer.isNotEmpty) meta.add(developer);
+    final date = game.releaseDate;
+    if (date != null && date.isNotEmpty) meta.add(date);
+
+    DualScreenService.instance.claim(
+      this,
+      SecondaryPanel.gameBrief(
+        title: game.name.isEmpty ? game.file : game.name,
+        subtitle: meta.join(' · '),
+        body: game.description ?? '',
+        coverPath: _coverPathOf(platform, game),
+        videoPath: withVideo ? _videoPathOf(platform, game) : null,
+        facts: facts,
+      ),
+    );
+  }
+
+  /// 主界面重新成为可见路由时恢复副屏内容（详情页 / 设置页会先接管）。
+  void _restoreSecondary() {
+    // 轮播视图里「中间那张卡」只是浏览位置，用户并没有做选择，所以副屏只放
+    // 静态简介（封面 + 文字），不投放视频等媒体资源：否则副屏会自作主张播起
+    // 轮播中间那款游戏的视频。切回网格或明确聚焦某张卡片后才连视频一起投放。
+    if (_canUseCarousel) {
+      final games = _visibleGames();
+      if (games.isEmpty) {
+        DualScreenService.instance.claim(this, null);
+        return;
+      }
+      final current = games[_carouselIndex.clamp(0, games.length - 1)];
+      _publishSecondaryFor(current.platform, current.game, withVideo: false);
+      return;
+    }
+    final focus = _secondaryFocus;
+    if (focus != null) {
+      _publishSecondaryFor(focus.platform, focus.game);
+      return;
+    }
+    // 还没有焦点事件时先投放当前视图的第一款游戏。
+    final games = _visibleGames();
+    if (games.isNotEmpty) {
+      _publishSecondaryFor(games.first.platform, games.first.game);
+      return;
+    }
+    DualScreenService.instance.claim(this, null);
+  }
+
+  /// 解析游戏视频的绝对路径，缺失时返回 null。
+  String? _videoPathOf(PlatformLibrary platform, GameEntry game) {
+    final relative = game.video;
+    if (relative == null || relative.isEmpty) return null;
+    final path = p.join(platform.directory, relative);
+    return _fileExists(path) ? path : null;
   }
 
   /// 把当前选中的平台标签滚动到可视区域中央，避免长标签条下看不到选中项。
@@ -1387,6 +1533,9 @@ class _LibraryScreenState extends State<LibraryScreen>
     _refreshing = false;
     if (wasLoading) _centerSelectedTab();
     _loadStats();
+    // 数据就绪后先投放当前视图的第一款游戏，副屏不必等到焦点变化才出内容。
+    // 仅在库页可见时投放，避免后台刷新把详情页 / 设置页的内容抢回来。
+    if (_isVisible) _restoreSecondary();
   }
 
   Future<void> _load({bool silent = false}) async {
@@ -1538,8 +1687,11 @@ class _LibraryScreenState extends State<LibraryScreen>
       appBar: _libraryAppBar(compact),
       // 底栏只承担手柄按键提示，显示时机由设置页统一控制。
       bottomNavigationBar: _buildGamepadHint(),
-      body: Focus(
-        focusNode: _gamepadFocus,
+      // 作用域只包 body：顶栏按钮的「进入」由页面显式处理（见 _handleGamepadKey
+      // 的 ↑ 分支），因为方向键遍历只在「最近的 FocusScope」内找候选，
+      // 把顶栏也包进来会让第一下 ↓ 落到最靠上的顶栏按钮，而不是内容区。
+      body: FocusScope(
+        node: _gamepadFocus,
         autofocus: true,
         onKeyEvent: (_, event) => _handleGamepadKey(event),
         // 背景由主界面外壳统一提供（可能是默认光斑，也可能是用户自定义图片），
@@ -1677,6 +1829,7 @@ class _LibraryScreenState extends State<LibraryScreen>
                 label: '最近游玩 ($recentCount)',
                 icon: Icons.history_rounded,
                 showCheck: false,
+                canRequestFocus: false,
                 selected: _category == 'recent',
                 onTap: () => setState(() {
                   if (_category != 'recent') {
@@ -1695,6 +1848,7 @@ class _LibraryScreenState extends State<LibraryScreen>
                 label: '收藏 ($favoriteCount)',
                 icon: Icons.favorite_border_rounded,
                 showCheck: false,
+                canRequestFocus: false,
                 selected: _category == 'favorite',
                 onTap: () => setState(() {
                   if (_category != 'favorite') {
@@ -1715,6 +1869,7 @@ class _LibraryScreenState extends State<LibraryScreen>
                 label: '应用 (${_installedApps.length})',
                 icon: Icons.apps_rounded,
                 showCheck: false,
+                canRequestFocus: false,
                 selected: _category == 'apps',
                 onTap: () {
                   if (_category != 'apps') {
@@ -1756,6 +1911,8 @@ class _LibraryScreenState extends State<LibraryScreen>
                     // 选中只靠强调色区分，不加对勾：标签行空间紧张，
                     // 加对勾会让整行左右跳动、宽度也会变化。
                     showCheck: false,
+                    // 平台标签只由 L/R 键切换，不参与方向键遍历。
+                    canRequestFocus: false,
                     selected: _category == null && index == _selected,
                     onTap: () {
                       setState(() {
@@ -1796,6 +1953,8 @@ class _LibraryScreenState extends State<LibraryScreen>
         _searchButton(),
         _filterButton(),
         PopupMenuButton<String>(
+          // 切换视图：PopupMenuButton 不支持 focusNode，落在旁边的筛选按钮上，
+          // 再按 → 就能走到这里。
           tooltip: '切换视图',
           icon: Icon(_viewModeIcon, size: 19),
           iconSize: 19,
@@ -1834,9 +1993,15 @@ class _LibraryScreenState extends State<LibraryScreen>
             ),
           ),
           const SizedBox(width: 4),
-          Text(
-            label,
-            style: TextStyle(color: AppTheme.textSecondary, fontSize: 11),
+          // 半区最宽只有屏宽的一半，窄屏 + 大字号时标签会顶破行宽；
+          // 用 Flexible 让文字自己收窄省略，绝不溢出。
+          Flexible(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: AppTheme.textSecondary, fontSize: 11),
+            ),
           ),
         ],
       ),
@@ -1858,7 +2023,12 @@ class _LibraryScreenState extends State<LibraryScreen>
                 spacing: 6,
                 runSpacing: 4,
                 alignment: WrapAlignment.start,
-                children: [chip('A', '确认'), chip('B', '返回'), chip('X', '搜索')],
+                children: [
+                  chip('A', '确认'),
+                  chip('B', '返回'),
+                  chip('X', '搜索'),
+                  chip('↑ / ↓', '移动焦点'),
+                ],
               ),
             ),
             const SizedBox(width: 10),
@@ -1869,7 +2039,7 @@ class _LibraryScreenState extends State<LibraryScreen>
                 alignment: WrapAlignment.end,
                 children: [
                   chip('← / →', '切换游戏'),
-                  chip('L / R', '切换平台'),
+                  chip('L / R', '切换标签'),
                   chip('START', '选项'),
                 ],
               ),
@@ -2417,11 +2587,7 @@ class _LibraryScreenState extends State<LibraryScreen>
           '还没有收藏游戏',
           '在游戏详情页点击爱心即可收藏',
         ),
-        'apps' => (
-          Icons.apps_rounded,
-          '没有找到可启动的应用',
-          '这里只显示带桌面入口的第三方应用',
-        ),
+        'apps' => (Icons.apps_rounded, '没有找到可启动的应用', '这里只显示带桌面入口的第三方应用'),
         _ => (Icons.history_rounded, '还没有游玩记录', '启动游戏后会自动出现在这里'),
       };
       return Center(
@@ -2465,6 +2631,8 @@ class _LibraryScreenState extends State<LibraryScreen>
         return _gameCard(
           item.platform,
           item.game,
+          index: index,
+          total: games.length,
           onTap: () => _openGame(item.platform, item.game),
         );
       },
@@ -2498,6 +2666,8 @@ class _LibraryScreenState extends State<LibraryScreen>
         return _gameCard(
           item.platform,
           item.game,
+          index: index,
+          total: games.length,
           onTap: () => _openGame(item.platform, item.game),
         );
       },
@@ -2530,7 +2700,9 @@ class _LibraryScreenState extends State<LibraryScreen>
     return LibraryCarousel(
       // 标签 + 起始端点一起作为标识：换标签或从末尾绕回来时重建，
       // 保证新列表一定从期望的一页开始，而不是沿用上一个列表的偏移。
-      key: ValueKey<String>('$viewKey#${_carouselStartAtEnd ? 'end' : 'start'}'),
+      key: ValueKey<String>(
+        '$viewKey#${_carouselStartAtEnd ? 'end' : 'start'}',
+      ),
       entries: entries,
       initialIndex: _carouselStartAtEnd && entries.isNotEmpty
           ? entries.length - 1
@@ -2546,24 +2718,37 @@ class _LibraryScreenState extends State<LibraryScreen>
         _carouselIndex = index;
         // 轮到新卡片就换背景（该游戏的同人图），帧尾统一处理。
         _scheduleBackdropSync();
+        // 副屏跟着换成当前页的静态简介，但保持「不播视频」：
+        // 轮播只是浏览，媒体资源留给网格聚焦与详情页。
+        // 翻页回调可能发生在布局阶段，投放推迟到帧尾执行。
+        if (index >= 0 && index < games.length) {
+          final current = games[index];
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted || !_canUseCarousel) return;
+            _publishSecondaryFor(
+              current.platform,
+              current.game,
+              withVideo: false,
+            );
+          });
+        }
       },
     );
   }
 
-  /// 网格封面固定的宽高比（宽 / 高 == 1，即正方形）。
+  /// 网格卡片是正方形（宽 / 高 == 1）。
   ///
-  /// 以 GBA 的正方形封面为基准：所有平台标签共用同一个比例，卡片尺寸只与
-  /// 可用宽度有关，切换标签时不会忽大忽小；其他平台的竖长 / 横长封面统一
-  /// 按 `cover` 裁切填满正方形区域，既不变形也不留白。
+  /// 游戏名、开发商与发售日期叠在封面内侧底部，卡片高度不再额外加一条
+  /// 文字区，同一屏就能放下两行以上；各平台封面统一按 `cover` 裁切填满
+  /// 正方形，既不变形也不留白，切换标签时卡片尺寸也不会忽大忽小。
   static const double _gridCoverAspect = 1.0;
 
   /// 网格布局：按可用宽度决定列数，卡片尺寸在所有平台标签下完全一致。
   ///
-  /// 卡片高度 = 封面区 + 文字区，封面区按固定比例换算，与当前平台封面的
-  /// 实际比例无关，因此「最近游玩 / 收藏」混排各平台封面时也不会变形。
+  /// 卡片高度只由宽度换算（正方形），与文字行数 / 字号无关，因此
+  /// 「最近游玩 / 收藏」混排各平台封面时也不会出现高低不齐。
   SliverGridDelegate _gridDelegate(BuildContext context) {
     final width = MediaQuery.sizeOf(context).width;
-    final scale = MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 1.8);
     final autoCount = width >= 1400
         ? 7
         : width >= 1100
@@ -2584,13 +2769,9 @@ class _LibraryScreenState extends State<LibraryScreen>
     const padding = 12.0;
     const spacing = 10.0;
     final tileWidth = (width - padding * 2 - spacing * (count - 1)) / count;
-    // 卡片内边距 8，封面区实际可用宽度要扣掉左右内边距。
-    final innerWidth = tileWidth - 16;
-    final coverHeight = innerWidth / _gridCoverAspect;
-    final textHeight = 54 * scale;
     return SliverGridDelegateWithFixedCrossAxisCount(
       crossAxisCount: count,
-      mainAxisExtent: coverHeight + textHeight,
+      mainAxisExtent: tileWidth / _gridCoverAspect,
       crossAxisSpacing: spacing,
       mainAxisSpacing: spacing,
     );
@@ -2612,12 +2793,16 @@ class _LibraryScreenState extends State<LibraryScreen>
     PlatformLibrary platform,
     GameEntry game, {
     required VoidCallback onTap,
+    int index = 0,
+    int total = 0,
   }) {
     return GameGridCard(
       platform: platform,
       game: game,
       coverPath: _coverPathOf(platform, game),
       playSeconds: _playSecondsOf(platform, game),
+      index: index,
+      total: total,
       onTap: onTap,
       onFocusChange: (focused) => _onGameFocus(platform, game, focused),
     );

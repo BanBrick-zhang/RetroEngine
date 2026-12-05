@@ -63,13 +63,58 @@ void main() {
     await warmUp(tester);
   }
 
-  testWidgets('网格封面为正方形：卡片高度 = 封面宽度 + 文本区', (tester) async {
+  testWidgets('网格卡片是正方形，文字叠在封面内侧底部', (tester) async {
     await pumpLibrary(tester);
 
-    final size = tester.getSize(find.byType(GameGridCard).first);
-    // 卡片左右内边距各 8，封面区宽度为 卡片宽 - 16；正方形封面即等高，
-    // 再加上固定 54 的文字区，就是整张卡片的高度。
-    expect(size.height - (size.width - 16), closeTo(54, 1.0));
+    final card = find.byType(GameGridCard).first;
+    final size = tester.getSize(card);
+    // 文字移进封面内侧后不再额外占高度，卡片本身就是正方形。
+    expect(size.height, closeTo(size.width, 1.0));
+
+    final cardRect = tester.getRect(card);
+    final texts = find.descendant(of: card, matching: find.byType(Text));
+    expect(texts, findsWidgets);
+    for (final element in texts.evaluate()) {
+      final textRect = tester.getRect(find.byWidget(element.widget));
+      expect(
+        cardRect.contains(textRect.center),
+        isTrue,
+        reason: '卡片文字应落在封面内部，而不是封面下方',
+      );
+      expect(
+        textRect.center.dy,
+        greaterThan(cardRect.center.dy),
+        reason: '卡片文字应叠在封面下半部分',
+      );
+    }
+  });
+
+  testWidgets('横屏一屏能放下两行卡片', (tester) async {
+    SharedPreferences.setMockInitialValues(<String, Object>{'grid_columns': 6});
+    await pumpLibrary(tester);
+    tester.view.physicalSize = const Size(1280, 720);
+    await warmUp(tester);
+
+    final cards = find.byType(GameGridCard);
+    final firstTop = tester.getRect(cards.at(0)).top;
+
+    // 找出与首个卡片不同行的第一个卡片，它的底边必须落在首屏内。
+    Rect? nextRow;
+    for (final element in cards.evaluate()) {
+      final rect = tester.getRect(
+        find.byElementPredicate((candidate) => candidate == element),
+      );
+      if (rect.top > firstTop + 1) {
+        nextRow = rect;
+        break;
+      }
+    }
+    expect(nextRow, isNotNull, reason: '应该至少排到第二行');
+    expect(
+      nextRow!.bottom,
+      lessThanOrEqualTo(tester.view.physicalSize.height),
+      reason: '第二行要完整显示在首屏内',
+    );
   });
 
   testWidgets('设置每行 4 张后同一行只排 4 个卡片', (tester) async {

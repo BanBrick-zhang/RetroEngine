@@ -1,14 +1,20 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show LogicalKeyboardKey;
+import 'package:flutter/services.dart'
+    show HardwareKeyboard, KeyDownEvent, KeyEvent, LogicalKeyboardKey;
 
 import 'data/screenscraper_systems.dart';
 import 'screens/library_screen.dart';
 import 'screens/onboarding_screen.dart';
 import 'screens/task_center_screen.dart';
+// 副屏引擎的实现。入口函数 `secondaryMain` 必须定义在本文件（root library），
+// 见下方说明；这里引入实现体，同时让这个库进入编译图，否则 AOT 会裁掉它。
+import 'secondary_main.dart';
+import 'services/audio_preferences.dart';
 import 'services/background_scrape_service.dart';
 import 'services/cloud_save_service.dart';
+import 'services/dual_screen_service.dart';
 import 'services/favorites_service.dart';
 import 'services/library_controller.dart';
 import 'services/library_service.dart';
@@ -19,8 +25,17 @@ import 'services/system_service.dart';
 import 'theme.dart';
 import 'theme_controller.dart';
 import 'widgets/app_toast.dart';
+import 'widgets/gamepad_navigation.dart';
 import 'widgets/keyboard_echo.dart';
 import 'widgets/scrape_progress_rail.dart';
+
+/// 全局 Navigator 引用：手柄 B 键退回到上一级需要它。
+///
+/// 放在 `MaterialApp.builder` 里的处理器位于 Navigator 之上，拿不到
+/// `Navigator.of(context)`，只能通过 key 反查。
+final GlobalKey<NavigatorState> appNavigatorKey = GlobalKey<NavigatorState>(
+  debugLabel: 'app-navigator',
+);
 
 class _MoveFocusIntent extends Intent {
   const _MoveFocusIntent(this.direction);
@@ -35,8 +50,57 @@ class _MoveFocusAction extends Action<_MoveFocusIntent> {
   }
 }
 
+/// 手柄 / 键盘导航的按键音。
+///
+/// 挂在 [HardwareKeyboard] 上而不是某个 Focus 节点：按键会先被页面自己的
+/// 处理器消费（轮播、列表、设置项……），挂在焦点链上的监听拿不到全部按键，
+/// 声音就会时有时无。HardwareKeyboard 的处理器对每个 KeyEvent 都会执行，
+/// 且返回 false 不改变原有事件分发。
+bool _playNavigationKeySound(KeyEvent event) {
+  if (event is! KeyDownEvent) return false;
+  if (_navigationSoundKeys.contains(event.logicalKey)) {
+    AudioPreferences.instance.playKeySound();
+  }
+  return false;
+}
+
+/// 触发按键音的按键：方向键 + 确认 + 返回。
+///
+/// 不能写成 `const` 集合：`LogicalKeyboardKey` 重写了 `==`，常量集合不允许。
+final Set<LogicalKeyboardKey> _navigationSoundKeys = <LogicalKeyboardKey>{
+  LogicalKeyboardKey.arrowUp,
+  LogicalKeyboardKey.arrowDown,
+  LogicalKeyboardKey.arrowLeft,
+  LogicalKeyboardKey.arrowRight,
+  LogicalKeyboardKey.enter,
+  LogicalKeyboardKey.select,
+  LogicalKeyboardKey.escape,
+  LogicalKeyboardKey.goBack,
+  LogicalKeyboardKey.gameButtonA,
+  LogicalKeyboardKey.gameButtonB,
+};
+
+// ---------------------------------------------------------------------------
+// 副屏引擎入口
+// ---------------------------------------------------------------------------
+
+/// 副屏（下屏）Flutter 引擎的入口，由原生 `DualScreenBridge` 按名字启动：
+/// `DartExecutor.DartEntrypoint(bundlePath, "secondaryMain")`。
+///
+/// **必须定义在本文件（root library）里**，不能只放在 `secondary_main.dart`。
+/// 原生构造 `DartEntrypoint(pathToBundle, name)` 时 `dartEntrypointLibrary`
+/// 为 null，引擎侧只会在 `Dart_RootLibrary()`（即本文件编译出的库）里按名字取
+/// 字段；定义在其它库里会取到 error 对象，`InvokeMainEntrypoint` 直接失败，
+/// 于是「引擎建好了、Activity 显示了、却一行 Dart 都没跑」——现象正是
+/// 「副屏界面已显示，但几秒内一直没有画面」。
+///
+/// `@pragma('vm:entry-point')` 保证 AOT 编译不会把该函数当死代码删除。
+@pragma('vm:entry-point')
+void secondaryMain() => runSecondaryApp();
+
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  HardwareKeyboard.instance.addHandler(_playNavigationKeySound);
   // 全屏：库、详情、设置等所有页面都隐藏状态栏（时间、电量）与导航栏，
   // 系统栏占的高度随之归零，各页面的安全区/标题栏会自动整体上移。
   await SystemService.enterFullScreen();
@@ -57,7 +121,9 @@ void main() async {
   final detailBlur = PreferencesService.gameDetailBlur;
   final detailFanartBackdrop = PreferencesService.gameDetailFanartBackdrop;
   final carouselBackdropFollow = PreferencesService.carouselFollowBackdrop;
+  final carouselCardScale = PreferencesService.carouselCardScale;
   final scrapeRail = PreferencesService.scrapeRailVisible;
+  final dualScreen = DualScreenService.instance.load();
   final favorites = FavoritesService.instance.load();
   final playtime = PlaytimeService.instance.load();
   final theme = ThemeController.instance.load(
@@ -72,10 +138,15 @@ void main() async {
   AppTheme.detailBlur.value = await detailBlur;
   AppTheme.detailFanartBackdrop.value = await detailFanartBackdrop;
   AppTheme.carouselBackdropFollow.value = await carouselBackdropFollow;
+  AppTheme.carouselCardScale.value = await carouselCardScale;
   AppTheme.scrapeRail.value = await scrapeRail;
   await favorites;
   await playtime;
   await theme;
+  // 双屏异显：读取开关并让原生侧按需展示副屏（无副屏时自动降级）。
+  await dualScreen;
+  // 按键音 / 媒体资源声音开关；同时把当前值同步给副屏引擎。
+  await AudioPreferences.instance.load();
 
   runApp(const RetroEngineApp());
 
@@ -129,6 +200,9 @@ class _RetroEngineAppState extends State<RetroEngineApp>
     WidgetsBinding.instance.addObserver(this);
     BackgroundScrapeService.instance.addListener(_onBackgroundChanged);
     BackgroundScrapeService.instance.loadInterval();
+    // 副屏是独立引擎，外观不会自己跟着变：主题一改就把快照推过去。
+    ThemeController.instance.addListener(_syncThemeToSecondary);
+    _syncThemeToSecondary();
     _initialize();
   }
 
@@ -137,7 +211,22 @@ class _RetroEngineAppState extends State<RetroEngineApp>
     _bannerTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     BackgroundScrapeService.instance.removeListener(_onBackgroundChanged);
+    ThemeController.instance.removeListener(_syncThemeToSecondary);
     super.dispose();
+  }
+
+  /// 把当前外观（明暗 / 主题色 / 字号 / 动效）同步给副屏。
+  ///
+  /// 双屏服务会把快照塞进每次内容推送里；副屏据此重算自己的调色板，
+  /// 所以切换主题后副屏不需要重启就能跟上。
+  void _syncThemeToSecondary() {
+    final controller = ThemeController.instance;
+    DualScreenService.instance.syncTheme(<String, Object?>{
+      'dark': AppTheme.isDark,
+      'accent': controller.accent.toARGB32(),
+      'fontScale': controller.fontScale,
+      'motion': controller.motionLevel.name,
+    });
   }
 
   void _onBackgroundChanged() {
@@ -191,6 +280,7 @@ class _RetroEngineAppState extends State<RetroEngineApp>
     // 自动同步的「仅前台」判定依赖这里；缺失时 isForeground 会恒为 true，
     // 后台启动的自动同步也会照常执行。
     SystemService.updateLifecycle(state);
+    _setHostForeground(state == AppLifecycleState.resumed);
     switch (state) {
       case AppLifecycleState.resumed:
         // 从模拟器 / 系统设置页返回时，系统可能把状态栏和导航栏还原，重新全屏。
@@ -210,6 +300,15 @@ class _RetroEngineAppState extends State<RetroEngineApp>
         // 退到后台 / 退出前把待同步改动推上去，避免改动只留在这台设备。
         unawaited(ProfileSyncService.instance.flush(reason: 'resume'));
     }
+  }
+
+  /// 主屏前台状态变化：本屏视频直接由 [VideoPreview] 观察这里；副屏在
+  /// 另一块屏的 Activity 里，不会跟着收到 pause，必须通过原生转发。
+  void _setHostForeground(bool foreground) {
+    final preferences = AudioPreferences.instance;
+    if (preferences.hostForeground.value == foreground) return;
+    preferences.hostForeground.value = foreground;
+    unawaited(DualScreenService.instance.setHostForeground(foreground));
   }
 
   Future<void> _recheckPermission() async {
@@ -305,6 +404,7 @@ class _RetroEngineAppState extends State<RetroEngineApp>
         theme: AppTheme.theme,
         darkTheme: AppTheme.darkTheme,
         themeMode: themeController.themeMode,
+        navigatorKey: appNavigatorKey,
         navigatorObservers: <NavigatorObserver>[appRouteObserver],
         builder: (context, child) {
           final media = MediaQuery.of(context);
@@ -323,8 +423,13 @@ class _RetroEngineAppState extends State<RetroEngineApp>
               disableAnimations:
                   media.disableAnimations || AppTheme.reduceMotion.value,
             ),
-            // 键盘回声条：弹出输入法时在屏幕顶部镜像当前输入内容。
-            child: KeyboardEchoHost(child: child ?? const SizedBox.shrink()),
+            // 手柄导航兜底：包住 Navigator，所有路由（详情、设置、工具页…）
+            // 的按键都会冒泡到这里，B 键退出一级、A 键在无选中时定位焦点。
+            child: GamepadNavigationHandler(
+              navigatorKey: appNavigatorKey,
+              // 键盘回声条：弹出输入法时在屏幕顶部镜像当前输入内容。
+              child: KeyboardEchoHost(child: child ?? const SizedBox.shrink()),
+            ),
           );
         },
         home: Shortcuts(

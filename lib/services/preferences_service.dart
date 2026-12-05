@@ -92,11 +92,23 @@ class PreferencesService {
   /// 轮播视图下主界面背景是否跟随中间卡片的同人图（默认开启）。
   static const _carouselFollowBackdrop = 'carousel_follow_backdrop';
 
+  /// 轮播视图卡片大小（占可用区域的百分比，60–100，默认 100）。
+  static const _carouselCardScale = 'carousel_card_scale';
+
   /// 配置备份的手动导出目录（为空表示使用应用默认目录）。
   static const _exportDir = 'backup_export_dir';
 
   /// 是否减少动态效果（无障碍设置）。
   static const _reduceMotion = 'reduce_motion';
+
+  /// 是否开启双屏异显（副屏展示额外内容，仅本机生效）。
+  static const _dualScreen = 'dual_screen_enabled';
+
+  /// 按键音：手柄 / 键盘导航时是否播放点击反馈音。
+  static const _uiSounds = 'ui_sounds_enabled';
+
+  /// 媒体资源声音：简介视频、媒体轮播视频是否播放声音。
+  static const _mediaSound = 'media_sound_enabled';
 
   /// 首次启动向导完成标记。
   static const _onboardingDone = 'onboarding_done';
@@ -125,6 +137,7 @@ class PreferencesService {
     _detailBlur,
     _detailFanartBackdrop,
     _carouselFollowBackdrop,
+    _carouselCardScale,
     _reduceMotion,
     _gamepadHint,
     _gamepadBindings,
@@ -156,6 +169,9 @@ class PreferencesService {
     _cloudSaveNotify,
     _playtimeMinSessionSeconds,
     _playtimeMaxSessionMinutes,
+    _dualScreen,
+    _uiSounds,
+    _mediaSound,
   ];
 
   /// 全部游戏的游玩统计（JSON）：游戏稳定 ID -> 统计对象。
@@ -660,6 +676,30 @@ class PreferencesService {
     ProfileChangeBus.instance.mark(SyncScope.ui);
   }
 
+  /// 是否开启双屏异显（默认关闭）。
+  ///
+  /// 属于外观设置，随配置导入 / 导出；没有副屏的设备上会自行降级。
+  static Future<bool> get dualScreenEnabled async =>
+      _boolOf(await _prefs, _dualScreen, false);
+
+  /// 按键音开关（默认开启：掌机导航时给一点声音反馈）。
+  static Future<bool> get uiSoundsEnabled async =>
+      _boolOf(await _prefs, _uiSounds, true);
+
+  static Future<void> setUiSoundsEnabled(bool value) async =>
+      (await _prefs).setBool(_uiSounds, value);
+
+  /// 媒体资源声音开关（默认开启）。关闭后视频仍然播放，只是静音。
+  static Future<bool> get mediaSoundEnabled async =>
+      _boolOf(await _prefs, _mediaSound, true);
+
+  static Future<void> setMediaSoundEnabled(bool value) async =>
+      (await _prefs).setBool(_mediaSound, value);
+  static Future<void> setDualScreenEnabled(bool value) async {
+    await (await _prefs).setBool(_dualScreen, value);
+    ProfileChangeBus.instance.mark(SyncScope.ui);
+  }
+
   /// 主界面自定义背景图路径，null 表示使用默认渐变背景。
   ///
   /// 路径属于设备本地数据，跨设备导入后会失效，因此读取时需要校验文件
@@ -705,6 +745,15 @@ class PreferencesService {
       _boolOf(await _prefs, _carouselFollowBackdrop, true);
   static Future<void> setCarouselFollowBackdrop(bool value) async =>
       (await _prefs).setBool(_carouselFollowBackdrop, value);
+
+  /// 轮播视图卡片大小（占可用区域的百分比，60–100），默认 100 即铺满。
+  static Future<double> get carouselCardScale async => _doubleOf(
+    await _prefs,
+    _carouselCardScale,
+    100,
+  ).clamp(60.0, 100.0).toDouble();
+  static Future<void> setCarouselCardScale(double value) async => (await _prefs)
+      .setDouble(_carouselCardScale, value.clamp(60.0, 100.0).toDouble());
 
   /// 配置备份的手动导出目录，null 表示使用应用默认目录。
   static Future<String?> get backupExportDir async {

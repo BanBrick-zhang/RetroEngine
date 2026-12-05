@@ -48,14 +48,28 @@ void main() {
     });
 
     test('3DS/PS2/PSP 的推荐模拟器', () {
-      final n3ds = emulatorCandidates('3DS').map((c) => c.packageName);
-      expect(n3ds, contains('org.citra_emu.citra'));
-      expect(n3ds, contains('org.azahar_emu.azahar'));
+      final n3ds = emulatorCandidates('3DS');
+      expect(n3ds.map((c) => c.packageName), contains('org.citra_emu.citra'));
+      expect(n3ds.map((c) => c.packageName), contains('org.azahar_emu.azahar'));
+      // Citra 系必须走 EmulationActivity + content:// + SelectedGame。
+      for (final candidate in n3ds) {
+        if (citraFamilyPackages.contains(candidate.packageName)) {
+          expect(candidate.mode, LaunchMode.citra);
+          expect(candidate.activity, citraEmulationActivity);
+        }
+      }
 
       final ps2 = emulatorCandidates('PS2');
       expect(ps2.map((c) => c.packageName), contains('org.pcsx2.pcsx2'));
       expect(ps2.map((c) => c.packageName), contains('xyz.aethersx2.android'));
-      // PS2 模拟器只认 bootPath，不能退化成 ACTION_VIEW。
+      // ARMSX2 走 ACTION_VIEW，不能归到 AetherSX2 的 bootPath 方式。
+      final armsx2 = ps2.firstWhere((c) => c.packageName == 'com.armsx2');
+      expect(armsx2.mode, LaunchMode.view);
+      expect(
+        ps2.map((c) => c.packageName),
+        contains('come.nanodata.armsx2'),
+      );
+      // PCSX2 / AetherSX2 只认 bootPath，不能退化成 ACTION_VIEW。
       for (final candidate in ps2) {
         if (candidate.packageName == 'org.pcsx2.pcsx2' ||
             candidate.packageName == 'xyz.aethersx2.android') {
@@ -103,6 +117,7 @@ void main() {
     test('启动方式线上标识为全小写，且能双向解析', () {
       expect(LaunchMode.retroArch.wireName, 'retroarch');
       expect(LaunchMode.aetherSx2.wireName, 'aethersx2');
+      expect(LaunchMode.citra.wireName, 'citra');
       expect(LaunchMode.view.wireName, 'view');
       expect(LaunchMode.app.wireName, 'app');
 
@@ -110,6 +125,8 @@ void main() {
         expect(launchModeFromName(mode.wireName), mode);
         expect(launchModeFromName(mode.name), mode);
       }
+      // 旧版本把 Citra 系存成 gamepath，读回时应升级为 citra。
+      expect(launchModeFromName('gamepath'), LaunchMode.citra);
     });
 
     test('游戏级覆盖只替换指定字段，其余沿用平台默认', () {
@@ -174,6 +191,21 @@ void main() {
       expect(upgraded, isNotNull);
       expect(upgraded!.mode, LaunchMode.aetherSx2);
       expect(upgraded.packageName, legacy.packageName);
+
+      // ARMSX2 曾被错误归入 AetherSX2 系，需要纠正回 ACTION_VIEW。
+      const wrongArmsx2 = EmulatorConfig(
+        label: 'ARMSX2',
+        packageName: 'com.armsx2',
+        mode: LaunchMode.aetherSx2,
+      );
+      expect(upgradeLegacyConfig(wrongArmsx2)?.mode, LaunchMode.view);
+      // 「仅打开应用」是用户显式选择，迁移不能覆盖。
+      const appOnly = EmulatorConfig(
+        label: 'Azahar',
+        packageName: 'org.azahar_emu.azahar',
+        mode: LaunchMode.app,
+      );
+      expect(upgradeLegacyConfig(appOnly), isNull);
 
       const ppsspp = EmulatorConfig(
         label: 'PPSSPP',
