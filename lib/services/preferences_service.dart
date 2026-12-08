@@ -28,6 +28,10 @@ class PreferencesService {
   static const _renameMediaOnSave = 'rename_media_on_save';
   static const _translateKey = 'translate_key';
   static const _videoAutoPlayDelay = 'video_auto_play_delay';
+
+  /// 旧版用 `0` 表示「不自动播放」，新版改用 `-1`，这里记录是否已迁移。
+  static const _videoAutoPlayDelayMigrated =
+      'video_auto_play_delay_migrated';
   static const _libraryViewMode = 'library_view_mode';
   static const _detailViewMode = 'detail_view_mode';
   static const _webdavUrl = 'cloud_webdav_url';
@@ -365,9 +369,24 @@ class PreferencesService {
   static Future<void> setRenameMediaOnSave(bool value) async =>
       (await _prefs).setBool(_renameMediaOnSave, value);
 
-  /// 视频小窗自动播放延迟（秒）：0 表示不自动播放。
-  static Future<int> get videoAutoPlayDelay async =>
-      _intOf(await _prefs, _videoAutoPlayDelay) ?? 2;
+  /// 视频小窗自动播放延迟（秒）：`-1` 不自动播放，`0` 立即播放。
+  ///
+  /// 旧版本用 `0` 表示「不自动播放」。升级后 `0` 的含义变成「立即播放」，
+  /// 所以首次读取时把旧值一次性迁移成 `-1`，避免老用户升级后突然自动播放。
+  static Future<int> get videoAutoPlayDelay async {
+    final prefs = await _prefs;
+    final value = _intOf(prefs, _videoAutoPlayDelay);
+    if (prefs.getBool(_videoAutoPlayDelayMigrated) ?? false) {
+      return value ?? 2;
+    }
+    await prefs.setBool(_videoAutoPlayDelayMigrated, true);
+    if (value == null) return 2;
+    if (value == 0) {
+      await prefs.setInt(_videoAutoPlayDelay, -1);
+      return -1;
+    }
+    return value;
+  }
   static Future<void> setVideoAutoPlayDelay(int seconds) async {
     await (await _prefs).setInt(_videoAutoPlayDelay, seconds);
     ProfileChangeBus.instance.mark(SyncScope.ui);

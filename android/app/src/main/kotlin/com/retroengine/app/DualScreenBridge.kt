@@ -11,6 +11,8 @@ import android.os.Looper
 import android.util.DisplayMetrics
 import android.util.Log
 import android.view.Display
+import android.view.KeyEvent
+import android.view.MotionEvent
 import io.flutter.FlutterInjector
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -158,6 +160,14 @@ class DualScreenBridge(
     /** 主屏在后台期间副屏被回收：回前台时补展示一次。 */
     private var retryOnResume = false
 
+    /**
+     * 拉起模拟器时临时收起副屏（不改变用户的开启意图）。
+     *
+     * 置位期间 [apply] 直接返回，避免显示器事件把副屏又拉起来；主屏回到前台
+     * 后由 [onHostResume] 复位并自动恢复。
+     */
+    private var suspended = false
+
     /** 连续未出首帧的启动次数，用于给自动重试封顶，杜绝启动失败死循环。 */
     private var failStreak = 0
 
@@ -185,9 +195,22 @@ class DualScreenBridge(
                     // 副屏黑屏时设置页靠它把「卡在哪一步」摊开，便于定位。
                     "diagnostics" -> result.success(diagnostics())
                     "show" -> result.success(show(call.argument<Int>("displayId")))
+                    // 拉起模拟器前临时收起副屏：把副屏窗口还给系统桌面，
+                    // 主屏回到前台后自动恢复。
+                    "suspend" -> {
+                        suspendForGame()
+                        result.success(true)
+                    }
                     "hide" -> {
                         hide()
                         result.success(mapOf("ok" to true, "reason" to "closed", "message" to ""))
+                    }
+                    // 主界面「连按两次 B 退出应用」：副屏是独立任务里的另一个
+                    // Activity，Dart 侧 SystemNavigator.pop() 只会 finish 主屏，
+                    // 下屏会继续留在屏幕上。统一交给原生收尾。
+                    "quit" -> {
+                        quitApp()
+                        result.success(true)
                     }
                     "update" -> {
                         lastPayload = call.argument<String>("payload")
@@ -240,6 +263,15 @@ class DualScreenBridge(
     fun onHostResume() {
         hostVisible = true
         if (!enabled || destroyed) return
+        // 从模拟器 / 其它应用回到前台：把进游戏前收起的副屏恢复出来。
+        if (suspended) {
+            suspended = false
+            dismissed = false
+            retryOnResume = false
+            record(Codes.STAGE, "回到前台，恢复副屏")
+            scheduleApply()
+            return
+        }
         if (attached) {
             pushPayload(force = true)
             return
@@ -259,6 +291,35 @@ class DualScreenBridge(
 
     fun onHostPause() {
         hostVisible = false
+    }
+
+    /**
+     * 把「视图焦点」交还主屏。
+     *
+     * 副屏窗口是可聚焦的（见 [SecondaryDisplayActivity]），系统会把按键投给
+     * 副屏窗口；副屏在 `dispatchKeyEvent` 里转投回主屏的同时也会调用这里，
+     * 让主屏的 [io.flutter.embedding.android.FlutterView] 保持持有焦点，
+     * 用户触摸主屏 / 从模拟器返回后手柄都能直接生效。
+     */
+    internal fun focusMainWindow() {
+        if (destroyed) return
+        (activity as? MainActivity)?.restoreInputFocus()
+    }
+
+    /** 把被系统投递到副屏的按键转投回主屏视图树。 */
+    internal fun deliverKeyToMain(event: KeyEvent): Boolean {
+        if (destroyed) return false
+        return (activity as? MainActivity)?.deliverKeyToMain(event) ?: false
+    }
+
+    /**
+     * 把被系统投递到副屏的摇杆 / hat 轴事件转投回主屏。
+     *
+     * 这类输入不会变成 KeyEvent，只能由主屏的 [GamepadAxisBridge] 读轴、判方向。
+     */
+    internal fun deliverMotionToMain(event: MotionEvent): Boolean {
+        if (destroyed) return false
+        return (activity as? MainActivity)?.deliverMotionToMain(event) ?: false
     }
 
     // ------------------------------------------------------------------
@@ -281,6 +342,9 @@ class DualScreenBridge(
         record(Codes.STAGE, "副屏 Activity 已接管 display=$targetDisplayId")
         pushPayload(force = true)
         notifySecondaryReady()
+        // 副屏拉起的那一刻系统焦点会转到副屏窗口：立刻交还主屏，
+        // 保证冷启动后手柄一开始就作用在主屏上。
+        focusMainWindow()
         if (isEngineDisplayingUi()) markFrame()
 
         val pendingSession = session
@@ -407,7 +471,7 @@ class DualScreenBridge(
     /** 副屏点亮/熄屏时该回调每秒可达数十次，按要求去重后才动作。 */
     override fun onDisplayChanged(displayId: Int) {
         notifyDisplaysChanged()
-        if (!enabled || destroyed || dismissed) return
+        if (!enabled || destroyed || dismissed || suspended) return
         if (displayId == targetDisplayId && attached) return
         scheduleApply()
     }
@@ -420,6 +484,7 @@ class DualScreenBridge(
         if (requestedDisplayId != null) preferredDisplayId = requestedDisplayId
         enabled = true
         dismissed = false
+        suspended = false
         retryOnResume = false
         lastSecondaryError = null
         errorCode = null
@@ -447,9 +512,28 @@ class DualScreenBridge(
         return showResult(true, "starting", "", display)
     }
 
+    /**
+     * 临时收起副屏：把副屏窗口还给系统桌面。
+     *
+     * 触发时机有二：拉起模拟器前、以及主屏退到后台时。与 [hide] 的区别是
+     * 「意图不变」——[enabled] 保持 true，也不置 [dismissed]，只打上 [suspended]
+     * 标记挡住自动拉起；主屏回到前台后由 [onHostResume] 自动恢复，从而避免副屏
+     * 在后台 / 游戏期间一直停在 App 的固定画面上。
+     */
+    private fun suspendForGame() {
+        if (destroyed || !enabled) return
+        suspended = true
+        retryOnResume = false
+        dismissed = false
+        record(Codes.STAGE, "主屏退到后台 / 拉起模拟器，临时收起副屏")
+        // 副屏 Activity 会被 finish，屏幕回落到系统桌面。
+        dismissHost(notify = true)
+    }
+
     private fun hide() {
         enabled = false
         dismissed = true
+        suspended = false
         retryOnResume = false
         failStreak = 0
         handler.removeCallbacksAndMessages(null)
@@ -458,6 +542,42 @@ class DualScreenBridge(
         handler.postDelayed({ destroySecondaryEngine() }, ENGINE_DESTROY_DELAY_MS)
         lastPushedPayload = null
         Log.i(TAG, "用户关闭双屏异显")
+    }
+
+    /**
+     * 退出整个应用（主界面「连按两次 B」）。
+     *
+     * 顺序很重要：先把副屏 Activity 关掉，等它真正走完 onDestroy，再结束主界面。
+     * 否则主屏 finish 后副屏会继续留在第二块屏幕上，用户看到的是「退出没反应」。
+     * 这里不再安排引擎销毁 —— 应用整体退出，进程随后由系统回收，跳过销毁反而
+     * 可以避免「FlutterView 还挂着就 destroy」的竞态。
+     */
+    private fun quitApp() {
+        if (destroyed) return
+        record(Codes.STAGE, "用户确认退出应用")
+        enabled = false
+        dismissed = true
+        suspended = false
+        retryOnResume = false
+        failStreak = 0
+        cancelLaunchTimeout()
+        dismissHost(notify = false)
+
+        var attempts = 0
+        val finish = object : Runnable {
+            override fun run() {
+                if (destroyed) return
+                val host = lastHostRef?.get()
+                if (host != null && !host.isDestroyed && attempts < 20) {
+                    attempts += 1
+                    handler.postDelayed(this, 50L)
+                    return
+                }
+                (activity as? MainActivity)?.finishApp()
+            }
+        }
+        // 留出一小段让副屏 Activity 完成销毁（它的 FlutterView 正在 detach）。
+        handler.postDelayed(finish, 50L)
     }
 
     // ------------------------------------------------------------------
@@ -484,6 +604,8 @@ class DualScreenBridge(
             return
         }
         if (dismissed) return
+        // 进游戏期间副屏已交还系统桌面，等待主屏回到前台再恢复。
+        if (suspended) return
 
         val display = pickDisplay()
         if (display == null) {
@@ -1017,6 +1139,7 @@ class DualScreenBridge(
                 "attached" to attached,
                 "launching" to launching,
                 "dismissed" to dismissed,
+                "suspended" to suspended,
                 "frameSeen" to frameSeen,
                 "failStreak" to failStreak,
                 "targetDisplayId" to targetDisplayId,

@@ -105,6 +105,47 @@ void main() {
     expect(service.error.value, isNull);
   });
 
+  test('主屏退到后台时收起副屏，且重复调用幂等', () async {
+    const channel = MethodChannel('com.retroengine.app/dual_screen');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    var suspendCalls = 0;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      switch (call.method) {
+        case 'displayCount':
+          return 2;
+        case 'show':
+          return <String, Object?>{'ok': true, 'count': 2};
+        case 'hide':
+          return <String, Object?>{'ok': true};
+        case 'suspend':
+          suspendCalls++;
+          return null;
+        default:
+          return null;
+      }
+    });
+
+    final service = DualScreenService.instance;
+    await service.setEnabled(false);
+    await service.setEnabled(true);
+    expect(service.active.value, isTrue, reason: '副屏应先处于展示状态');
+
+    // 退到后台：向原生发 suspend，把副屏收回到系统桌面，本屏不再算激活。
+    await service.suspendForBackground();
+    expect(suspendCalls, 1);
+    expect(service.active.value, isFalse, reason: '收起后不应再算展示中');
+
+    // 幂等：模拟器挂起 + 随后主屏进后台会先后各调一次，只应真正挂起一次。
+    await service.suspendForBackground();
+    await service.suspendForGame();
+    expect(suspendCalls, 1, reason: '已挂起时不应重复 finish 副屏 Activity');
+
+    await service.setEnabled(false);
+  });
+
   test('面板内容按类型编码，非法输入退回待机或空', () {
     expect(SecondaryPanel.decode(''), isNull, reason: '空输入返回 null');
     expect(SecondaryPanel.decode('not json'), isNull);

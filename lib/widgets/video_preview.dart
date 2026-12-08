@@ -125,7 +125,8 @@ class _VideoPreviewState extends State<VideoPreview>
     setState(() {});
 
     final delay = await PreferencesService.videoAutoPlayDelay;
-    if (delay <= 0 || !mounted) return;
+    // 负数表示「不自动播放」；0 表示初始化完成后立即播放。
+    if (delay < 0 || !mounted) return;
     _autoPlayTimer = Timer(Duration(seconds: delay), () {
       if (!mounted || !controller.value.isInitialized) return;
       if (controller.value.isPlaying) return;

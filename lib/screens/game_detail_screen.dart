@@ -91,9 +91,6 @@ class _GameDetailScreenState extends State<GameDetailScreen>
   /// 当前游戏是否已收藏（与库页面卡片上的收藏状态保持一致）。
   bool _favorite = false;
 
-  /// 操作行（启动 / 收藏 / 通关）统一高度，保证三个按钮视觉对齐。
-  static const double _actionHeight = 40;
-
   /// 本次启动是否由本页开启了游玩会话（用于返回时结算）。
   bool _sessionStartedHere = false;
 
@@ -873,44 +870,6 @@ class _GameDetailScreenState extends State<GameDetailScreen>
   /// 收藏按钮右侧的云存档同步按钮：与收藏 / 启动按钮等高。
   ///
   /// 长按提示里带云端与本地存档时间，点一下即同步本游戏存档。
-  Widget _syncSaveButton() {
-    return Tooltip(
-      message:
-          '同步本游戏存档\n'
-          '云端：${_saveTimeText(_cloudSyncMs)}\n'
-          '本地：${_saveTimeText(_localSaveTime?.millisecondsSinceEpoch)}',
-      child: InkWell(
-        onTap: _syncing ? null : _syncSaves,
-        borderRadius: BorderRadius.circular(10),
-        child: Container(
-          width: _actionHeight,
-          height: _actionHeight,
-          decoration: BoxDecoration(
-            color: AppTheme.subtleFill,
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: AppTheme.border),
-          ),
-          child: _syncing
-              ? Center(
-                  child: SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: AppTheme.accent,
-                    ),
-                  ),
-                )
-              : Icon(
-                  Icons.cloud_sync_outlined,
-                  size: 19,
-                  color: AppTheme.accent,
-                ),
-        ),
-      ),
-    );
-  }
-
   static String _saveTimeText(int? ms) {
     if (ms == null) return '无记录';
     final t = DateTime.fromMillisecondsSinceEpoch(ms);
@@ -970,90 +929,168 @@ class _GameDetailScreenState extends State<GameDetailScreen>
     }
   }
 
-  /// 信息栏底部的一行操作：启动（主按钮）+ 收藏 + 云存档同步。
+  /// 信息栏底部的一行操作：启动 + 收藏 + 云存档同步。
+  ///
+  /// 三个按钮共用同一个 [_actionButton]，尺寸与聚焦样式完全一致，只有图标
+  /// 颜色随语义变化；[labelled] 为 true 时等宽排开并显示文字（双屏右栏用），
+  /// 否则只留图标——窄信息栏放不下文字。
+  ///
+  /// 注意 [labelled] 必须同时决定「排布方式」与「是否带文字」：只带文字不换
+  /// 排布的话，两个图标按钮会按文字宽度撑开，窄信息栏里（单屏横屏左栏只有
+  /// 170dp 左右）直接横向溢出。
   ///
   /// 通关标记已移到顶栏标题行右侧（贴着「最近游玩」统计）。
-  Widget _actionRow() {
+  Widget _actionRow({bool labelled = false}) {
+    String? caption(String label) => labelled ? label : null;
+    final launch = _actionButton(
+      icon: Icons.play_arrow_rounded,
+      label: caption('开始游戏'),
+      color: AppTheme.accent,
+      // 「开始游戏」是唯一的主操作：强调色实心、尺寸略大，手柄选中时和
+      // 收藏 / 同步这类次要操作一眼就能分开。
+      primary: true,
+      wide: !labelled,
+      busy: _launching,
+      enabled: !_deleted,
+      onTap: _launchGame,
+      tooltip: '开始游戏',
+    );
+    final favorite = _actionButton(
+      icon: _favorite ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+      label: caption(_favorite ? '已收藏' : '收藏'),
+      color: _favorite ? AppTheme.danger : AppTheme.textSecondary,
+      activeColor: _favorite ? AppTheme.danger : null,
+      wide: !labelled,
+      onTap: _toggleFavorite,
+      tooltip: _favorite ? '取消收藏' : '收藏',
+    );
+    final sync = _actionButton(
+      icon: Icons.cloud_sync_outlined,
+      label: caption('同步存档'),
+      color: AppTheme.accent,
+      wide: !labelled,
+      busy: _syncing,
+      enabled: !_syncing,
+      onTap: _syncSaves,
+      tooltip:
+          '同步本游戏存档\n'
+          '云端：${_saveTimeText(_cloudSyncMs)}\n'
+          '本地：${_saveTimeText(_localSaveTime?.millisecondsSinceEpoch)}',
+    );
+
+    if (labelled) {
+      return Row(
+        children: [
+          Expanded(child: FocusGlow(radius: 10, child: launch)),
+          const SizedBox(width: 10),
+          Expanded(child: FocusGlow(radius: 10, child: favorite)),
+          const SizedBox(width: 10),
+          Expanded(child: FocusGlow(radius: 10, child: sync)),
+        ],
+      );
+    }
+    // 图标态（单屏信息栏 / 双屏左栏）：三个按钮铺满整行，「开始游戏」占
+    // 更大的一份宽度并使用强调色实心底；收藏 / 同步保持次要样式。
+    // 以前三个 40×40 方块挤在两头、中间留白，看起来既不整齐也不分主次。
     return Row(
       children: [
-        Expanded(child: FocusGlow(radius: 10, child: _launchButton())),
+        Expanded(flex: 5, child: FocusGlow(radius: 11, child: launch)),
         const SizedBox(width: 8),
-        FocusGlow(
-          radius: 10,
-          child: _toggleButton(
-            icon: _favorite
-                ? Icons.favorite_rounded
-                : Icons.favorite_border_rounded,
-            tooltip: _favorite ? '取消收藏' : '收藏',
-            active: _favorite,
-            activeColor: AppTheme.danger,
-            onTap: _toggleFavorite,
-          ),
-        ),
-        const SizedBox(width: 6),
-        FocusGlow(radius: 10, child: _syncSaveButton()),
+        Expanded(flex: 4, child: FocusGlow(radius: 10, child: favorite)),
+        const SizedBox(width: 8),
+        Expanded(flex: 4, child: FocusGlow(radius: 10, child: sync)),
       ],
     );
   }
 
-  Widget _launchButton() {
-    // 只保留图标：文字在窄屏会挤压其它按钮，含义也由播放图标自解释。
-    return FilledButton(
-      onPressed: _launching || _deleted ? null : _launchGame,
-      style: FilledButton.styleFrom(
-        backgroundColor: AppTheme.accent,
-        foregroundColor: AppTheme.onAccent,
-        disabledBackgroundColor: AppTheme.subtleFill,
-        disabledForegroundColor: AppTheme.textSecondary,
-        minimumSize: const Size(0, _actionHeight),
-        padding: EdgeInsets.zero,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-      ),
-      child: _launching
-          ? const SizedBox(
-              width: 16,
-              height: 16,
-              child: CircularProgressIndicator(
-                strokeWidth: 2,
-                color: Colors.white,
-              ),
-            )
-          : const Icon(Icons.play_arrow_rounded, size: 22),
-    );
-  }
-
-  /// 与启动按钮等高的图标开关（收藏 / 通关）。
-  Widget _toggleButton({
+  /// 详情页操作按钮：启动 / 收藏 / 云同步三者共用。
+  ///
+  /// 聚焦效果统一由外层 [FocusGlow] 画强调色描边 + 光晕，因此手柄移动焦点时
+  /// 三个按钮的表现一模一样。
+  ///
+  /// - [label] 非空时在图标右侧显示文字（等宽布局下使用）；
+  /// - [primary] 主操作（开始游戏）：强调色实心底 + 反色图标，图标态下更高；
+  /// - [wide] 由父级 Expanded 撑满可用宽度（按钮不再固定成方块）。
+  Widget _actionButton({
     required IconData icon,
-    required String tooltip,
-    required bool active,
-    required Color activeColor,
-    required VoidCallback onTap,
+    required Color color,
+    String? label,
+    Color? activeColor,
+    bool busy = false,
+    bool enabled = true,
+    bool primary = false,
+    bool wide = false,
+    VoidCallback? onTap,
+    String? tooltip,
   }) {
-    final color = active ? activeColor : AppTheme.textSecondary;
-    return Tooltip(
-      message: tooltip,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(10),
-        child: Container(
-          width: _actionHeight,
-          height: _actionHeight,
-          decoration: BoxDecoration(
-            color: active
-                ? activeColor.withValues(alpha: 0.16)
-                : Colors.transparent,
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(
-              color: active
-                  ? activeColor.withValues(alpha: 0.55)
-                  : AppTheme.border,
-            ),
+    final interactive = enabled && !busy && onTap != null;
+    // 主操作是实心强调色底，图标必须用反色才不会糊在一起。
+    final foreground = !interactive
+        ? AppTheme.textSecondary
+        : (primary ? AppTheme.onAccent : color);
+    final button = InkWell(
+      onTap: interactive ? onTap : null,
+      borderRadius: BorderRadius.circular(10),
+      child: Container(
+        // 主操作在图标态下更高，配合更宽的占位，形成明确的主次层级。
+        height: primary && label == null
+            ? kDetailActionPrimaryHeight
+            : kDetailActionHeight,
+        width: label == null && !wide ? kDetailActionHeight : null,
+        padding: label == null
+            ? EdgeInsets.zero
+            : const EdgeInsets.symmetric(horizontal: 10),
+        decoration: BoxDecoration(
+          color: primary
+              ? AppTheme.accent
+              : activeColor != null
+              ? activeColor.withValues(alpha: 0.16)
+              : AppTheme.subtleFill,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: primary
+                ? AppTheme.accent
+                : activeColor != null
+                ? activeColor.withValues(alpha: 0.55)
+                : AppTheme.border,
           ),
-          child: Icon(icon, size: 19, color: color),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (busy)
+              SizedBox(
+                width: 16,
+                height: 16,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: foreground,
+                ),
+              )
+            else
+              Icon(icon, size: 20, color: foreground),
+            if (label != null) ...[
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: foreground,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ],
         ),
       ),
     );
+    if (tooltip == null) return button;
+    return Tooltip(message: tooltip, child: button);
   }
 
   /// 顶部标题行右侧的游玩统计：累计时长 / 启动次数 / 最近游玩。
@@ -1456,6 +1493,7 @@ class _GameDetailScreenState extends State<GameDetailScreen>
                 width: (size.width * 0.34).clamp(260.0, 520.0),
                 child: GlassCard(
                   padding: const EdgeInsets.all(14),
+                  highlightFocus: false,
                   child: _secondaryCoverPane(),
                 ),
               ),
@@ -1463,6 +1501,7 @@ class _GameDetailScreenState extends State<GameDetailScreen>
               Expanded(
                 child: GlassCard(
                   padding: const EdgeInsets.all(18),
+                  highlightFocus: false,
                   child: _secondaryInfoPane(description),
                 ),
               ),
@@ -1474,6 +1513,7 @@ class _GameDetailScreenState extends State<GameDetailScreen>
                 height: (size.height * 0.3).clamp(140.0, 260.0),
                 child: GlassCard(
                   padding: const EdgeInsets.all(14),
+                  highlightFocus: false,
                   child: _secondaryCoverPane(),
                 ),
               ),
@@ -1481,6 +1521,7 @@ class _GameDetailScreenState extends State<GameDetailScreen>
               Expanded(
                 child: GlassCard(
                   padding: const EdgeInsets.all(16),
+                  highlightFocus: false,
                   child: _secondaryInfoPane(description),
                 ),
               ),
@@ -1494,33 +1535,8 @@ class _GameDetailScreenState extends State<GameDetailScreen>
         children: [
           _progressBar(),
           Expanded(child: content),
-          const SizedBox(height: 6),
-          _secondaryHint(),
         ],
       ),
-    );
-  }
-
-  /// 双屏提示条：说明媒体资源在副屏播放。
-  Widget _secondaryHint() {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: [
-        Icon(
-          Icons.connected_tv,
-          size: 13,
-          color: AppTheme.textSecondary.withValues(alpha: 0.8),
-        ),
-        const SizedBox(width: 6),
-        Text(
-          '媒体资源正在副屏播放',
-          style: TextStyle(
-            fontSize: 11.5,
-            height: 1.2,
-            color: AppTheme.textSecondary.withValues(alpha: 0.9),
-          ),
-        ),
-      ],
     );
   }
 
@@ -1544,9 +1560,10 @@ class _GameDetailScreenState extends State<GameDetailScreen>
     );
   }
 
-  /// 双屏右栏信息：名称 / 元信息 / 操作 / 简介，左对齐占满整栏。
+  /// 双屏右栏信息：名称 / 开发商 / 发售日期 / 操作 / 简介，左对齐占满整栏。
   Widget _secondaryInfoPane(String description) {
-    final meta = _metaLine();
+    final dev = _game.developer;
+    final date = _game.releaseDate;
     return SingleChildScrollView(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1562,21 +1579,49 @@ class _GameDetailScreenState extends State<GameDetailScreen>
               height: 1.25,
             ),
           ),
-          if (meta.isNotEmpty) ...[
-            const SizedBox(height: 5),
-            Text(
-              meta,
+          if (dev != null && dev.isNotEmpty)
+            _secondaryMetaLine('开发商', dev),
+          if (date != null && date.isNotEmpty)
+            _secondaryMetaLine('发售日期', date),
+          const SizedBox(height: 16),
+          // 三个按钮等宽、都带文字，视觉上完全一致。
+          _actionRow(labelled: true),
+          ..._detailSection(description),
+        ],
+      ),
+    );
+  }
+
+  /// 双屏右栏的「标签 + 值」元信息行。
+  Widget _secondaryMetaLine(String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 5),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 56,
+            child: Text(
+              label,
+              style: TextStyle(
+                color: AppTheme.textSecondary.withValues(alpha: 0.8),
+                fontSize: 12,
+                height: 1.25,
+              ),
+            ),
+          ),
+          Expanded(
+            child: Text(
+              value,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 color: AppTheme.textSecondary,
                 fontSize: 13,
-                height: 1.2,
+                height: 1.25,
               ),
             ),
-          ],
-          const SizedBox(height: 16),
-          // 启动 / 收藏 / 云同步：不再拉伸成整行宽，固定一段宽度即可。
-          SizedBox(width: 340, child: _actionRow()),
-          ..._detailSection(description),
+          ),
         ],
       ),
     );
@@ -1585,8 +1630,6 @@ class _GameDetailScreenState extends State<GameDetailScreen>
   /// 窄屏：封面信息卡 + Tab（信息 / 媒体）。
   Widget _compactBody(List<_MediaItem> items, Size size) {
     final coverHeight = (size.height * 0.2).clamp(96.0, 190.0);
-    // 双屏异显时媒体资源在副屏播放，窄屏的「媒体」页改成提示，避免两边重复。
-    final dual = DualScreenService.instance.active.value;
     return DefaultTabController(
       length: 2,
       child: Padding(
@@ -1600,6 +1643,8 @@ class _GameDetailScreenState extends State<GameDetailScreen>
               child: SingleChildScrollView(
                 child: GlassCard(
                   padding: const EdgeInsets.all(14),
+                  // 里面的启动 / 收藏 / 同步按钮各自带焦点环，卡片不再重复点亮。
+                  highlightFocus: false,
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: _coverSection(coverHeight: coverHeight),
@@ -1626,31 +1671,17 @@ class _GameDetailScreenState extends State<GameDetailScreen>
                       unselectedLabelStyle: const TextStyle(fontSize: 13),
                       tabs: [
                         const Tab(text: '信息'),
-                        Tab(text: dual ? '媒体（副屏）' : '媒体（${items.length}）'),
+                        Tab(text: '媒体（${items.length}）'),
                       ],
                     ),
                     Expanded(
                       child: TabBarView(
                         children: [
                           _infoTab(),
-                          dual
-                              ? Center(
-                                  child: Padding(
-                                    padding: const EdgeInsets.all(16),
-                                    child: Text(
-                                      '媒体资源正在副屏播放',
-                                      textAlign: TextAlign.center,
-                                      style: TextStyle(
-                                        color: AppTheme.textSecondary,
-                                        fontSize: 13,
-                                      ),
-                                    ),
-                                  ),
-                                )
-                              : Padding(
-                                  padding: const EdgeInsets.all(10),
-                                  child: _MediaCarousel(items: items),
-                                ),
+                          Padding(
+                            padding: const EdgeInsets.all(10),
+                            child: _MediaCarousel(items: items),
+                          ),
                         ],
                       ),
                     ),
@@ -1673,6 +1704,8 @@ class _GameDetailScreenState extends State<GameDetailScreen>
         final dense = constraints.maxWidth < 240;
         return GlassCard(
           padding: EdgeInsets.all(dense ? 11 : 14),
+          // 面板自身只当容器：焦点环由里面的按钮自己画，否则内外会套两圈。
+          highlightFocus: false,
           child: SingleChildScrollView(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -2204,6 +2237,16 @@ class _MediaViewer extends StatelessWidget {
 ///
 /// 两者高度不一致会让整行统计高低不齐，这里抽成常量统一约束。
 const double kDetailHeaderChipHeight = 34;
+
+/// 信息栏操作行的次要按钮高度（收藏 / 同步）。
+const double kDetailActionHeight = 40;
+
+/// 信息栏操作行的主操作高度（开始游戏）。
+///
+/// 「开始游戏」是详情页唯一的主操作：图标态下比次要按钮高 8dp、并且占更宽的
+/// 一份宽度，一眼就能分出主次。宽度不再固定成方块——三个 40×40 方块挤在两头
+/// 既留白又分不出重点。
+const double kDetailActionPrimaryHeight = 48;
 
 /// 详情页溢出菜单中的操作。
 ///

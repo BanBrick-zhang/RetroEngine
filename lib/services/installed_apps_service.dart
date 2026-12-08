@@ -45,15 +45,18 @@ class InstalledAppsService {
     if (!refresh && _cached.isNotEmpty) {
       return Future<List<InstalledAppInfo>>.value(_cached);
     }
-    final future = _fetch();
+    final future = _fetch(refresh);
     _pending = future;
     return future;
   }
 
-  Future<List<InstalledAppInfo>> _fetch() async {
+  Future<List<InstalledAppInfo>> _fetch(bool refresh) async {
     try {
+      // refresh 会绕开原生侧的一分钟缓存：刚装 / 刚卸载的应用能立刻反映出来。
+      // 图标编码在原生侧的后台线程完成，不会阻塞输入事件。
       final raw = await _channel.invokeMethod<List<dynamic>>('listApps', {
         'allIcons': true,
+        'refresh': refresh,
       });
       final result = <InstalledAppInfo>[];
       for (final item in raw ?? const <dynamic>[]) {

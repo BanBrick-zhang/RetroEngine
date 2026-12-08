@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -144,9 +145,10 @@ class _SettingsScreenState extends State<SettingsScreen>
   /// 最近的那一项——也就是用户看到的「焦点跳到右边第二个/第三个选项」。
   final FocusScopeNode _contentScope = FocusScopeNode(
     debugLabel: 'settings-content',
-    // 作用域边界不能「停住」：左侧分组栏 / 窄屏分组条都在作用域外，
-    // 方向键走到设置项边缘时要能交回上一层作用域继续找。
-    directionalTraversalEdgeBehavior: TraversalEdgeBehavior.parentScope,
+    // 作用域边界停住：选定左侧分组后，焦点只在右侧这一组设置项里移动，
+    // 上下越界由 SettingsContentTraversalPolicy 回绕到首 / 尾项，不会被
+    // parentScope 语义甩到左侧分组栏或顶栏上去。
+    directionalTraversalEdgeBehavior: TraversalEdgeBehavior.stop,
   );
 
   /// 把焦点送回左侧分组栏（按 B 时从设置项退回分组栏）。
@@ -356,16 +358,15 @@ class _SettingsScreenState extends State<SettingsScreen>
       backgroundColor: AppTheme.background,
       appBar: AppBar(
         toolbarHeight: dense ? 48 : kToolbarHeight,
+        // 「恢复默认设置」已移入「高级」分组，顶栏不再放该按钮。
+        // 返回按钮兼作内容区按 ↑ 走到头时的焦点落点，因此必须能手柄聚焦。
+        leading: IconButton(
+          focusNode: _chromeFocus,
+          icon: const BackButtonIcon(),
+          tooltip: MaterialLocalizations.of(context).backButtonTooltip,
+          onPressed: () => Navigator.maybePop(context),
+        ),
         title: const Text('设置'),
-        actions: [
-          IconButton(
-            // 内容区按 ↑ 走到头之后的焦点落点：顶栏最右侧按钮。
-            focusNode: _chromeFocus,
-            tooltip: '恢复默认设置',
-            onPressed: _restoreDefaults,
-            icon: const Icon(Icons.settings_backup_restore),
-          ),
-        ],
       ),
       // 手柄：进页面后焦点直接落在设置列表上，方向键可用、A 键选中当前项。
       // 作用域只包 body（包住顶栏会让第一下 ↓ 落到返回按钮上），
@@ -459,26 +460,30 @@ class _SettingsScreenState extends State<SettingsScreen>
           ),
         // 设置项收进独立作用域，和分组条 / 分组栏隔开：
         // 落点、B 键回退都以「右侧设置项」为边界，不会误判到分组条上。
-        // 边缘行为用 parentScope，让方向键在列表边界处仍能逃到分组栏 / 分组条。
-        FocusScope(
-          node: _contentScope,
-          // 作用域节点自己不参与方向键命中：它的矩形覆盖整个内容区，
-          // 一旦成为候选，从分组栏按方向键会「进」到作用域节点上而不是
-          // 第一个设置项（焦点看起来像消失了）。
-          skipTraversal: true,
-          // 普通宽度：一行一张卡片，左右边缘始终对齐；
-          // 超宽主屏：拆成两栏，避免单列长列表把屏幕右侧整片留空。
-          child: twoColumn
-              ? _twoColumnCards(cards)
-              : Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    for (var i = 0; i < cards.length; i++) ...[
-                      if (i > 0) const SizedBox(height: 10),
-                      cards[i],
+        // 遍历策略换成「上下回绕」：第一项再按 ↑ 落到最后一项，最后一项
+        // 再按 ↓ 回到第一项，焦点始终留在这一组设置项里。
+        FocusTraversalGroup(
+          policy: SettingsContentTraversalPolicy.instance,
+          child: FocusScope(
+            node: _contentScope,
+            // 作用域节点自己不参与方向键命中：它的矩形覆盖整个内容区，
+            // 一旦成为候选，从分组栏按方向键会「进」到作用域节点上而不是
+            // 第一个设置项（焦点看起来像消失了）。
+            skipTraversal: true,
+            // 普通宽度：一行一张卡片，左右边缘始终对齐；
+            // 超宽主屏：拆成两栏，避免单列长列表把屏幕右侧整片留空。
+            child: twoColumn
+                ? _twoColumnCards(cards)
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      for (var i = 0; i < cards.length; i++) ...[
+                        if (i > 0) const SizedBox(height: 10),
+                        cards[i],
+                      ],
                     ],
-                  ],
-                ),
+                  ),
+          ),
         ),
       ],
     );
@@ -581,32 +586,46 @@ class _SettingsScreenState extends State<SettingsScreen>
   /// 外观与可读性原来是一张超长卡片，展开后一屏放不下十几项；拆成一行一项后
   /// 折叠状态就能一眼看到全部入口，展开也只影响自己那一行。
   List<Widget> _groupCards() {
-    switch (_group) {
-      case SettingsGroup.library:
-        return <Widget>[_libraryCard(), _storageCard(), _playtimeCard()];
-      case SettingsGroup.appearance:
-        return <Widget>[
-          _themeModeCard(),
-          _accentCard(),
-          _fontSizeCard(),
-          _gridColumnsCard(),
-          _gamepadHintCard(),
-          _categoriesCard(),
-          _sideMenuCard(),
-          _scrapeRailCard(),
-          _carouselBackdropCard(),
-          _carouselCardScaleCard(),
-          _mainBackgroundCard(),
-          _detailBackdropCard(),
-          _motionCard(),
-          _dualScreenCard(),
-          _audioCard(),
-        ];
-      case SettingsGroup.scrape:
-        return <Widget>[_accountCard(), _translateCard(), _optionsCard()];
-      case SettingsGroup.advanced:
-        return <Widget>[_backupCard(), _gamepadCard(), _diagnosticsCard()];
-    }
+    final cards = switch (_group) {
+      SettingsGroup.library => <Widget>[
+        _libraryCard(),
+        _storageCard(),
+        _playtimeCard(),
+      ],
+      SettingsGroup.appearance => <Widget>[
+        _themeModeCard(),
+        _accentCard(),
+        _fontSizeCard(),
+        _gridColumnsCard(),
+        _gamepadHintCard(),
+        _categoriesCard(),
+        _sideMenuCard(),
+        _scrapeRailCard(),
+        _carouselBackdropCard(),
+        _carouselCardScaleCard(),
+        _mainBackgroundCard(),
+        _detailBackdropCard(),
+        _motionCard(),
+        _dualScreenCard(),
+        _audioCard(),
+      ],
+      SettingsGroup.scrape => <Widget>[
+        _accountCard(),
+        _translateCard(),
+        _optionsCard(),
+      ],
+      SettingsGroup.advanced => <Widget>[
+        _backupCard(),
+        _gamepadCard(),
+        _diagnosticsCard(),
+        _resetCard(),
+      ],
+    };
+    // 每张卡片都是「焦点跟随滚动」的锚点：方向键把焦点移到折叠行时，若它
+    // 已经被滚出可视区就自动滚回来，长分组里不会出现「焦点跑到屏幕外」。
+    return <Widget>[
+      for (final card in cards) FocusScrollAnchor(child: card),
+    ];
   }
 
   /// 游戏库相关设置。默认折叠：分组里两张卡片都展开时一屏放不下，
@@ -1916,7 +1935,39 @@ class _SettingsScreenState extends State<SettingsScreen>
     _showMessage('手柄映射已恢复默认');
   }
 
-  /// 配置备份：导出 / 导入 / 恢复默认。
+  /// 重置设置：把外观与行为设置恢复默认。
+  ///
+  /// 原来放在顶栏右上角，手柄 / 触屏都容易误触，现在收进「高级」分组。
+  Widget _resetCard() {
+    return GlassExpansionCard(
+      key: const ValueKey('settings-reset'),
+      title: '重置设置',
+      icon: Icons.restart_alt,
+      children: [
+        Text(
+          '把主题、字号、动效、手柄映射、搜刮选项等外观与行为设置恢复默认。'
+          '游戏库目录、账号凭据、收藏与游玩统计不受影响。',
+          style: TextStyle(
+            color: AppTheme.textSecondary,
+            fontSize: 12,
+            height: 1.5,
+          ),
+        ),
+        const SizedBox(height: 12),
+        FilledButton.tonalIcon(
+          onPressed: _restoreDefaults,
+          icon: const Icon(Icons.settings_backup_restore, size: 16),
+          label: const Text('恢复默认设置'),
+          style: FilledButton.styleFrom(
+            foregroundColor: AppTheme.textPrimary,
+            backgroundColor: AppTheme.subtleFill,
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// 配置备份：导出 / 导入。
   Widget _backupCard() {
     return GlassExpansionCard(
       key: const ValueKey('settings-backup'),
@@ -1954,12 +2005,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                 side: BorderSide(color: AppTheme.border),
               ),
             ),
-            TextButton.icon(
-              onPressed: _restoreDefaults,
-              icon: const Icon(Icons.settings_backup_restore, size: 16),
-              label: const Text('恢复默认'),
-            ),
-          ],
+            ],
         ),
         const SizedBox(height: 10),
         Text(
@@ -2765,75 +2811,108 @@ class _SettingsScreenState extends State<SettingsScreen>
 
   /// 首选语言（紧凑行，供双列排布复用）。
   Widget _languageRow() {
-    return Row(
-      children: [
-        Icon(Icons.translate_outlined, size: 18, color: AppTheme.textSecondary),
-        const SizedBox(width: 8),
-        Expanded(
-          child: Text(
-            '首选语言',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(color: AppTheme.textPrimary, fontSize: 13),
-          ),
-        ),
-        DropdownButton<String>(
-          value: _language ?? 'en',
-          isDense: true,
-          dropdownColor: AppTheme.surface,
-          style: TextStyle(color: AppTheme.textPrimary, fontSize: 13),
-          underline: const SizedBox(),
-          items: const <DropdownMenuItem<String>>[
-            DropdownMenuItem(value: 'zh', child: Text('中文')),
-            DropdownMenuItem(value: 'en', child: Text('English')),
-            DropdownMenuItem(value: 'ja', child: Text('日本語')),
-          ],
-          onChanged: (value) {
-            if (value == null) return;
-            setState(() => _language = value);
-            PreferencesService.setLanguage(value);
-          },
-        ),
-      ],
+    final current = _language ?? 'en';
+    final at = math.max(
+      0,
+      _languageOptions.indexWhere((option) => option.key == current),
+    );
+    void pick(int delta) {
+      final next = _languageOptions[(at + delta) % _languageOptions.length];
+      setState(() => _language = next.key);
+      PreferencesService.setLanguage(next.key);
+    }
+
+    return _choiceRow(
+      icon: Icons.translate_outlined,
+      label: '首选语言',
+      value: _languageOptions[at].value,
+      onPrev: () => pick(-1),
+      onNext: () => pick(1),
     );
   }
 
   /// 视频自动播放（紧凑行，供双列排布复用）。
   Widget _videoDelayRow() {
-    return Row(
-      children: [
-        Icon(
-          Icons.play_circle_outline,
-          size: 18,
-          color: AppTheme.textSecondary,
-        ),
-        const SizedBox(width: 8),
-        Expanded(
-          child: Text(
-            '视频自动播放',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(color: AppTheme.textPrimary, fontSize: 13),
+    final at = math.max(
+      0,
+      _videoDelayOptions.indexWhere((option) => option.key == _videoDelay),
+    );
+    void pick(int delta) {
+      final next = _videoDelayOptions[(at + delta) % _videoDelayOptions.length];
+      setState(() => _videoDelay = next.key);
+      PreferencesService.setVideoAutoPlayDelay(next.key);
+    }
+
+    return _choiceRow(
+      icon: Icons.play_circle_outline,
+      label: '视频自动播放',
+      value: _videoDelayOptions[at].value,
+      onPrev: () => pick(-1),
+      onNext: () => pick(1),
+    );
+  }
+
+  /// 语言选项 / 视频自动播放档位：左右切换行按这些顺序循环。
+  static const List<MapEntry<String, String>> _languageOptions = [
+    MapEntry('zh', '中文'),
+    MapEntry('en', 'English'),
+    MapEntry('ja', '日本語'),
+  ];
+
+  static const List<MapEntry<int, String>> _videoDelayOptions = [
+    MapEntry(-1, '不自动播放'),
+    MapEntry(0, '立即播放'),
+    MapEntry(2, '2 秒后'),
+    MapEntry(5, '5 秒后'),
+  ];
+
+  /// 左右就地切换的选项行，代替 [DropdownButton]。
+  ///
+  /// 下拉框对手柄很不友好：先按 A 展开浮层、再在浮层里找、再按 A 确认，浮层的
+  /// 焦点还不归页面管。换成整行后 → 下一项、← 上一项，A 也切到下一项，触摸
+  /// 直接点也一样，且手柄视觉和开关行统一。
+  Widget _choiceRow({
+    required IconData icon,
+    required String label,
+    required String value,
+    required VoidCallback onPrev,
+    required VoidCallback onNext,
+  }) {
+    final arrow = AppTheme.textSecondary.withValues(alpha: 0.7);
+    return AppFocusRow(
+      onTap: onNext,
+      onLeft: onPrev,
+      onRight: onNext,
+      child: Row(
+        children: [
+          Icon(icon, size: 18, color: AppTheme.textSecondary),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: AppTheme.textPrimary, fontSize: 13),
+            ),
           ),
-        ),
-        DropdownButton<int>(
-          value: _videoDelay,
-          isDense: true,
-          dropdownColor: AppTheme.surface,
-          style: TextStyle(color: AppTheme.textPrimary, fontSize: 13),
-          underline: const SizedBox(),
-          items: const <DropdownMenuItem<int>>[
-            DropdownMenuItem(value: 0, child: Text('不自动播放')),
-            DropdownMenuItem(value: 2, child: Text('2 秒后')),
-            DropdownMenuItem(value: 5, child: Text('5 秒后')),
-          ],
-          onChanged: (value) {
-            if (value == null) return;
-            setState(() => _videoDelay = value);
-            PreferencesService.setVideoAutoPlayDelay(value);
-          },
-        ),
-      ],
+          Icon(Icons.chevron_left_rounded, size: 18, color: arrow),
+          ConstrainedBox(
+            constraints: const BoxConstraints(minWidth: 64),
+            child: Text(
+              value,
+              textAlign: TextAlign.center,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: AppTheme.accent,
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+          Icon(Icons.chevron_right_rounded, size: 18, color: arrow),
+        ],
+      ),
     );
   }
 
@@ -2938,31 +3017,48 @@ class _SettingsScreenState extends State<SettingsScreen>
     PreferencesService.setScrapeFields(next);
   }
 
+  /// 设置项开关行。
+  ///
+  /// 整行是一个焦点单位：手柄按 A 切换、按 ← 关 / → 开，不必先把焦点挪到右侧
+  /// 那个小小的 Switch 上（以前整行有两个停靠点，方向键会卡在行中间）。
+  /// Switch 本身不参与焦点遍历，只作为状态的视觉呈现，触摸时仍可直接点。
   Widget _switchTile(
     String label,
     bool value,
     ValueChanged<bool> onUiChanged,
     Future<void> Function(bool) persist,
   ) {
+    void set(bool next) {
+      if (next == value) return;
+      onUiChanged(next);
+      persist(next);
+    }
+
     return Padding(
-      padding: const EdgeInsets.only(top: 8),
-      child: Row(
-        children: [
-          Expanded(
-            child: Text(
-              label,
-              style: TextStyle(color: AppTheme.textSecondary, fontSize: 12),
+      padding: const EdgeInsets.only(top: 6),
+      child: AppFocusRow(
+        onTap: () => set(!value),
+        onLeft: () => set(false),
+        onRight: () => set(true),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                label,
+                style: TextStyle(color: AppTheme.textSecondary, fontSize: 12),
+              ),
             ),
-          ),
-          Switch(
-            value: value,
-            activeThumbColor: AppTheme.accent,
-            onChanged: (v) {
-              onUiChanged(v);
-              persist(v);
-            },
-          ),
-        ],
+            // Switch 只作为状态呈现，不参与焦点遍历：整行已经是焦点单位，
+              // ExcludeFocus 保证方向键不会在「同一行里」多停一次。
+              ExcludeFocus(
+                child: Switch(
+                  value: value,
+                  activeThumbColor: AppTheme.accent,
+                  onChanged: set,
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }

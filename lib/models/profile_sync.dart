@@ -457,10 +457,17 @@ class ProfileCompare {
     add('减少动效', a.reduceMotion ? '开' : '关', b.reduceMotion ? '开' : '关');
     add(
       '视频自动播放延迟',
-      '${a.videoAutoPlayDelay}s',
-      '${b.videoAutoPlayDelay}s',
+      _videoDelayLabel(a.videoAutoPlayDelay),
+      _videoDelayLabel(b.videoAutoPlayDelay),
     );
     return items;
+  }
+
+  /// 自动播放延迟的展示文案：负数不自动播放，0 立即播放。
+  static String _videoDelayLabel(int seconds) {
+    if (seconds < 0) return '不自动播放';
+    if (seconds == 0) return '立即播放';
+    return '$seconds 秒后';
   }
 
   static List<ProfileDiffItem> _mapDiffItems(

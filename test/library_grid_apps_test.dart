@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:retroengine/screens/library_screen.dart';
@@ -74,8 +75,12 @@ void main() {
     final cardRect = tester.getRect(card);
     final texts = find.descendant(of: card, matching: find.byType(Text));
     expect(texts, findsWidgets);
+    // 卡片聚焦时左上角会浮出「3 / 8」编号角标，它不属于标题文字。
+    final indexPill = RegExp(r'^\d+\s*/\s*\d+$');
     for (final element in texts.evaluate()) {
-      final textRect = tester.getRect(find.byWidget(element.widget));
+      final widget = element.widget as Text;
+      if (indexPill.hasMatch(widget.data ?? '')) continue;
+      final textRect = tester.getRect(find.byWidget(widget));
       expect(
         cardRect.contains(textRect.center),
         isTrue,
@@ -168,5 +173,40 @@ void main() {
     await pumpLibrary(tester);
 
     expect(find.textContaining('应用 ('), findsNothing);
+  });
+
+  testWidgets('主界面连按两次 B 退出应用，中间按其它键则取消', (tester) async {
+    final exits = <MethodCall>[];
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'SystemNavigator.pop') exits.add(call);
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+
+    await pumpLibrary(tester);
+
+    Future<void> pressB() async {
+      await tester.sendKeyEvent(LogicalKeyboardKey.gameButtonB);
+      await tester.pump(const Duration(milliseconds: 60));
+    }
+
+    // 第一次：只弹提示，不退出。
+    await pressB();
+    expect(find.text('再按一次 B 键退出应用'), findsOneWidget);
+    expect(exits, isEmpty, reason: '第一次按 B 只提醒，不能直接结束应用');
+
+    // 中间按了别的键：预备状态取消，再按 B 仍然只是提醒。
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump(const Duration(milliseconds: 60));
+    expect(find.text('再按一次 B 键退出应用'), findsNothing);
+    await pressB();
+    expect(exits, isEmpty, reason: '中间按过其它键后不应再算连按');
+
+    // 连按第二次：真正结束 Activity。
+    await pressB();
+    expect(exits, hasLength(1), reason: '连按两次 B 应调用 SystemNavigator.pop');
   });
 }

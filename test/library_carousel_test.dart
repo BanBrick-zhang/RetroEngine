@@ -139,6 +139,50 @@ void main() {
     expect(controller.index, 1);
   });
 
+  testWidgets('换 key 重建轮播后，控制器作用在新实例上', (tester) async {
+    tester.view.physicalSize = const Size(420, 820);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final controller = LibraryCarouselController();
+    Widget build(String tag) => MaterialApp(
+          theme: AppTheme.theme,
+          home: Scaffold(
+            body: LibraryCarousel(
+              key: ValueKey<String>(tag),
+              entries: <CarouselEntry>[
+                CarouselEntry(platform: gba, game: gba.games.first),
+                CarouselEntry(platform: gbc, game: gbc.games.first),
+              ],
+              controller: controller,
+              onOpen: (_) {},
+            ),
+          ),
+        );
+
+    await tester.pumpWidget(build('GBA'));
+    await tester.pumpAndSettle();
+    expect(controller.isAttached, isTrue);
+    expect(controller.index, 0);
+
+    // 换平台：父级用新 key 重建，旧实例随后销毁。
+    await tester.pumpWidget(build('GBC'));
+    await tester.pumpAndSettle();
+    expect(controller.isAttached, isTrue, reason: '控制器必须指向仍在树上的实例');
+    expect(controller.index, 0, reason: '换内容后应回到第一页');
+
+    controller.jump(1);
+    await tester.pumpAndSettle();
+    expect(controller.index, 1, reason: '翻页要作用在新实例上');
+
+    // 轮播整体移除后控制器安全失效，按键回调不应抛异常。
+    await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+    await tester.pumpAndSettle();
+    expect(controller.isAttached, isFalse);
+    controller.jump(1);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('轮播持有焦点时按 A 直接打开当前这张', (tester) async {
     final controller = LibraryCarouselController();
     CarouselEntry? opened;

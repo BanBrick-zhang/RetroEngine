@@ -3,6 +3,9 @@ package com.retroengine.app
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
+import android.view.InputDevice
+import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngineCache
@@ -76,7 +79,25 @@ class SecondaryDisplayActivity : FlutterActivity() {
         super.onCreate(savedInstanceState)
         this.bridge = bridge
         accepted = true
+        // 副屏只负责展示，但窗口本身必须「可聚焦」。
+        //
+        // 双屏掌机（RP Duo、AYN Thor 等）是按「屏幕」投递按键的：拉起副屏后
+        // 系统把聚焦屏幕整体切到副屏。如果副屏窗口标了 FLAG_NOT_FOCUSABLE，
+        // 这块屏幕上就没有任何窗口能接收按键 —— 手柄事件既回不到主屏，也不会
+        // 被消费，只能一直压在输入队列里。表现正是：按手柄毫无反应，点一下
+        // 主屏（聚焦屏幕切回主屏）才恢复；压久了系统还会判定「输入分发超时」
+        // 弹出应用无响应（ANR）。
+        //
+        // 所以这里不给副屏加 NOT_FOCUSABLE：让按键有确定的落点，再由
+        // dispatchKeyEvent 原样转投给主屏。触摸事件不受影响：触摸按屏幕坐标
+        // 投递，点主屏仍然由主屏窗口处理。
+        window.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        // 副屏不承载输入法，拿到焦点时也不要弹键盘。
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            window.decorView.defaultFocusHighlightEnabled = false
+        }
         bridge.onSecondaryAttached(this)
     }
 
@@ -86,6 +107,73 @@ class SecondaryDisplayActivity : FlutterActivity() {
         accepted = false
         bridge = null
         super.onDestroy()
+    }
+
+    /**
+     * 副屏只负责展示，绝不消费手柄按键：一律转投给主屏。
+     *
+     * 双屏掌机会把手柄事件投给「聚焦屏幕上的聚焦窗口」。把副屏窗口做成可聚焦
+     * （见 onCreate 的说明）之后，按键有了确定性落点，但落点在副屏上；这里
+     * 把它原样塞回主屏的 FlutterView，主引擎的按键管线照常工作，同时顺手把
+     * 焦点请求交还主屏。无论主屏是否消费，副屏都必须返回 true —— 否则这次
+     * 按键会被当成「没人处理」，事件又会卡回系统队列。
+     *
+     * 触摸事件不经过这里（走 onTouchEvent），点主屏仍然由主屏处理。
+     */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (!isGamepadKey(event.keyCode)) return super.dispatchKeyEvent(event)
+        // 桥接已释放（退出中 / 主屏已销毁）：不要再吞按键，交回系统。
+        val bridge = bridge ?: return super.dispatchKeyEvent(event)
+        // 先转投给主屏视图树（主引擎照常处理），再把焦点请求还给主屏。
+        bridge.deliverKeyToMain(KeyEvent(event))
+        bridge.focusMainWindow()
+        // 副屏不再响应：它只负责展示。
+        return true
+    }
+
+    /** 手柄 / 摇杆 / 手柄上的方向键：这些一律属于主屏。 */
+    private fun isGamepadKey(keyCode: Int): Boolean = when (keyCode) {
+        KeyEvent.KEYCODE_DPAD_UP,
+        KeyEvent.KEYCODE_DPAD_DOWN,
+        KeyEvent.KEYCODE_DPAD_LEFT,
+        KeyEvent.KEYCODE_DPAD_RIGHT,
+        KeyEvent.KEYCODE_DPAD_CENTER,
+        KeyEvent.KEYCODE_BUTTON_A,
+        KeyEvent.KEYCODE_BUTTON_B,
+        KeyEvent.KEYCODE_BUTTON_X,
+        KeyEvent.KEYCODE_BUTTON_Y,
+        KeyEvent.KEYCODE_BUTTON_L1,
+        KeyEvent.KEYCODE_BUTTON_R1,
+        KeyEvent.KEYCODE_BUTTON_L2,
+        KeyEvent.KEYCODE_BUTTON_R2,
+        KeyEvent.KEYCODE_BUTTON_SELECT,
+        KeyEvent.KEYCODE_BUTTON_START,
+        KeyEvent.KEYCODE_BUTTON_MODE,
+        KeyEvent.KEYCODE_ENTER,
+        KeyEvent.KEYCODE_ESCAPE,
+        KeyEvent.KEYCODE_BACK -> true
+
+        else -> false
+    }
+
+    /**
+     * 摇杆 / hat 轴事件同样只属于主屏。
+     *
+     * 这类输入不会产生 KeyEvent：不少手柄把十字键报成 `AXIS_HAT_X/Y`，个别
+     * 廉价手柄直接混在左摇杆上。只把焦点还给主屏是不够的 —— 事件本身已经被
+     * 系统投递到副屏，主屏根本收不到，表现为「A / B 能用，方向键毫无反应」。
+     * 所以这里先原样转投回主屏的轴桥接，再把焦点还回去。
+     */
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        if (event.isFromSource(InputDevice.SOURCE_JOYSTICK) ||
+            event.isFromSource(InputDevice.SOURCE_GAMEPAD)
+        ) {
+            val bridge = bridge ?: return super.dispatchGenericMotionEvent(event)
+            bridge.deliverMotionToMain(event)
+            bridge.focusMainWindow()
+            return true
+        }
+        return super.dispatchGenericMotionEvent(event)
     }
 
     @Suppress("DEPRECATION")

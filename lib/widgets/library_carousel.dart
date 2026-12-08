@@ -31,16 +31,35 @@ class CarouselEntry {
 
 /// 外部控制轮播翻页（手柄左右键、键盘方向键）。
 class LibraryCarouselController {
-  _LibraryCarouselState? _state;
+  /// 挂在同一个控制器上的所有轮播实例（按挂载顺序）。
+  ///
+  /// 换平台 / 分类时旧视图还会随出场动画短暂留在树上，新旧两个轮播会同时
+  /// 存活。只记住「最后一个」是不够的：一旦那个随后被销毁，指针就悬空了，
+  /// 翻页于是作用在一棵不在屏幕上的 PageView 上——表现正是「左右键完全
+  /// 没反应，切一次网格视图又好」。这里保留全部实例，每次取最新且仍在树上的。
+  final List<_LibraryCarouselState> _states = <_LibraryCarouselState>[];
+
+  _LibraryCarouselState? get _active {
+    for (var i = _states.length - 1; i >= 0; i--) {
+      if (_states[i].mounted) return _states[i];
+    }
+    return null;
+  }
 
   /// 当前居中页下标。
-  int get index => _state?._index ?? 0;
+  int get index => _active?._index ?? 0;
 
   /// 向前 / 向后翻一页。
-  void jump(int delta) => _state?._jump(delta);
+  void jump(int delta) => _active?._jump(delta);
 
   /// 是否存在可用的轮播实例。
-  bool get isAttached => _state != null;
+  bool get isAttached => _active != null;
+
+  void _attach(_LibraryCarouselState state) {
+    if (!_states.contains(state)) _states.add(state);
+  }
+
+  void _detach(_LibraryCarouselState state) => _states.remove(state);
 }
 
 /// 游戏库轮播视图：正方形封面卡片，信息直接叠加在封面上。
@@ -165,7 +184,7 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
   }
 
   void _attachController() {
-    widget.controller?._state = this;
+    widget.controller?._attach(this);
   }
 
   static String _signatureOf(List<CarouselEntry> entries) {
@@ -215,7 +234,7 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
   void didUpdateWidget(covariant LibraryCarousel oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.controller != widget.controller) {
-      oldWidget.controller?._state = null;
+      oldWidget.controller?._detach(this);
       _attachController();
     }
     // 内容真正变化（换平台 / 分类增删）时才重置页码与字母条滚动位置，
@@ -243,7 +262,7 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
 
   @override
   void dispose() {
-    if (widget.controller?._state == this) widget.controller?._state = null;
+    widget.controller?._detach(this);
     _controller.dispose();
     _letterScroll.dispose();
     _focusNode.dispose();
@@ -305,15 +324,48 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
     return false;
   }
 
+  /// 当前居中页：以 [PageView] 的实际位置为准。
+  ///
+  /// `_index` 只在 `onPageChanged` 里更新，与真实滚动位置之间存在时间差
+  /// （翻页动画途中、`_syncViewport` 换控制器、父级重建时都可能错开）。
+  /// 若直接拿 `_index` 推算目标页，一旦两者错位，`_jump` 就会一直算出
+  /// 同一个非法 / 已停留的目标，表现得像「左右方向键完全没反应」，
+  /// 直到用户滑一下屏幕（触发 `onPageChanged`）才恢复。
+  int _currentIndex(int count) {
+    if (_controller.hasClients) {
+      final page = _controller.page;
+      if (page != null && page.isFinite) {
+        return page.round().clamp(0, count - 1);
+      }
+    }
+    return _index.clamp(0, count - 1);
+  }
+
   void _jump(int delta) {
+    // 已经被销毁的实例不再接受翻页：此时 `_controller` 也已释放，
+    // 继续走下面的 setState 会在按键回调里抛异常，直接把这次输入丢掉。
+    if (!mounted) return;
     final count = widget.entries.length;
     if (count == 0) return;
-    final target = _index + delta;
+    final current = _currentIndex(count);
+    final target = current + delta;
     // 已经在首 / 尾页：停在这一页，不再把「继续翻」翻译成切换标签。
     // 手柄左右键到平台首尾后应稳定停在端点上，换标签交给 L / R（以及滑动），
     // 否则连按两下右就会莫名其妙跳到下一个平台。
     if (target < 0 || target >= count) return;
-    if (target == _index) return;
+    if (!_controller.hasClients) {
+      // 控制器还没挂到 PageView（按键早于首帧布局、或刚被 [_syncViewport]
+      // 换掉）：换一个带目标页码的控制器重建，下一次布局直接落在目标页，
+      // 不能只改 `_index`——那样画面不动，按键等于被静默丢掉。
+      final previous = _controller;
+      _controller = PageController(
+        viewportFraction: _fraction,
+        initialPage: target,
+      );
+      WidgetsBinding.instance.addPostFrameCallback((_) => previous.dispose());
+      setState(() => _index = target);
+      return;
+    }
     _controller.animateToPage(
       target,
       duration: const Duration(milliseconds: 300),

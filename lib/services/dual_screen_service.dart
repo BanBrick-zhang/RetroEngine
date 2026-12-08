@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
 import 'preferences_service.dart';
@@ -10,6 +12,9 @@ import 'preferences_service.dart';
 enum SecondaryPanelKind {
   /// 没有需要展示的内容时的待机界面。
   idle,
+
+  /// 主界面：没有锁定任何游戏卡片时，居中显示 logo 与应用名。
+  brand,
 
   /// 主界面：焦点所在游戏卡片的简介与视频。
   gameBrief,
@@ -83,6 +88,21 @@ class SecondaryPanel {
 
   const SecondaryPanel.idle({this.hint = '副屏已连接，等待内容'})
     : kind = SecondaryPanelKind.idle,
+      title = '',
+      subtitle = '',
+      body = '',
+      coverPath = null,
+      videoPath = null,
+      facts = const <String>[],
+      media = const <SecondaryMediaItem>[],
+      initialIndex = 0;
+
+  /// 主界面品牌页：没有任何游戏卡片被焦点锁定时使用。
+  ///
+  /// logo 与应用名由副屏自己渲染（与主界面共用同一份品牌资源），
+  /// 结构体侧只留一句提示，避免每次投放都要搬运图片数据。
+  const SecondaryPanel.brand({this.hint = '主界面 · 未选中游戏'})
+    : kind = SecondaryPanelKind.brand,
       title = '',
       subtitle = '',
       body = '',
@@ -253,20 +273,77 @@ class DualScreenService {
   bool _presenting = false;
   String? _lastSent;
 
+  /// 已为「拉起模拟器」收起副屏、还没回到前台。
+  ///
+  /// 游戏期间显示器事件（副屏休眠等）会触发 [onDisplaysChanged] → [_present]，
+  /// 若不挡住就会把副屏重新拉到前台，等于本次收起白做。原生在回到前台时会
+  /// 自动恢复；副屏重新报到（ready / 首帧）时这里同步复位。
+  bool _suspendedForGame = false;
+
   /// 是否检测到可用的副屏。
   bool get hasSecondaryDisplay => displayCount.value > 1;
 
   Future<void> load() async {
+    await _start(defer: false);
+  }
+
+  /// 冷启动专用：先让主界面出帧、恢复输入通路，再按需拉起副屏。
+  ///
+  /// 原生拉起副屏时会创建第二个 Flutter 引擎，这是主线程上的同步重活。
+  /// 如果放在 `runApp` 之前（以前就是 `await load()` 挡在首帧前面），窗口
+  /// 迟迟画不出来，此时按手柄，系统会判定「没有窗口响应输入」→ 等待超时
+  /// → 弹出「RetroEngine 没有反应」。把手柄按键全卡住，用户只能强杀应用。
+  Future<void> loadAfterFirstFrame() async {
+    await _start(defer: true);
+  }
+
+  Future<void> _start({required bool defer}) async {
     if (_loaded) return;
     _loaded = true;
     enabled.value = await PreferencesService.dualScreenEnabled;
     _channel.setMethodCallHandler(_handleNativeCall);
     await refreshDisplays();
-    if (enabled.value) {
-      // 即使只探测到一块屏也走一遍，把「系统处于镜像模式」这类原因写进
-      // error，设置页才能给出可操作的提示。
-      await _present();
+    if (!enabled.value) return;
+    if (defer) {
+      await _waitForInteractive();
+      if (!enabled.value) return;
     }
+    // 即使只探测到一块屏也走一遍，把「系统处于镜像模式」这类原因写进
+    // error，设置页才能给出可操作的提示。
+    await _present();
+  }
+
+  /// 等首帧画完，再给输入通路留一点余量。
+  ///
+  /// [SchedulerBinding.endOfFrame] 在帧结束后完成，没有排帧时会主动排一帧。
+  Future<void> _waitForInteractive() async {
+    try {
+      await SchedulerBinding.instance.endOfFrame;
+    } catch (_) {
+      // 退到固定延时，启动流程不能因为调度异常直接断掉。
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 350));
+  }
+
+  /// 退出整个应用（主界面「连按两次 B」）。
+  ///
+  /// 副屏是独立任务里的另一个 Activity，`SystemNavigator.pop()` 只结束主屏，
+  /// 下屏会继续留在屏幕上，看起来像「退不出去」。真正的收尾交给原生：
+  /// 关副屏 → 结束主界面任务栈。
+  Future<void> quitApp() async {
+    if (!Platform.isAndroid) {
+      await SystemNavigator.pop();
+      return;
+    }
+    try {
+      await _channel.invokeMethod<void>('quit');
+      return;
+    } on MissingPluginException {
+      // 没有原生实现，走下面的兜底。
+    } on PlatformException {
+      // 原生侧失败也走兜底，至少把主界面关掉。
+    }
+    await SystemNavigator.pop();
   }
 
   /// 备份导入 / 恢复默认设置后，按当前偏好重新应用副屏状态。
@@ -433,6 +510,8 @@ class DualScreenService {
 
   Future<void> setEnabled(bool value) async {
     if (enabled.value == value) return;
+    // 用户手动开关代表明确意图：清掉「游戏期间临时收起」的标记。
+    _suspendedForGame = false;
     enabled.value = value;
     await PreferencesService.setDualScreenEnabled(value);
     if (value) {
@@ -504,8 +583,54 @@ class DualScreenService {
     }
   }
 
+  /// 拉起模拟器前临时收起副屏：把副屏窗口还给系统桌面。
+  ///
+  /// 和 [setEnabled] 不同，这里不改用户偏好（[enabled] 保持 true），只是让
+  /// 副屏在游戏期间显示安卓桌面，避免一直停留在 App 的固定画面上；主屏回到
+  /// 前台时原生会自动恢复副屏。
+  Future<void> suspendForGame() => _suspendSecondary();
+
+  /// 主屏退到后台时收起副屏：让副屏也回到系统桌面 / 其它应用。
+  ///
+  /// 副屏 Activity 在另一块屏上，主屏退后台时它不会自动 pause，会一直停在
+  /// 最后一帧的静止画面。这里复用 [_suspendSecondary]，主屏回到前台后由原生
+  /// `onHostResume` 自动恢复。
+  Future<void> suspendForBackground() => _suspendSecondary();
+
+  /// 收起副屏的公共实现（游戏挂起 / 后台挂起共用）。
+  ///
+  /// 幂等：已经处于挂起态时直接返回，避免「模拟器先挂起、随后主屏又进后台」
+  /// 时重复 finish 副屏 Activity。
+  Future<void> _suspendSecondary() async {
+    if (!enabled.value) return;
+    if (_suspendedForGame) return;
+    _suspendedForGame = true;
+    _presenting = false;
+    // 副屏已经不在展示，恢复时要整份重推。
+    _lastSent = null;
+    error.value = null;
+    errorCode.value = null;
+    _syncActive();
+    try {
+      await _channel.invokeMethod<void>('suspend');
+    } on MissingPluginException {
+      // 非安卓 / 无原生实现。
+    } on PlatformException {
+      // 忽略：不影响启动游戏。
+    }
+  }
+
+  /// 模拟器没能起来时立刻恢复副屏（正常情况由原生在回到前台时自动恢复）。
+  Future<void> restoreAfterGame() async {
+    _suspendedForGame = false;
+    if (!enabled.value) return;
+    await _present();
+  }
+
   Future<void> _present() async {
     if (!enabled.value) return;
+    // 游戏期间不主动拉起副屏：恢复交给原生在回到前台时做。
+    if (_suspendedForGame) return;
     if (!hasSecondaryDisplay) {
       _presenting = false;
       // 只探测到一块屏时不再静默失败：双屏掌机常见的原因是系统把副屏设成
@@ -620,6 +745,8 @@ class DualScreenService {
         }
         return null;
       case 'onSecondaryReady':
+        // 副屏重新报到：说明已经回到前台并恢复展示。
+        _suspendedForGame = false;
         _presenting = true;
         _syncActive();
         _lastSent = null;

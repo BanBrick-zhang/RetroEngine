@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/services.dart';
@@ -6,6 +7,7 @@ import 'package:path/path.dart' as p;
 import '../data/emulator_catalog.dart';
 import '../models/emulator.dart';
 import '../models/library.dart';
+import 'dual_screen_service.dart';
 import 'preferences_service.dart';
 
 /// 模拟器相关错误（未配置、未安装、启动失败等）。
@@ -404,9 +406,12 @@ class EmulatorService {
       'platform': platformKey,
       'extras': extras,
     };
+    // 拉起模拟器前把副屏还给系统桌面：否则副屏会一直停在 App 的固定画面上。
+    // 主屏回到前台时原生会自动恢复副屏，这里只负责「启动前收起」。
+    await DualScreenService.instance.suspendForGame();
     try {
       final result = await _channel.invokeMethod<dynamic>('launch', args);
-      return _parseOutcome(
+      final outcome = _parseOutcome(
         result,
         config: config,
         platformKey: platformKey,
@@ -414,9 +419,16 @@ class EmulatorService {
         extras: extras,
         testing: testing,
       );
+      // 模拟器根本没起来：立刻把副屏恢复回来，否则它会一直停在系统桌面上。
+      if (!outcome.success) {
+        unawaited(DualScreenService.instance.restoreAfterGame());
+      }
+      return outcome;
     } on MissingPluginException {
+      unawaited(DualScreenService.instance.restoreAfterGame());
       throw const EmulatorException('当前平台不支持启动外部模拟器', reason: 'unsupported');
     } on PlatformException catch (e) {
+      unawaited(DualScreenService.instance.restoreAfterGame());
       throw EmulatorException(
         e.message ?? '启动失败（${e.code}）',
         reason: 'start_failed',

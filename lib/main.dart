@@ -37,18 +37,22 @@ final GlobalKey<NavigatorState> appNavigatorKey = GlobalKey<NavigatorState>(
   debugLabel: 'app-navigator',
 );
 
-class _MoveFocusIntent extends Intent {
-  const _MoveFocusIntent(this.direction);
-  final TraversalDirection direction;
-}
+/// 生命周期状态是否应视为「应用仍在前台（可播放媒体）」。
+///
+/// `resumed` 与 `inactive` 都算前台：`inactive` 表示应用仍然可见、只是暂时
+/// 失去窗口焦点（典型场景：双屏掌机拉起副屏 Activity 后主屏变为 inactive）。
+/// 此时主 / 副屏视频都应继续播放。只有真正退到后台（`paused` / `hidden` /
+/// `detached`，例如拉起模拟器）才需要停。
+///
+/// 副屏在另一块屏的 Activity 里、不会随主屏失焦收到 pause，只能靠主屏把这一
+/// 判定通过原生 `hostForeground` 消息转发过去；旧实现只认 `resumed`，导致副屏
+/// 一获得焦点主屏就被判成「不在前台」，副屏视频永远停在黑屏，非得摸一下主屏把
+/// 焦点抢回来才播。
+bool hostForegroundForState(AppLifecycleState state) =>
+    state == AppLifecycleState.resumed || state == AppLifecycleState.inactive;
 
-class _MoveFocusAction extends Action<_MoveFocusIntent> {
-  @override
-  Object? invoke(_MoveFocusIntent intent) {
-    FocusManager.instance.primaryFocus?.focusInDirection(intent.direction);
-    return null;
-  }
-}
+// 方向键（Shortcuts → 焦点遍历）的实现放在 widgets/gamepad_navigation.dart，
+// 那里同时承担「焦点还在作用域上」时的兜底，页面无需重复处理方向键。
 
 /// 手柄 / 键盘导航的按键音。
 ///
@@ -123,7 +127,6 @@ void main() async {
   final carouselBackdropFollow = PreferencesService.carouselFollowBackdrop;
   final carouselCardScale = PreferencesService.carouselCardScale;
   final scrapeRail = PreferencesService.scrapeRailVisible;
-  final dualScreen = DualScreenService.instance.load();
   final favorites = FavoritesService.instance.load();
   final playtime = PlaytimeService.instance.load();
   final theme = ThemeController.instance.load(
@@ -143,12 +146,15 @@ void main() async {
   await favorites;
   await playtime;
   await theme;
-  // 双屏异显：读取开关并让原生侧按需展示副屏（无副屏时自动降级）。
-  await dualScreen;
   // 按键音 / 媒体资源声音开关；同时把当前值同步给副屏引擎。
   await AudioPreferences.instance.load();
 
   runApp(const RetroEngineApp());
+
+  // 双屏异显不在首帧前启动：拉起副屏要在主线程上创建第二个 Flutter 引擎，
+  // 挡在首帧前面会让窗口迟迟画不出来，此时按手柄会被系统判成「应用无响应」。
+  // 等主界面出帧、输入通路就绪后再按需展示（无副屏时自动降级）。
+  unawaited(DualScreenService.instance.loadAfterFirstFrame());
 
   // 首帧之后再做不影响呈现的预热：解析平台表、补登上次被系统杀死的会话。
   unawaited(_warmUp());
@@ -280,7 +286,10 @@ class _RetroEngineAppState extends State<RetroEngineApp>
     // 自动同步的「仅前台」判定依赖这里；缺失时 isForeground 会恒为 true，
     // 后台启动的自动同步也会照常执行。
     SystemService.updateLifecycle(state);
-    _setHostForeground(state == AppLifecycleState.resumed);
+    // 判定逻辑见 [hostForegroundForState]：resumed 与 inactive 都算前台，
+    // 这样副屏获得焦点、主屏变为 inactive 时副屏视频不会被误判停播。
+    final foreground = hostForegroundForState(state);
+    _setHostForeground(foreground);
     switch (state) {
       case AppLifecycleState.resumed:
         // 从模拟器 / 系统设置页返回时，系统可能把状态栏和导航栏还原，重新全屏。
@@ -294,11 +303,21 @@ class _RetroEngineAppState extends State<RetroEngineApp>
         // 回到前台：补推未同步的改动，并拉取云端差异（其它设备可能改过设置）。
         unawaited(_syncWithCloud());
       case AppLifecycleState.inactive:
+        // 只是暂时失去焦点（典型：副屏 Activity 刚获得焦点、主屏仍可见），
+        // 不算退到后台，绝不能收副屏——否则拉起副屏的瞬间就会把它关掉。
+        unawaited(ProfileSyncService.instance.flush(reason: 'resume'));
       case AppLifecycleState.hidden:
       case AppLifecycleState.paused:
       case AppLifecycleState.detached:
         // 退到后台 / 退出前把待同步改动推上去，避免改动只留在这台设备。
         unawaited(ProfileSyncService.instance.flush(reason: 'resume'));
+        // 主屏真正退到后台（按 Home、切到其它 App、拉起模拟器等）：副屏 Activity
+        // 在另一块屏上不会自动 pause，会一直停在最后一帧的静止画面。这里主动收起
+        // 副屏，让那块屏回到安卓桌面 / 其它应用；主屏回到前台后由原生 onHostResume
+        // 自动恢复。判定与 [hostForegroundForState] 对齐，仅非前台时才收。
+        if (!foreground) {
+          unawaited(DualScreenService.instance.suspendForBackground());
+        }
     }
   }
 
@@ -432,36 +451,20 @@ class _RetroEngineAppState extends State<RetroEngineApp>
             ),
           );
         },
-        home: Shortcuts(
-          shortcuts: const <ShortcutActivator, Intent>{
-            SingleActivator(LogicalKeyboardKey.arrowUp): _MoveFocusIntent(
-              TraversalDirection.up,
-            ),
-            SingleActivator(LogicalKeyboardKey.arrowDown): _MoveFocusIntent(
-              TraversalDirection.down,
-            ),
-            SingleActivator(LogicalKeyboardKey.arrowLeft): _MoveFocusIntent(
-              TraversalDirection.left,
-            ),
-            SingleActivator(LogicalKeyboardKey.arrowRight): _MoveFocusIntent(
-              TraversalDirection.right,
-            ),
-          },
-          child: Actions(
-            actions: <Type, Action<Intent>>{
-              _MoveFocusIntent: _MoveFocusAction(),
-            },
-            child: FocusTraversalGroup(
-              child: Scaffold(
-                extendBody: true,
-                backgroundColor: AppTheme.background,
-                body: AppTheme.mainBackdrop(
-                  child: ValueListenableBuilder<bool>(
-                    valueListenable: AppTheme.scrapeRail,
-                    builder: (context, railEnabled, _) =>
-                        _buildHomeBody(context, railEnabled),
-                  ),
-                ),
+        // 方向键不在这里绑定：`GamepadNavigationHandler`（上面的 builder 里）
+        // 是方向键的唯一入口，键盘、手柄方向键、原生轴事件共用一套逻辑。
+        // 之前这里用 `Shortcuts(child: Actions(...))`，动作挂在 Shortcuts 的
+        // 子级上，而 `Shortcuts` 只会向上找 action —— 这层映射从来没生效过，
+        // 反而会让人误以为方向键已经有专门的处理器。
+        home: FocusTraversalGroup(
+          child: Scaffold(
+            extendBody: true,
+            backgroundColor: AppTheme.background,
+            body: AppTheme.mainBackdrop(
+              child: ValueListenableBuilder<bool>(
+                valueListenable: AppTheme.scrapeRail,
+                builder: (context, railEnabled, _) =>
+                    _buildHomeBody(context, railEnabled),
               ),
             ),
           ),

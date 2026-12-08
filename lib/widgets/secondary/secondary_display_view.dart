@@ -7,6 +7,9 @@ import '../../theme.dart';
 import '../decoded_file_image.dart';
 import '../video_preview.dart';
 
+/// 应用 Logo 资源（与主界面选项菜单、Android 启动图标同源）。
+const String _kAppIconAsset = 'img/RetroEngine.png';
+
 /// 副屏（第二块屏幕）的渲染界面。
 ///
 /// 该 Widget 同时被副屏引擎（`secondary_main.dart`）使用，
@@ -65,6 +68,8 @@ class SecondaryDisplayView extends StatelessWidget {
     switch (kind) {
       case SecondaryPanelKind.idle:
         return const _IdleBody();
+      case SecondaryPanelKind.brand:
+        return const _BrandBody();
       case SecondaryPanelKind.gameBrief:
         return SecondaryGameBrief(panel: current!);
       case SecondaryPanelKind.gameMedia:
@@ -90,31 +95,7 @@ class _SecondaryHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     return Row(
       children: <Widget>[
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-          decoration: BoxDecoration(
-            color: AppTheme.accent.withValues(alpha: 0.16),
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(color: AppTheme.accent.withValues(alpha: 0.35)),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              Icon(Icons.connected_tv, size: 13, color: AppTheme.accent),
-              const SizedBox(width: 5),
-              Text(
-                '副屏',
-                style: TextStyle(
-                  fontSize: 11,
-                  height: 1.1,
-                  fontWeight: FontWeight.w600,
-                  color: AppTheme.accent,
-                ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(width: 10),
+        // 副屏就是副屏，不再在左上角贴「副屏」胶囊标签。
         Expanded(
           child: Text(
             hint,
@@ -172,6 +153,61 @@ class _IdleBody extends StatelessWidget {
             style: TextStyle(
               fontSize: 12,
               height: 1.5,
+              color: AppTheme.textSecondary,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 主界面没有任何游戏卡片被焦点锁定时的品牌页：logo + 应用名居中。
+class _BrandBody extends StatelessWidget {
+  const _BrandBody();
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Container(
+            width: 96,
+            height: 96,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(24),
+              image: const DecorationImage(
+                image: AssetImage(_kAppIconAsset),
+                fit: BoxFit.cover,
+              ),
+              boxShadow: <BoxShadow>[
+                BoxShadow(
+                  color: AppTheme.accent.withValues(alpha: 0.28),
+                  blurRadius: 22,
+                  offset: const Offset(0, 10),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 18),
+          Text(
+            'RetroEngine',
+            style: TextStyle(
+              fontSize: 24,
+              height: 1.2,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.6,
+              color: AppTheme.textPrimary,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            '复古游戏库',
+            style: TextStyle(
+              fontSize: 12,
+              height: 1.4,
+              letterSpacing: 2,
               color: AppTheme.textSecondary,
             ),
           ),

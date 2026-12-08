@@ -16,6 +16,7 @@ class AppToast {
     String message, {
     IconData? icon,
     Color? color,
+    Duration duration = const Duration(seconds: 1),
   }) {
     final OverlayState overlay;
     try {
@@ -41,6 +42,7 @@ class AppToast {
         message: message,
         icon: icon ?? Icons.info_outline_rounded,
         color: color ?? AppTheme.accent,
+        duration: duration,
         onClosed: remove,
       ),
     );
@@ -59,12 +61,14 @@ class _ToastLayer extends StatefulWidget {
   final String message;
   final IconData icon;
   final Color color;
+  final Duration duration;
   final VoidCallback onClosed;
 
   const _ToastLayer({
     required this.message,
     required this.icon,
     required this.color,
+    required this.duration,
     required this.onClosed,
   });
 
@@ -87,7 +91,7 @@ class _ToastLayerState extends State<_ToastLayer>
     );
     _controller.forward().whenComplete(() {
       if (!mounted || _closing) return;
-      _timer = Timer(const Duration(seconds: 1), _close);
+      _timer = Timer(widget.duration, _close);
     });
   }
 

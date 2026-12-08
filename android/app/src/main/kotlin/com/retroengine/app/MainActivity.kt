@@ -19,11 +19,16 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.os.Process
 import android.os.StrictMode
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Base64
+import android.util.Log
+import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
@@ -33,11 +38,13 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.android.FlutterView
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
     companion object {
@@ -51,10 +58,22 @@ class MainActivity : FlutterActivity() {
         private const val SYNC_NOTIFICATION_ID = 1001
         private const val RETROARCH_ACTIVITY =
             "com.retroarch.browser.retroactivity.RetroActivityFuture"
+
+        /** 已安装应用列表的缓存有效期：图标编码很贵，短时间内重复查询直接复用。 */
+        private const val APPS_CACHE_TTL_MS = 60_000L
     }
 
     /** 双屏异显桥接（副屏 Activity + 第二个 Flutter 引擎）。 */
     private var dualScreenBridge: DualScreenBridge? = null
+
+    /** 手柄「轴」形式的方向输入桥接（十字键被报成 hat / 摇杆轴时）。 */
+    private var gamepadAxisBridge: GamepadAxisBridge? = null
+
+    /** 应用列表查询放到后台线程，避免解码上百个图标时阻塞输入分发（ANR）。 */
+    private val appsExecutor = Executors.newSingleThreadExecutor()
+    private val uiHandler = Handler(Looper.getMainLooper())
+    private var appsCache: List<Map<String, String?>>? = null
+    private var appsCacheAt = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -71,6 +90,9 @@ class MainActivity : FlutterActivity() {
         // 副屏 Activity 可能已被系统回收（例如内存紧张时），
         // 回到前台时补展示一次，否则用户会以为双屏功能失效了。
         dualScreenBridge?.onHostResume()
+        // 副屏窗口拉起时会拿走系统输入焦点，手柄按键随之被投递到副屏，
+        // 主屏就完全收不到按键（见 restoreInputFocus）。回到前台后立刻抢回来。
+        restoreInputFocus()
     }
 
     override fun onPause() {
@@ -81,8 +103,12 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        gamepadAxisBridge?.dispose()
+        gamepadAxisBridge = null
         dualScreenBridge?.dispose()
         dualScreenBridge = null
+        // 后台图标线程随 Activity 一起收摊，避免进程存活期间留着空转线程。
+        runCatching { appsExecutor.shutdownNow() }
         super.onDestroy()
     }
 
@@ -98,7 +124,165 @@ class MainActivity : FlutterActivity() {
         if (hasFocus) {
             hideSystemBars()
             suppressSystemFocusHighlight()
+            restoreInputFocus()
         }
+    }
+
+    /**
+     * 手柄按键统一走「先窗口默认分发，再显式投给 FlutterView」两条路。
+     *
+     * 冷启动 / 从后台回来时，窗口里可能没有任何视图持有焦点（副屏 Activity
+     * 拿走了焦点，或焦点还没落到 [FlutterView] 上）。此时
+     * [android.view.Window.dispatchKeyEvent] 找不到投递目标，直接返回 false，
+     * 按键就被系统丢掉了——方向键尤其明显，因为没被消费的 DPAD 还会触发
+     * Android 自己的焦点搜索，看起来就是「只有上下左右失灵，摸一下屏幕才好」。
+     *
+     * 所以默认分发失败时再补一次直投：能到 [FlutterView] 的按键一律照常进引擎，
+     * 返回键 / 音量键等系统键不在此列，保持原来的系统行为。
+     */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        // 有手柄把同一次操作同时报成「按键 + 轴」，记下按键时间让轴那条路让开。
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            gamepadAxisBridge?.noteKeyEvent(event.keyCode)
+        }
+        if (super.dispatchKeyEvent(event)) return true
+        if (!isGamepadKey(event.keyCode)) return false
+        return deliverKeyToMain(event)
+    }
+
+    /**
+     * 手柄把十字键报成轴（`AXIS_HAT_X` / `AXIS_HAT_Y`，或混在左摇杆上）时，
+     * 事件只会出现在这里，永远不会变成 KeyEvent —— 这正是「A / B / X / Y 都能用，
+     * 方向键却一点反应都没有」的根因。读轴、判方向、做边沿检测后交给 Flutter。
+     */
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        gamepadAxisBridge?.handleMotionEvent(event)
+        // 抖动手臂 / 摇杆回弹之类的读数照旧交给系统，不阻断原有链路。
+        return super.dispatchGenericMotionEvent(event)
+    }
+
+    /** 属于手柄 / 方向键的按键码：这些键必须保证能进 Flutter。 */
+    private fun isGamepadKey(keyCode: Int): Boolean = when (keyCode) {
+        KeyEvent.KEYCODE_DPAD_UP,
+        KeyEvent.KEYCODE_DPAD_DOWN,
+        KeyEvent.KEYCODE_DPAD_LEFT,
+        KeyEvent.KEYCODE_DPAD_RIGHT,
+        KeyEvent.KEYCODE_DPAD_CENTER,
+        KeyEvent.KEYCODE_ENTER,
+        KeyEvent.KEYCODE_ESCAPE,
+        KeyEvent.KEYCODE_BUTTON_A,
+        KeyEvent.KEYCODE_BUTTON_B,
+        KeyEvent.KEYCODE_BUTTON_X,
+        KeyEvent.KEYCODE_BUTTON_Y,
+        KeyEvent.KEYCODE_BUTTON_L1,
+        KeyEvent.KEYCODE_BUTTON_R1,
+        KeyEvent.KEYCODE_BUTTON_L2,
+        KeyEvent.KEYCODE_BUTTON_R2,
+        KeyEvent.KEYCODE_BUTTON_START,
+        KeyEvent.KEYCODE_BUTTON_SELECT,
+        KeyEvent.KEYCODE_BUTTON_MODE,
+        KeyEvent.KEYCODE_BUTTON_THUMBL,
+        KeyEvent.KEYCODE_BUTTON_THUMBR -> true
+
+        else -> false
+    }
+
+    /**
+     * 把一条按键事件直接投给主屏的 [FlutterView]（副屏收到手柄按键时转投回来用）。
+     *
+     * 双屏掌机会按「屏幕」投递按键：拉起副屏后系统焦点落在副屏窗口上，主屏
+     * 即使仍然可见也收不到按键。副屏在 `dispatchKeyEvent` 里把事件转投到这里，
+     * 主引擎的按键管线就能照常工作，用户不需要先点一下屏幕。
+     *
+     * 这里刻意直接调用 [FlutterView.dispatchKeyEvent]，而不是
+     * `decorView.dispatchKeyEvent`：后者会先找窗口内「当前持焦视图」，主窗口
+     * 焦点丢失时（从模拟器返回、刚拉起副屏）按键会落到 Activity 的默认处理上，
+     * 根本到不了 Flutter。直接交给视图则始终走引擎的键盘通道。
+     */
+    internal fun deliverKeyToMain(event: KeyEvent): Boolean {
+        return try {
+            val decor = window.decorView
+            val view = findFlutterView(decor)
+            if (view != null) {
+                view.dispatchKeyEvent(event)
+            } else {
+                decor.dispatchKeyEvent(event)
+            }
+        } catch (e: Exception) {
+            Log.w("MainActivity", "转投按键失败", e)
+            false
+        }
+    }
+
+    /**
+     * 把一条轴事件转投给手柄轴桥接（副屏收到摇杆 / hat 轴时用）。
+     *
+     * 与 [deliverKeyToMain] 同理：系统把手柄事件按「聚焦屏幕」投递，拉起副屏后
+     * `AXIS_HAT_X/Y`、摇杆这类只产生 MotionEvent 的输入会全部落到副屏窗口上。
+     * 副屏把它转投回来，主屏的 [GamepadAxisBridge] 才能照常把它翻译成方向键。
+     */
+    internal fun deliverMotionToMain(event: MotionEvent): Boolean {
+        return try {
+            gamepadAxisBridge?.handleMotionEvent(event) ?: false
+        } catch (e: Exception) {
+            Log.w("MainActivity", "转投轴事件失败", e)
+            false
+        }
+    }
+
+    /**
+     * 「连按两次 B 退出应用」的落地：结束任务栈（副屏在此之前已经关掉）。
+     *
+     * 不能用 Dart 侧的 `SystemNavigator.pop()` 收尾：副屏是独立任务里的另一个
+     * Activity，只 finish 主界面的话下屏仍会留在屏幕上，看起来像「退不出去」。
+     */
+    internal fun finishApp() {
+        runCatching { finishAndRemoveTask() }
+            .onFailure {
+                Log.w("MainActivity", "finishAndRemoveTask 失败，退回 finish()", it)
+                finish()
+            }
+    }
+
+    /**
+     * 把窗口输入焦点交还 [io.flutter.embedding.android.FlutterView]。
+     *
+     * Android 只把按键事件投递给「当前窗口内持有焦点的视图」。以下两种场景里
+     * 主窗口可能没有任何视图持有焦点：
+     *
+     * 1. 冷启动时副屏 Activity 被拉起，输入焦点整体转移到副屏窗口；
+     * 2. 从模拟器 / 系统设置等其它应用返回，窗口重新可见但焦点没有恢复。
+     *
+     * 此时手柄按键会被系统直接丢弃，表现为「手柄完全失灵，点一下屏幕才恢复」——
+     * 触摸会让 `focusableInTouchMode` 的 FlutterView 重新拿到焦点。这里在窗口
+     * 获得焦点的时机主动补一次 `requestFocus()`，不必再等用户摸屏。
+     */
+    internal fun restoreInputFocus() {
+        val decor = window.decorView
+        decor.post {
+            try {
+                val view = findFlutterView(decor)
+                if (view != null && decor.isAttachedToWindow) {
+                    if (!view.hasFocus()) view.requestFocus()
+                } else if (!decor.hasFocus()) {
+                    // FlutterView 还没挂上（首帧之前），交给装饰视图兜底。
+                    decor.requestFocus()
+                }
+            } catch (e: Exception) {
+                // 窗口尚未就绪时忽略，下一次焦点变化 / onResume 会重试。
+            }
+        }
+    }
+
+    /** 在视图树里找到承载 Flutter 渲染的 [FlutterView]（FlutterActivity 已不暴露该成员）。 */
+    private fun findFlutterView(view: View): FlutterView? {
+        if (view is FlutterView) return view
+        if (view is ViewGroup) {
+            for (index in 0 until view.childCount) {
+                findFlutterView(view.getChildAt(index))?.let { return it }
+            }
+        }
+        return null
     }
 
     /**
@@ -175,6 +359,8 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         dualScreenBridge?.dispose()
         dualScreenBridge = DualScreenBridge(this, flutterEngine).also { it.attach() }
+        gamepadAxisBridge?.dispose()
+        gamepadAxisBridge = GamepadAxisBridge(flutterEngine.dartExecutor.binaryMessenger)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -224,20 +410,17 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "listApps" -> {
-                        try {
-                            // Dart 侧只给「预置模拟器包名」请求图标，避免把上百个
-                            // 应用的图标全部编码进通道拖慢首次加载。
-                            val icons = (call.argument<List<*>>("icons"))
-                                ?.filterIsInstance<String>()
-                                ?.toSet()
-                                ?: emptySet()
-                            // 主页「已安装应用」分类需要全部图标；直接落盘返回路径，
-                            // 避免上百张图以 Base64 走通道。
-                            val allIcons = call.argument<Boolean>("allIcons") ?: false
-                            result.success(listLaunchableApps(icons, allIcons))
-                        } catch (e: Exception) {
-                            result.error("list_failed", e.message, null)
-                        }
+                        // Dart 侧只给「预置模拟器包名」请求图标，避免把上百个
+                        // 应用的图标全部编码进通道拖慢首次加载。
+                        val icons = (call.argument<List<*>>("icons"))
+                            ?.filterIsInstance<String>()
+                            ?.toSet()
+                            ?: emptySet()
+                        // 主页「已安装应用」分类需要全部图标；直接落盘返回路径，
+                        // 避免上百张图以 Base64 走通道。
+                        val allIcons = call.argument<Boolean>("allIcons") ?: false
+                        val refresh = call.argument<Boolean>("refresh") ?: false
+                        loadAppsAsync(icons, allIcons, refresh, result)
                     }
                     // 单个应用的安装信息（图标 + 版本），用于模拟器管理页刷新。
                     "packageInfo" -> {
@@ -419,6 +602,56 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    /**
+     * 在后台线程读取「已安装应用」列表，并在主线程回传结果。
+     *
+     * 这一步要遍历上百个应用、解码图标再编码成 PNG，一旦跑在主线程上就会
+     * 把输入事件的分发一起堵住，系统于是弹出「应用无反应」（ANR）。改成
+     * 后台线程 + 一分钟缓存后，启动阶段的主线程只做一次方法调用投递。
+     */
+    private fun loadAppsAsync(
+        iconPackages: Set<String>,
+        allIcons: Boolean,
+        refresh: Boolean,
+        result: MethodChannel.Result
+    ) {
+        // 只有「全部图标」这一种查询可以走缓存：另一条路径是给预置模拟器
+        // 查 Base64 图标，字段不同，不能被同一份缓存串味。
+        if (allIcons) {
+            val cached = appsCache
+            if (!refresh && cached != null &&
+                SystemClock.elapsedRealtime() - appsCacheAt < APPS_CACHE_TTL_MS
+            ) {
+                result.success(cached)
+                return
+            }
+        }
+        appsExecutor.execute {
+            val value: List<Map<String, String?>>? = try {
+                listLaunchableApps(iconPackages, allIcons)
+            } catch (error: Exception) {
+                Log.e("MainActivity", "读取已安装应用失败", error)
+                null
+            }
+            uiHandler.post {
+                try {
+                    if (value == null) {
+                        result.error("list_failed", "读取已安装应用失败", null)
+                    } else {
+                        if (allIcons) {
+                            appsCache = value
+                            appsCacheAt = SystemClock.elapsedRealtime()
+                        }
+                        result.success(value)
+                    }
+                } catch (error: Exception) {
+                    // 引擎 / 通道已销毁（页面退出、进程重启）：丢弃结果即可。
+                    Log.w("MainActivity", "应用列表回传失败", error)
+                }
+            }
+        }
+    }
+
     private fun listLaunchableApps(
         iconPackages: Set<String>,
         allIcons: Boolean = false
@@ -438,7 +671,11 @@ class MainActivity : FlutterActivity() {
                 pkg
             }
             val version = packageVersion(pkg)
-            val drawable = if (allIcons || iconPackages.contains(pkg)) {
+            // 走磁盘图标缓存的分支先探一次，命中就不必 loadIcon。
+            val cachedPath = if (allIcons) iconCachePath(pkg) else null
+            val drawable = if (cachedPath != null) {
+                null
+            } else if (allIcons || iconPackages.contains(pkg)) {
                 try {
                     info.loadIcon(pm)
                 } catch (e: Exception) {
@@ -448,7 +685,7 @@ class MainActivity : FlutterActivity() {
                 null
             }
             val icon = if (!allIcons) iconBase64(drawable) else null
-            val iconPath = if (allIcons) iconFile(pkg, drawable) else null
+            val iconPath = if (!allIcons) null else (cachedPath ?: iconFile(pkg, drawable))
             apps[pkg] = mapOf(
                 "package" to pkg,
                 "label" to label,
@@ -531,7 +768,20 @@ class MainActivity : FlutterActivity() {
      *
      * 同名文件已存在时直接复用：图标不会每次进主页都重新编码。
      */
+    /** 已落盘的图标路径；没写过或文件为空时返回 null。 */
+    private fun iconCachePath(pkg: String): String? {
+        return try {
+            val safeName = pkg.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            val file = File(File(cacheDir, "app_icons"), "$safeName.png")
+            if (file.isFile && file.length() > 0L) file.absolutePath else null
+        } catch (e: Exception) {
+            null
+        }
+    }
+
     private fun iconFile(pkg: String, drawable: Drawable?, size: Int = 144): String? {
+        // 先看磁盘缓存：命中时不必再解码 Drawable（loadIcon 才是大头）。
+        iconCachePath(pkg)?.let { return it }
         if (drawable == null) return null
         return try {
             val dir = File(cacheDir, "app_icons").apply { mkdirs() }

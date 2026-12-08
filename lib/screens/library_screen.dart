@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -23,8 +24,10 @@ import '../theme.dart';
 import '../widgets/a11y.dart';
 import '../widgets/app_error_view.dart';
 import '../widgets/app_toast.dart';
+import '../widgets/gamepad_navigation.dart';
 import '../widgets/log_viewer.dart';
 import '../widgets/library/game_card.dart';
+import '../widgets/library/grid_focus_policy.dart';
 import '../widgets/library_carousel.dart';
 import '../widgets/library_skeleton.dart';
 import '../widgets/permission_dialog.dart';
@@ -132,6 +135,15 @@ class _LibraryScreenState extends State<LibraryScreen>
 
   /// 平台标签的定位键，用于切换平台后把选中标签滚动到可视区域中央。
   List<GlobalKey> _tabKeys = <GlobalKey>[];
+
+  /// 分类标签（最近游玩 / 收藏 / 应用）的定位键。
+  ///
+  /// 标签条里分类标签排在平台标签前面，只给平台标签建键的话，从最后一个
+  /// 平台向前绕回分类标签时找不到落点，标签条就不会跟着滚过去（肉眼看
+  /// 是「标签条没跟到选中的那个」）。
+  final GlobalKey _recentTabKey = GlobalKey(debugLabel: 'tab-recent');
+  final GlobalKey _favoriteTabKey = GlobalKey(debugLabel: 'tab-favorite');
+  final GlobalKey _appsTabKey = GlobalKey(debugLabel: 'tab-apps');
 
   /// 各游戏的累计游玩统计（gameKey -> PlayStats），用于卡片角标展示。
   ///
@@ -244,6 +256,29 @@ class _LibraryScreenState extends State<LibraryScreen>
   /// 落在筛选上，按 ← 是搜索、按 → 是切换视图，顶栏所有按钮都能碰到。
   final FocusNode _toolbarFocus = FocusNode(debugLabel: 'toolbar-entry');
 
+  /// 视图切换按钮的焦点节点。
+  ///
+  /// 必须显式持有：切换布局会让整个内容区重建，如果按钮用自动生成的节点，
+  /// 重建后焦点会掉回路由作用域，手柄就「按一下 A 之后方向键全失灵」。
+  /// 保持同一个节点，切换后焦点仍停在按钮上，← / ↓ 能继续走回内容区。
+  final FocusNode _viewModeFocus = FocusNode(debugLabel: 'view-mode');
+
+  /// 是否已排入「把焦点交给内容区第一款游戏」的帧尾任务。
+  ///
+  /// 只是在 build 里排队一次，避免每帧重复调度。
+  bool _cardFocusScheduled = false;
+
+  /// 主界面「连按两次 B 退出」：第一次按下后置位，超时自动复位。
+  bool _exitArmed = false;
+  Timer? _exitTimer;
+
+  /// 常驻选项栏的第一项：按 START 时焦点落到这里。
+  final FocusNode _railFocus = FocusNode(debugLabel: 'side-menu-rail-first');
+
+  /// 进入常驻选项栏之前持有焦点的那张卡片：按 B 时原样还回去，
+  /// 免得「START → B」把选中的游戏跳回列表第一张。
+  FocusNode? _lastCardNode;
+
   @override
   void initState() {
     super.initState();
@@ -263,6 +298,41 @@ class _LibraryScreenState extends State<LibraryScreen>
     // 主界面是副屏的默认内容来源：先接管内容权，焦点卡片变化时再推送。
     DualScreenService.instance.claim(this, null);
     _load();
+    // 启动时库页要等「存储权限检查」结束才挂载，那时路由作用域早已拿走焦点，
+    // FocusScope 的 autofocus 不会再生效：表现就是启动后手柄完全没反应，
+    // 必须先点一下屏幕。这里在首帧后主动把焦点收进库页。
+    _restoreGamepadFocus();
+    // 十字键被手柄报成轴（AXIS_HAT_X/Y）时没有任何 KeyEvent，页面里的
+    // 方向键语义收不到，只能通过这个钩子接住。见 [GamepadDirectionHooks]。
+    GamepadDirectionHooks.add(_handleAxisDirection);
+  }
+
+  /// 把输入焦点收回库页作用域。
+  ///
+  /// 冷启动、从详情页 / 设置页返回、从模拟器或其它应用回到前台时，焦点都可能
+  /// 落在路由作用域上。此时按键事件只会被系统 Shortcuts 当成作用域遍历，
+  /// 页面的 [_handleGamepadKey] 根本收不到，用户看到的就是「手柄失灵，点一下
+  /// 屏幕才恢复」。统一用这个方法在首帧后补一次焦点。
+  ///
+  /// 帧尾补一次、返回动画结束后再补一次：从详情页 pop 回来时，本页的
+  /// `isCurrent` 在转场结束前可能仍是 false，只有帧尾这一次尝试会落空，
+  /// 于是「回到主界面后方向键又失灵、副屏也停在品牌页」。
+  void _restoreGamepadFocus() {
+    WidgetsBinding.instance.addPostFrameCallback((_) => _claimGamepadFocus());
+    Timer(const Duration(milliseconds: 320), _claimGamepadFocus);
+  }
+
+  /// [_restoreGamepadFocus] 的单次尝试：幂等，已经持焦时什么都不做。
+  void _claimGamepadFocus() {
+    if (!mounted) return;
+    if (!(ModalRoute.of(context)?.isCurrent ?? true)) return;
+    if (!_gamepadFocus.hasFocus) {
+      _gamepadFocus.requestFocus();
+      _scheduleInitialCardFocus();
+    }
+    // 焦点变化后再按「此刻停在哪儿」投放一次副屏内容：焦点已经落回某张
+    // 卡片时，副屏立刻显示它的简介与视频，而不是停在品牌页。
+    _restoreSecondary();
   }
 
   /// 本页重新成为栈顶可见路由（例如从设置页返回）时重读界面偏好。
@@ -286,6 +356,8 @@ class _LibraryScreenState extends State<LibraryScreen>
     _refreshIfAccessible();
     // 从详情页 / 设置页返回：重新接管副屏，恢复焦点游戏的简介与视频。
     _restoreSecondary();
+    // 从其它页面返回后重新把焦点收回库页。
+    _restoreGamepadFocus();
   }
 
   /// 读取手柄映射（设置页可重新绑定，保存后立即生效）。
@@ -465,6 +537,13 @@ class _LibraryScreenState extends State<LibraryScreen>
     // 两种视图的副屏策略不同（轮播不自动投放居中卡片），切换后立刻同步，
     // 免得上一种视图的内容和视频继续留在副屏上。
     _restoreSecondary();
+    // 按 A 切换后焦点还停在切换按钮上，旧卡片也随旧视图一起销毁了。先退出
+    // 按钮，帧尾再交给新视图的第一款游戏：一次按键切完就能继续用方向键选
+    // 游戏，不必再按 ↑ 或摸一下屏幕。触摸点击不抢焦点。
+    if (_viewModeFocus.hasFocus) {
+      _gamepadFocus.requestFocus();
+      _scheduleInitialCardFocus();
+    }
     await PreferencesService.setLibraryViewMode(mode);
   }
 
@@ -744,14 +823,29 @@ class _LibraryScreenState extends State<LibraryScreen>
 
   Widget _filterButton() {
     return _toolbarIcon(
-      // ↑ 从内容区跳到顶栏时的落点。选它而不是最右侧的「切换视图」，
-      // 是因为 PopupMenuButton 不接受 focusNode；落在筛选上，按 ← 是搜索、
-      // 按 → 是切换视图，顶栏三个按钮都能走到。
+      // ↑ 从内容区跳到顶栏时的落点。落在筛选上，按 ← 是搜索、
+      // 按 → 是视图切换，顶栏三个按钮都能走到。
       focusNode: _toolbarFocus,
       icon: Icons.filter_alt_outlined,
       tooltip: _filter.isActive ? '筛选（${_filter.activeCount} 项生效）' : '筛选',
       badge: _filter.activeCount,
       onTap: _openFilterSheet,
+    );
+  }
+
+  /// 视图切换按钮：手柄按一次 A 就直接换布局。
+  ///
+  /// 早期用 PopupMenuButton，手柄得先按 A 打开菜单、再按一次 A 选中，
+  /// 而且菜单关闭后焦点会掉回路由作用域（方向键随即失灵）。改成一个普通
+  /// 按钮后，一次按键完成切换，焦点也留在同一个节点上。
+  Widget _viewModeButton() {
+    final carousel = _viewMode == 'carousel';
+    return _toolbarIcon(
+      icon: _viewModeIcon,
+      tooltip: carousel ? '切换为网格视图' : '切换为轮播图视图',
+      active: carousel,
+      focusNode: _viewModeFocus,
+      onTap: () => _setViewMode(carousel ? 'grid' : 'carousel'),
     );
   }
 
@@ -1029,6 +1123,7 @@ class _LibraryScreenState extends State<LibraryScreen>
 
   @override
   void dispose() {
+    GamepadDirectionHooks.remove(_handleAxisDirection);
     WidgetsBinding.instance.removeObserver(this);
     DualScreenService.instance.release(this);
     PlaytimeService.instance.removeListener(_loadStats);
@@ -1038,8 +1133,11 @@ class _LibraryScreenState extends State<LibraryScreen>
     AppTheme.carouselBackdropFollow.removeListener(_scheduleBackdropSync);
     // 离开主界面时把轮播同人图背景收回去，避免影响其他页面。
     AppTheme.carouselBackdrop.value = null;
+    _exitTimer?.cancel();
     _gamepadFocus.dispose();
     _toolbarFocus.dispose();
+    _viewModeFocus.dispose();
+    _railFocus.dispose();
     super.dispose();
   }
 
@@ -1060,6 +1158,10 @@ class _LibraryScreenState extends State<LibraryScreen>
 
     // 先用用户自定义映射判定，再回落键盘别名（Enter / Esc / Q / E / `/`）。
     final action = _bindings.actionOf(key);
+    // 除 B / Esc 之外的任何按键都会打断「连按两次 B 退出」的预备状态。
+    if (action != GamepadAction.back && key != LogicalKeyboardKey.escape) {
+      _disarmExit();
+    }
     switch (action) {
       case GamepadAction.open:
         return _openFocusedGame();
@@ -1071,42 +1173,41 @@ class _LibraryScreenState extends State<LibraryScreen>
       case GamepadAction.prevGame:
         // 焦点停在顶栏按钮 / 标签上时，左右键先交给焦点遍历（在按钮之间
         // 移动），否则用户一旦走进工具栏就再也横移不了，只能靠 B 退回。
-        if (_focusOnChrome) return KeyEventResult.ignored;
-        return _stepGame(-1);
+        return _handleDirection(TraversalDirection.left)
+            ? KeyEventResult.handled
+            : KeyEventResult.ignored;
       case GamepadAction.nextGame:
-        if (_focusOnChrome) return KeyEventResult.ignored;
-        return _stepGame(1);
+        return _handleDirection(TraversalDirection.right)
+            ? KeyEventResult.handled
+            : KeyEventResult.ignored;
       // L / R 走的是「顶部标签条」的顺序：最近游玩 → 收藏 → 已安装应用 →
       // 各平台。以前直接按平台取模，导致这两个键永远到不了分类标签。
       case GamepadAction.prevPlatform:
-        _switchTab(-1);
+        _switchTab(-1, refocus: true);
         return KeyEventResult.handled;
       case GamepadAction.nextPlatform:
-        _switchTab(1);
+        _switchTab(1, refocus: true);
         return KeyEventResult.handled;
       case GamepadAction.menu:
+        // 选项栏已经常驻在左侧：START 只把焦点送进去，不再弹一次同样的菜单。
+        if (_pinnedMenu) {
+          _focusPinnedMenu();
+          return KeyEventResult.handled;
+        }
         _openSideMenu();
         return KeyEventResult.handled;
       case null:
         break;
     }
 
-    // ↑：内容区走到最上面后继续按，把焦点交给顶栏（搜索 / 筛选 / 视图切换）。
-    // 页面作用域只包 body，默认遍历看不到顶栏，不显式跳一下的话
-    // 手柄永远进不了顶栏——这正是「选不到视图切换和筛选」的原因。
-    if (key == LogicalKeyboardKey.arrowUp) {
-      final primary = FocusManager.instance.primaryFocus;
-      if (primary == null) return KeyEventResult.ignored;
-      // 先让默认遍历在内容区内部往上走（网格的上一行、标签条）。
-      if (!identical(primary, _gamepadFocus) &&
-          primary.focusInDirection(TraversalDirection.up)) {
-        return KeyEventResult.handled;
-      }
-      if (_toolbarFocus.context == null) return KeyEventResult.ignored;
-      _toolbarFocus.requestFocus();
-      return KeyEventResult.handled;
+    // 方向键（含用户把其它键重绑成方向的情况）：与原生「轴」输入共用同一套
+    // 语义，见 [_handleDirection]。
+    final direction = _directionOf(key);
+    if (direction != null) {
+      return _handleDirection(direction)
+          ? KeyEventResult.handled
+          : KeyEventResult.ignored;
     }
-
     if (key == LogicalKeyboardKey.enter) {
       // Enter 也是卡片 / 按钮的默认激活键：子级持有焦点时交给它自己处理。
       if (_childHasFocus) return KeyEventResult.ignored;
@@ -1128,6 +1229,107 @@ class _LibraryScreenState extends State<LibraryScreen>
     return KeyEventResult.ignored;
   }
 
+  /// 把焦点落到内容区的第一个条目（轮播优先），返回是否已接管这次方向键。
+  ///
+  /// 内容区「没有任何控件被选中」时（刚启动、刚返回、卡片节点被重建、路由
+  /// 作用域持焦），方向键的语义是空的：↑ 会被顶栏接走、←/→ 在空选区里空转，
+  /// 用户看到的就是「上下左右完全没反应」。所以进到这个状态先补一次焦点，
+  /// 而不是依赖 `nextFocus()`——后者在焦点本来就停在作用域上时可能退化成
+  /// 「聚焦作用域自己」，同样看着像没反应。
+  bool _focusFirstInContent() {
+    if (!mounted) return false;
+    // 轮播自己持有一个可聚焦节点（debugLabel 为 `carousel`），它同样是本页
+    // 作用域的遍历后代，所以网格 / 轮播两种视图用同一条路径就能落到正确落点。
+    if (focusFirstControlIn(_gamepadFocus)) return true;
+    if (!_gamepadFocus.hasFocus) {
+      _gamepadFocus.requestFocus();
+    }
+    return false;
+  }
+
+  /// 方向键语义，键盘方向键 / 手柄十字键 / 原生「轴」事件共用。
+  ///
+  /// 返回 true 表示已消费：←/→ 切换游戏、↑ 在内容区走到头后交给顶栏。
+  /// 返回 false 时事件继续冒泡，由 [moveFocusInDirection] 做默认遍历。
+  bool _handleDirection(TraversalDirection direction) {
+    // 内容区还没有选中项：先用这一下方向键把焦点补进内容区，避免「按了没反应」。
+    if (FocusManager.instance.primaryFocus is FocusScopeNode) {
+      final focused = _focusFirstInContent();
+      // 轮播视图没有「逐张可停留的卡片焦点」：只补焦点不翻页的话，焦点落到轮播
+      // 节点上、画面仍停在第一张，用户会觉得左右键完全没反应（正是「打开 app 后
+      // 轮播左右键切不了卡」的现象）。所以轮播模式下，这一下方向键在补完焦点后
+      // 直接翻一页；网格模式保持「先选中第一张」不变。
+      if (focused &&
+          _canUseCarousel &&
+          (direction == TraversalDirection.left ||
+              direction == TraversalDirection.right)) {
+        _stepGame(direction == TraversalDirection.left ? -1 : 1);
+      }
+      return focused;
+    }
+    switch (direction) {
+      case TraversalDirection.left:
+      case TraversalDirection.right:
+        final delta = direction == TraversalDirection.left ? -1 : 1;
+        // 轮播没有「逐张可停留的卡片焦点」，居中页本身就是选中项：
+        // 只要轮播可用就直接翻页，不再要求焦点恰好落在轮播节点上。
+        //
+        // 之前这里先看 `_focusOnChrome`：换平台时轮播会随 key 重建，旧焦点
+        // 节点随组件销毁、焦点掉回页面作用域或干脆停在一个已失效的节点上，
+        // 于是左右键被当成「在按钮之间横移」，看起来就是「切不了上一款 /
+        // 下一款」——必须先切一次网格视图（那里会显式补焦点）才恢复。
+        if (_canUseCarousel && _carouselController.isAttached) {
+          // 焦点确实停在顶栏 / 侧栏按钮上时，仍先让它在按钮间移动；
+          // 移动不了（走到头）就落回内容区翻页，保证这次按键不会凭空消失。
+          final primary = FocusManager.instance.primaryFocus;
+          if (_isChromeNode(primary)) {
+            if (primary!.focusInDirection(direction)) return true;
+            _focusFirstInContent();
+          }
+          return _stepGame(delta) == KeyEventResult.handled;
+        }
+        // 网格视图：焦点停在顶栏按钮 / 标签 / 侧栏上时，左右键交给焦点遍历，
+        // 否则用户一旦走进工具栏就再也横移不了。
+        if (_focusOnChrome) return false;
+        return _stepGame(delta) == KeyEventResult.handled;
+      case TraversalDirection.up:
+        // ↑：内容区走到最上面后继续按，把焦点交给顶栏（搜索 / 筛选 / 视图切换）。
+        // 页面作用域只包 body，默认遍历看不到顶栏，不显式跳一下的话
+        // 手柄永远进不了顶栏——这正是「选不到视图切换和筛选」的原因。
+        final primary = FocusManager.instance.primaryFocus;
+        if (primary == null) return false;
+        // 先让默认遍历在内容区内部往上走（网格的上一行、标签条）。
+        if (!identical(primary, _gamepadFocus) &&
+            primary.focusInDirection(TraversalDirection.up)) {
+          return true;
+        }
+        if (_toolbarFocus.context == null) return false;
+        _toolbarFocus.requestFocus();
+        return true;
+      case TraversalDirection.down:
+        return false;
+    }
+  }
+
+  /// 上下左右四个方向键（手柄方向键与键盘方向键是同一组逻辑键）。
+  static TraversalDirection? _directionOf(LogicalKeyboardKey key) {
+    if (key == LogicalKeyboardKey.arrowUp) return TraversalDirection.up;
+    if (key == LogicalKeyboardKey.arrowDown) return TraversalDirection.down;
+    if (key == LogicalKeyboardKey.arrowLeft) return TraversalDirection.left;
+    if (key == LogicalKeyboardKey.arrowRight) return TraversalDirection.right;
+    return null;
+  }
+
+  /// 原生「轴」方向（十字键被报成 hat 的手柄）：没有 KeyEvent，只能从这里进来。
+  ///
+  /// 只在库页处于栈顶时消费，被设置页 / 对话框盖住时把方向留给它们。
+  bool _handleAxisDirection(TraversalDirection direction) {
+    if (!mounted) return false;
+    final route = ModalRoute.of(context);
+    if (route != null && !route.isCurrent) return false;
+    return _handleDirection(direction);
+  }
+
   /// 焦点是否停在「页面控件」上（顶栏的搜索 / 筛选 / 视图切换、标签条、
   /// 侧栏菜单……）。
   ///
@@ -1136,10 +1338,37 @@ class _LibraryScreenState extends State<LibraryScreen>
   bool get _focusOnChrome {
     final primary = FocusManager.instance.primaryFocus;
     if (primary == null) return false;
-    if (identical(primary, _gamepadFocus)) return false;
+    // 作用域持焦（内容区还没有任何控件被选中）不算「停在 chrome 上」，
+    // 否则左右键会被直接让给默认遍历，在空的内容区里什么也移动不了。
+    if (primary is FocusScopeNode) return false;
     if (primary.debugLabel == 'carousel') return false;
     if (_focusedEntry != null) return false;
     return true;
+  }
+
+  /// 焦点是否真的停在顶栏 / 侧栏的按钮上（只认内容区作用域之外的节点）。
+  ///
+  /// 比 [_focusOnChrome] 更严格：换平台 / 分类时视图整块重建，焦点可能短暂
+  /// 停在一个已被销毁、父链为空的旧节点上。那种节点既不是 chrome、也不在
+  /// 内容区作用域里，[_focusOnChrome] 会把它当 chrome，于是左右键被让给焦点
+  /// 遍历，结果什么都不会发生——「轮播里左右键切不了游戏」。
+  bool _isChromeNode(FocusNode? node) {
+    if (node == null || node is FocusScopeNode) return false;
+    if (node.debugLabel == 'carousel') return false;
+    if (node == _toolbarFocus || node == _viewModeFocus || node == _railFocus) {
+      return true;
+    }
+    for (var cursor = node.parent; cursor != null; cursor = cursor.parent) {
+      if (identical(cursor, _gamepadFocus)) return false;
+      if (identical(cursor, _toolbarFocus) ||
+          identical(cursor, _viewModeFocus) ||
+          identical(cursor, _railFocus)) {
+        return true;
+      }
+    }
+    // 父链断掉（节点已销毁 / 从未挂上焦点树）：按内容区处理，
+    // 交给翻页逻辑，而不是让这次按键消失。
+    return node.parent != null;
   }
 
   /// A / Enter：打开当前焦点卡片、轮播居中页，或当前视图的第一款游戏。
@@ -1173,13 +1402,113 @@ class _LibraryScreenState extends State<LibraryScreen>
       setState(() => _filter = const GameQueryFilter());
       return KeyEventResult.handled;
     }
-    if (_focusedEntry != null) {
-      setState(() => _focusedEntry = null);
+    // 焦点在常驻选项栏里（START 送进去的）：B 只负责把焦点还给原来那张卡片，
+    // 不打乱轮播位置、也不清掉当前选中，避免「START 再 B」后跳回第一款。
+    if (_lastCardNode != null) {
+      _returnFocusToContent();
+      return KeyEventResult.handled;
     }
-    _carouselIndex = 0;
-    // 焦点回到根节点后，方向键重新回到「切换游戏」的语义。
-    _gamepadFocus.requestFocus();
+    // 焦点在顶栏 / 标签条等其它控件上：B 把焦点收回页面根作用域，
+    // 之后方向键重新回到「切换游戏」的语义。
+    //
+    // 收回焦点后不再直接返回：主界面最外层按 B 的语义始终是「退出应用」，
+    // 所以在同一次按键里就把退出预备态点起来。否则焦点刚好在 chrome 上时，
+    // 用户要连按三次 B 才会看到提示。
+    if (_focusOnChrome) {
+      _gamepadFocus.requestFocus();
+      _scheduleInitialCardFocus();
+      return _handleExitRequest();
+    }
+    // 已经在主界面最外层：B 变成「退出应用」。需要连按两次，第一次只提示，
+    // 避免误触直接把应用关掉。
+    //
+    // 「轮播翻页 / 网格选中」属于库页的临时状态，顺手收回即可；但退出预备态
+    // 必须在同一次按键里就绪 —— 否则停在第二页时用户要按三次 B 才看到提示。
+    if (_focusedEntry != null || _carouselIndex != 0) {
+      if (_focusedEntry != null) {
+        setState(() => _focusedEntry = null);
+      }
+      _carouselIndex = 0;
+      // 焦点回到根节点后，方向键重新回到「切换游戏」的语义。
+      _gamepadFocus.requestFocus();
+      _scheduleInitialCardFocus();
+    }
+    return _handleExitRequest();
+  }
+
+  /// 主界面连按 B 退出：第一次提醒，2 秒内再按一次才真正退出。
+  KeyEventResult _handleExitRequest() {
+    if (_exitArmed) {
+      _exitArmed = false;
+      _exitTimer?.cancel();
+      _exitTimer = null;
+      AppToast.dismiss();
+      // 副屏是独立任务里的另一个 Activity，只 finish 主界面会让下屏留在屏幕上，
+      // 所以交给原生统一收尾（关副屏 → 结束主界面任务栈）。
+      unawaited(DualScreenService.instance.quitApp());
+      return KeyEventResult.handled;
+    }
+    _exitArmed = true;
+    _exitTimer?.cancel();
+    _exitTimer = Timer(const Duration(seconds: 2), () {
+      _exitArmed = false;
+      _exitTimer = null;
+    });
+    AppToast.show(
+      context,
+      '再按一次 B 键退出应用',
+      icon: Icons.power_settings_new_rounded,
+      duration: const Duration(seconds: 2),
+    );
     return KeyEventResult.handled;
+  }
+
+  /// 取消「连按两次 B 退出」的预备状态。
+  ///
+  /// 只要中间按下了别的键就不再算连按，避免第一次提示后隔了一会儿误触 B
+  /// 直接把应用关掉。
+  void _disarmExit() {
+    if (!_exitArmed) return;
+    _exitArmed = false;
+    _exitTimer?.cancel();
+    _exitTimer = null;
+    AppToast.dismiss();
+  }
+
+  /// START：焦点送进常驻选项栏的第一项，并记住原来的卡片以便 B 退回。
+  void _focusPinnedMenu() {
+    final primary = FocusManager.instance.primaryFocus;
+    if (primary != null && !identical(primary, _gamepadFocus)) {
+      _lastCardNode = primary;
+    }
+    if (_railFocus.context != null) {
+      _railFocus.requestFocus();
+    }
+  }
+
+  /// 把焦点从顶栏 / 选项栏还回内容区：优先回到进入前那张卡片。
+  void _returnFocusToContent() {
+    final previous = _lastCardNode;
+    _lastCardNode = null;
+    if (previous != null && previous.context != null) {
+      previous.requestFocus();
+      return;
+    }
+    if (_gamepadFocus.nextFocus()) return;
+    _gamepadFocus.requestFocus();
+    _scheduleInitialCardFocus();
+  }
+
+  /// 切标签后把焦点送回内容区。
+  ///
+  /// 换平台 / 分类时轮播与网格都会整块重建，旧焦点节点随之销毁，焦点可能
+  /// 掉回页面作用域、或停在一个已经失效的节点上；此时左右键会退化成「在
+  /// 按钮之间横移」，看起来就是「切不了上一款 / 下一款」。
+  /// 与视图切换（[_setViewMode]）保持一致，用按键触发切换后显式补一次落点。
+  void _claimContentFocus() {
+    if (!mounted) return;
+    _gamepadFocus.requestFocus();
+    _scheduleInitialCardFocus();
   }
 
   /// ←/→：切换上一款 / 下一款游戏。
@@ -1194,11 +1523,13 @@ class _LibraryScreenState extends State<LibraryScreen>
     }
     final current = FocusManager.instance.primaryFocus;
     if (current == null) return KeyEventResult.ignored;
-    // 焦点还停在页面根作用域上（刚进页面 / 刚按 B 收起卡片）：先把焦点交给
-    // 网格里的第一张卡片。否则从作用域出发的左右移动找不到候选，表现为
-    // 「网格视图里按左右键没反应」。
-    if (identical(current, _gamepadFocus) && _gamepadFocus.nextFocus()) {
-      return KeyEventResult.handled;
+    // 焦点还停在作用域上（刚进页面 / 刚按 B 收起卡片 / 路由作用域持焦）：
+    // 先把焦点交给网格里的第一张卡片。否则从作用域出发的左右移动找不到
+    // 候选，表现为「网格视图里按左右键没反应」。
+    if (current is FocusScopeNode) {
+      return _focusFirstInContent()
+          ? KeyEventResult.handled
+          : KeyEventResult.ignored;
     }
     current.focusInDirection(
       delta < 0 ? TraversalDirection.left : TraversalDirection.right,
@@ -1217,6 +1548,7 @@ class _LibraryScreenState extends State<LibraryScreen>
       _focusedEntry = null;
     });
     _centerSelectedTab();
+    _claimContentFocus();
   }
 
   /// 顶部标签的实际显示顺序：最近游玩 → 收藏 → 已安装应用 → 各平台。
@@ -1246,11 +1578,31 @@ class _LibraryScreenState extends State<LibraryScreen>
         _selected.clamp(0, platformCount == 0 ? 0 : platformCount - 1);
   }
 
-  /// 按顶部标签条的顺序左右切换：分类标签与平台标签之间顺序过渡并循环。
+  /// 点按分类标签（最近游玩 / 收藏 / 应用）：切换分类并让标签条跟上选中项。
+  void _onCategoryTap(String category) {
+    if (_category == category) {
+      setState(() => _focusedEntry = null);
+      _centerSelectedTab();
+      return;
+    }
+    setState(() {
+      _category = category;
+      _carouselIndex = 0;
+      _carouselStartAtEnd = false;
+      _focusedEntry = null;
+    });
+    _centerSelectedTab();
+    // 进入应用分类时重查一次，刚装 / 刚卸载的应用可以及时同步。
+    if (category == 'apps') _loadInstalledApps(refresh: true);
+    // 副屏跟着切到新分类的第一款游戏（分类没有内容时回到品牌页）。
+    _syncSecondaryToFocus();
+  }
+
+/// 按顶部标签条的顺序左右切换：分类标签与平台标签之间顺序过渡并循环。
   ///
   /// 此前滑动只按平台取模，导致从「最近游玩 / 收藏」滑动时直接跳到第一个平台，
   /// 从第一个平台向前滑动又绕回最后一个平台，无法回到分类标签。
-  void _switchTab(int delta, {bool fromEnd = false}) {
+  void _switchTab(int delta, {bool fromEnd = false, bool refocus = false}) {
     if (_platforms.isEmpty || _status == _LibraryStatus.loading) return;
     final count = _tabCount;
     if (count == 0) return;
@@ -1291,10 +1643,14 @@ class _LibraryScreenState extends State<LibraryScreen>
       _carouselStartAtEnd = fromEnd;
       _focusedEntry = null;
     });
-    if (category == null) {
-      _centerSelectedTab();
-      _hintPlatformOnce(_selected);
-    }
+    // 分类标签也排在标签条里，切换后同样要把它滚进可视区域。
+    _centerSelectedTab();
+    // 按键切标签后补一次内容区落点：旧视图的焦点节点已随重建销毁。
+    if (refocus) _claimContentFocus();
+    if (category == null) _hintPlatformOnce(_selected);
+    // 新标签下还没有任何焦点事件，副屏先显示该标签第一款游戏，
+    // 避免切平台后副屏停留在上一个平台的内容上。
+    _syncSecondaryToFocus();
   }
 
   /// 轮播在首 / 尾页继续滑动：按标签条顺序切换，并从对应端点开始展示。
@@ -1307,6 +1663,38 @@ class _LibraryScreenState extends State<LibraryScreen>
   bool get _childHasFocus {
     final primary = FocusManager.instance.primaryFocus;
     return primary != null && primary != _gamepadFocus;
+  }
+
+  /// 把焦点交给内容区的第一项（网格第一张卡 / 轮播）——只在「谁都没选中」时做。
+  ///
+  /// 启动时焦点作用域自己拿到焦点，但作用域里没有任何子节点持有焦点，方向键
+  /// 找不到候选，表现为「不摸一下屏幕手柄就没反应」。这里在内容就绪后主动
+  /// 往作用域里走一步，让第一款游戏立即处于选中态；按 B 退回卡片时也走这里。
+  void _scheduleInitialCardFocus() {
+    if (_cardFocusScheduled) return;
+    _cardFocusScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _cardFocusScheduled = false;
+      if (!mounted) return;
+      if (_status != _LibraryStatus.ready) return;
+      if (_visibleGames().isEmpty) return;
+      final primary = FocusManager.instance.primaryFocus;
+      // 焦点已经落在卡片 / 按钮 / 弹窗上时不要抢回来。
+      //
+      // 注意要把「任何作用域节点」都算作空闲：冷启动时真正持焦的往往是
+      // 路由自己的 FocusScope（既不是本页作用域，也不是 rootScope），只认
+      // 这两个节点会导致启动后一次都不给卡片焦点，方向键自然全都落空。
+      // 作用域永远代表「没有任何具体控件被选中」，让位给它没有副作用。
+      final idle = primary == null || primary is FocusScopeNode;
+      if (!idle) return;
+      _gamepadFocus.nextFocus();
+      // 焦点已经落到卡片上，但卡片的 onFocusChange 在这一帧结束前不一定
+      // 来得及把内容投到副屏；帧尾再补一次，避免副屏停在品牌页。
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _syncSecondaryToFocus();
+      });
+    });
   }
 
   /// 手柄 A 的打开目标：当前焦点卡片 → 轮播当前页 → 当前视图的第一款。
@@ -1357,6 +1745,8 @@ class _LibraryScreenState extends State<LibraryScreen>
   /// 卡片焦点变化：记录 / 清理当前焦点条目，供手柄 A 使用。
   void _onGameFocus(PlatformLibrary platform, GameEntry game, bool focused) {
     if (focused) {
+      // 焦点回到卡片上，「从选项栏退回」的落点标记就过期了。
+      _lastCardNode = null;
       _focusedEntry = _CategoryGame(platform, game);
       _publishSecondaryFor(platform, game);
       return;
@@ -1364,22 +1754,21 @@ class _LibraryScreenState extends State<LibraryScreen>
     if (_focusedEntry != null && identical(_focusedEntry!.game, game)) {
       _focusedEntry = null;
     }
+    // 焦点可能只是挪到了另一张卡片 / 顶栏 / 选项栏：等这一帧结束后再看
+    // 有没有别的卡片接手，没接手才切成品牌页。
+    _scheduleSecondaryIdleCheck();
   }
 
-  /// 最近一次投放到副屏的游戏，返回主界面时用它恢复内容。
-  _CategoryGame? _secondaryFocus;
+  /// 两张卡片交替聚焦时，每次失焦都会排一次「空闲检查」。
+  ///
+  /// 只保留一次，避免方向键快速移动卡片时在帧尾反复投放。
+  bool _secondaryIdleScheduled = false;
 
   /// 双屏异显：把卡片对应的游戏投放到副屏。
   ///
-  /// [withVideo] 为 false 时只放静态简介（封面 + 文字），不投放游戏视频。
-  /// 轮播视图里「居中卡片」只是浏览位置、用户并没有做选择，副屏不应该自己
-  /// 把它的视频播起来；只有网格里明确聚焦某张卡片、或进入详情页才投放媒体。
-  void _publishSecondaryFor(
-    PlatformLibrary platform,
-    GameEntry game, {
-    bool withVideo = true,
-  }) {
-    _secondaryFocus = _CategoryGame(platform, game);
+  /// 轮播与网格共用同一份投放内容（封面 / 简介 / 视频 / 统计），保证「上屏
+  /// 看到哪款，下屏就是哪款」。副屏是否需要播放视频由面板自身决定。
+  void _publishSecondaryFor(PlatformLibrary platform, GameEntry game) {
     final facts = <String>[];
     final genre = game.genre;
     if (genre != null && genre.isNotEmpty) facts.add(genre);
@@ -1402,39 +1791,86 @@ class _LibraryScreenState extends State<LibraryScreen>
         subtitle: meta.join(' · '),
         body: game.description ?? '',
         coverPath: _coverPathOf(platform, game),
-        videoPath: withVideo ? _videoPathOf(platform, game) : null,
+        videoPath: _videoPathOf(platform, game),
         facts: facts,
       ),
     );
   }
 
   /// 主界面重新成为可见路由时恢复副屏内容（详情页 / 设置页会先接管）。
-  void _restoreSecondary() {
-    // 轮播视图里「中间那张卡」只是浏览位置，用户并没有做选择，所以副屏只放
-    // 静态简介（封面 + 文字），不投放视频等媒体资源：否则副屏会自作主张播起
-    // 轮播中间那款游戏的视频。切回网格或明确聚焦某张卡片后才连视频一起投放。
+  void _restoreSecondary() => _syncSecondaryToFocus();
+
+  /// 按「上屏此刻停在哪儿」决定副屏内容。
+  ///
+  /// - 轮播视图：永远是居中的那一页（还没按左右键时就是切换平台后的第一款）；
+  /// - 网格视图：焦点锁定的那张卡片；
+  /// - 都没有（焦点在顶栏 / 选项栏 / 页面上没有任何控件被选中）：品牌页。
+  void _syncSecondaryToFocus() {
+    if (!_isVisible) return;
+    final games = _visibleGames();
     if (_canUseCarousel) {
-      final games = _visibleGames();
       if (games.isEmpty) {
-        DualScreenService.instance.claim(this, null);
+        _publishSecondaryBrand();
         return;
       }
       final current = games[_carouselIndex.clamp(0, games.length - 1)];
-      _publishSecondaryFor(current.platform, current.game, withVideo: false);
+      _publishSecondaryFor(current.platform, current.game);
       return;
     }
-    final focus = _secondaryFocus;
-    if (focus != null) {
-      _publishSecondaryFor(focus.platform, focus.game);
+    final focused = _focusedEntry;
+    if (focused != null) {
+      // 列表可能已经刷过新（重扫 / 收藏变化），按稳定标识重新解析一次。
+      final resolved = _resolveFocusedEntry(focused) ?? focused;
+      _publishSecondaryFor(resolved.platform, resolved.game);
       return;
     }
-    // 还没有焦点事件时先投放当前视图的第一款游戏。
-    final games = _visibleGames();
-    if (games.isNotEmpty) {
-      _publishSecondaryFor(games.first.platform, games.first.game);
-      return;
-    }
-    DualScreenService.instance.claim(this, null);
+    _publishSecondaryBrand();
+  }
+
+  /// 副屏品牌页：没有锁定任何游戏卡片时居中显示 logo 与应用名。
+  void _publishSecondaryBrand() {
+    DualScreenService.instance.claim(this, const SecondaryPanel.brand());
+  }
+
+  /// 帧尾检查：焦点离开卡片后是否还有别的卡片接手，没有则切到品牌页。
+  void _scheduleSecondaryIdleCheck() {
+    if (_secondaryIdleScheduled) return;
+    _secondaryIdleScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _secondaryIdleScheduled = false;
+      if (!mounted || !_isVisible) return;
+      // 已经有别的卡片接手焦点 / 停在轮播上：副屏内容由它们负责。
+      if (_focusedEntry != null) return;
+      if (_canUseCarousel) return;
+      // 焦点还在主界面这一屏上（顶栏搜索 / 筛选、侧栏菜单……）时也算
+      // 「没有锁定游戏卡片」，就该显示品牌页；只有焦点跑到别的路由
+      //（详情页、对话框）时才别抢投放权。
+      final primary = FocusManager.instance.primaryFocus;
+      if (!_isFocusOnThisScreen(primary)) return;
+      _publishSecondaryBrand();
+    });
+  }
+
+  /// 焦点是否还留在主界面这一屏。
+  ///
+  /// 页面作用域 [FocusScope] 只包内容区，顶栏与侧栏的控件不在其中，
+  /// 所以这里按 Widget 树判断：控件仍是本屏的后代就算「在本屏」，
+  /// 详情页 / 对话框这些新路由上的控件则不算。
+  bool _isFocusOnThisScreen(FocusNode? node) {
+    final nodeContext = node?.context;
+    if (node == null || nodeContext == null) return true;
+    if (nodeContext is! Element) return true;
+    final self = context as Element?;
+    if (self == null) return true;
+    var inside = false;
+    nodeContext.visitAncestorElements((element) {
+      if (identical(element, self)) {
+        inside = true;
+        return false;
+      }
+      return true;
+    });
+    return inside;
   }
 
   /// 解析游戏视频的绝对路径，缺失时返回 null。
@@ -1445,12 +1881,11 @@ class _LibraryScreenState extends State<LibraryScreen>
     return _fileExists(path) ? path : null;
   }
 
-  /// 把当前选中的平台标签滚动到可视区域中央，避免长标签条下看不到选中项。
+  /// 把当前选中的标签（分类标签或平台标签）滚动到可视区域中央。
   void _centerSelectedTab() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      if (_selected < 0 || _selected >= _tabKeys.length) return;
-      final target = _tabKeys[_selected].currentContext;
+      final target = _selectedTabKey?.currentContext;
       if (target == null) return;
       Scrollable.ensureVisible(
         target,
@@ -1459,6 +1894,20 @@ class _LibraryScreenState extends State<LibraryScreen>
         curve: Curves.easeOutCubic,
       );
     });
+  }
+
+  /// 当前选中标签对应的定位键（分类标签优先于平台标签）。
+  GlobalKey? get _selectedTabKey {
+    switch (_category) {
+      case 'recent':
+        return _recentTabKey;
+      case 'favorite':
+        return _favoriteTabKey;
+      case 'apps':
+        return _appsTabKey;
+    }
+    if (_selected < 0 || _selected >= _tabKeys.length) return null;
+    return _tabKeys[_selected];
   }
 
   /// 本页是否是当前可见路由。详情页等覆盖在本页之上时不刷新，
@@ -1472,10 +1921,12 @@ class _LibraryScreenState extends State<LibraryScreen>
     if (_pendingChoose) {
       _pendingChoose = false;
       _resumeChooseLibrary();
-      return;
+    } else if (_isVisible) {
+      _refreshIfAccessible();
     }
-    if (!_isVisible) return;
-    _refreshIfAccessible();
+    // 从模拟器 / 其它应用回到前台：恢复被系统丢掉的焦点，让手柄立即生效。
+    // 放在分支之外，权限流程失败等路径也能把焦点收回来。
+    _restoreGamepadFocus();
   }
 
   /// 授权返回后：已授权则自动继续打开目录选择器，否则提示一次。
@@ -1531,7 +1982,13 @@ class _LibraryScreenState extends State<LibraryScreen>
     });
     if (snapshot.loading) return;
     _refreshing = false;
-    if (wasLoading) _centerSelectedTab();
+    if (wasLoading) {
+      _centerSelectedTab();
+      // 冷启动时第一次补焦点跑在扫描完成之前，帧尾那次会因为「还没数据」
+      // 直接返回，于是焦点一直停在页面作用域上。库刚就绪时再补一次，
+      // 让首帧之后焦点就落在卡片 / 轮播上，第一下左右键即可翻页。
+      _scheduleInitialCardFocus();
+    }
     _loadStats();
     // 数据就绪后先投放当前视图的第一款游戏，副屏不必等到焦点变化才出内容。
     // 仅在库页可见时投放，避免后台刷新把详情页 / 设置页的内容抢回来。
@@ -1682,6 +2139,8 @@ class _LibraryScreenState extends State<LibraryScreen>
     final compact = MediaQuery.sizeOf(context).height < 480;
     // 视图 / 标签 / 搜索条件变化都可能改变「当前展示的游戏」，统一在帧尾同步背景。
     _scheduleBackdropSync();
+    // 内容就绪后把手柄焦点落到第一款游戏：启动即能用手柄，无需先摸屏。
+    if (_status == _LibraryStatus.ready) _scheduleInitialCardFocus();
     final scaffold = Scaffold(
       backgroundColor: Colors.transparent,
       appBar: _libraryAppBar(compact),
@@ -1776,28 +2235,33 @@ class _LibraryScreenState extends State<LibraryScreen>
     return Row(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        SafeArea(right: false, child: _sideMenuRail()),
+        SafeArea(
+          right: false,
+          // 选项栏和页面作用域是兄弟节点，按键不会冒泡到 _gamepadFocus 上：
+          // 这里补一个纯转发节点（自身不可聚焦、不参与遍历），让 B / START
+          // 在选项栏里同样生效，否则「START 进选项栏后再按 B 出不来」。
+          child: Focus(
+            canRequestFocus: false,
+            skipTraversal: true,
+            onKeyEvent: (_, KeyEvent event) => _handleGamepadKey(event),
+            // 再套一层独立遍历分组，把选项栏变成方向键遍历的「硬边界」：
+            // focusInDirection 只会在焦点自身所属的 FocusTraversalGroup 内找
+            // 候选，顶栏 / 内容区够不到这里的图标按钮——于是「上下左右只能到
+            // 顶栏，进选项栏只能靠 START」成为结构性保证，不再依赖屏幕几何
+            // （横屏 / 窄屏时旧实现从顶栏按 ← 会顺着几何关系滑进左侧选项栏）。
+            // START 用 _railFocus.requestFocus() 直接送进来，不受分组边界影响；
+            // 进来后 ↑/↓ 仍能在选项栏内部上下移动。
+            child: FocusTraversalGroup(
+              child: _sideMenuRail(),
+            ),
+          ),
+        ),
         Expanded(child: scaffold),
       ],
     );
   }
 
-  PopupMenuItem<String> _viewMenuItem(
-    String value,
-    IconData icon,
-    String label,
-  ) {
-    return PopupMenuItem<String>(
-      value: value,
-      child: Row(
-        children: [
-          Icon(icon, size: 18, color: AppTheme.accent),
-          const SizedBox(width: 10),
-          Text(label),
-        ],
-      ),
-    );
-  }
+  
 
   /// AppBar 内的标签条：最前面是「最近游玩 / 收藏」虚拟分类（可在设置关闭），
   /// 其后是各平台标签，横向排列、可滚动或点按切换。
@@ -1825,39 +2289,31 @@ class _LibraryScreenState extends State<LibraryScreen>
           if (_showRecent)
             Padding(
               padding: const EdgeInsets.only(left: 4),
-              child: GlassChip(
-                label: '最近游玩 ($recentCount)',
-                icon: Icons.history_rounded,
-                showCheck: false,
-                canRequestFocus: false,
-                selected: _category == 'recent',
-                onTap: () => setState(() {
-                  if (_category != 'recent') {
-                    _category = 'recent';
-                    _carouselIndex = 0;
-                    _carouselStartAtEnd = false;
-                  }
-                  _focusedEntry = null;
-                }),
+              child: KeyedSubtree(
+                key: _recentTabKey,
+                child: GlassChip(
+                  label: '最近游玩 ($recentCount)',
+                  icon: Icons.history_rounded,
+                  showCheck: false,
+                  canRequestFocus: false,
+                  selected: _category == 'recent',
+                  onTap: () => _onCategoryTap('recent'),
+                ),
               ),
             ),
           if (_showFavorite)
             Padding(
               padding: EdgeInsets.only(left: _showRecent ? 6 : 4),
-              child: GlassChip(
-                label: '收藏 ($favoriteCount)',
-                icon: Icons.favorite_border_rounded,
-                showCheck: false,
-                canRequestFocus: false,
-                selected: _category == 'favorite',
-                onTap: () => setState(() {
-                  if (_category != 'favorite') {
-                    _category = 'favorite';
-                    _carouselIndex = 0;
-                    _carouselStartAtEnd = false;
-                  }
-                  _focusedEntry = null;
-                }),
+              child: KeyedSubtree(
+                key: _favoriteTabKey,
+                child: GlassChip(
+                  label: '收藏 ($favoriteCount)',
+                  icon: Icons.favorite_border_rounded,
+                  showCheck: false,
+                  canRequestFocus: false,
+                  selected: _category == 'favorite',
+                  onTap: () => _onCategoryTap('favorite'),
+                ),
               ),
             ),
           if (_showApps)
@@ -1865,26 +2321,16 @@ class _LibraryScreenState extends State<LibraryScreen>
               padding: EdgeInsets.only(
                 left: (_showRecent || _showFavorite) ? 6 : 4,
               ),
-              child: GlassChip(
-                label: '应用 (${_installedApps.length})',
-                icon: Icons.apps_rounded,
-                showCheck: false,
-                canRequestFocus: false,
-                selected: _category == 'apps',
-                onTap: () {
-                  if (_category != 'apps') {
-                    setState(() {
-                      _category = 'apps';
-                      _carouselIndex = 0;
-                      _carouselStartAtEnd = false;
-                      _focusedEntry = null;
-                    });
-                    // 进入分类时重查一次，刚装 / 刚卸载的应用可以及时同步。
-                    _loadInstalledApps(refresh: true);
-                  } else {
-                    setState(() => _focusedEntry = null);
-                  }
-                },
+              child: KeyedSubtree(
+                key: _appsTabKey,
+                child: GlassChip(
+                  label: '应用 (${_installedApps.length})',
+                  icon: Icons.apps_rounded,
+                  showCheck: false,
+                  canRequestFocus: false,
+                  selected: _category == 'apps',
+                  onTap: () => _onCategoryTap('apps'),
+                ),
               ),
             ),
           for (var index = 0; index < _platforms.length; index++)
@@ -1952,19 +2398,7 @@ class _LibraryScreenState extends State<LibraryScreen>
       actions: [
         _searchButton(),
         _filterButton(),
-        PopupMenuButton<String>(
-          // 切换视图：PopupMenuButton 不支持 focusNode，落在旁边的筛选按钮上，
-          // 再按 → 就能走到这里。
-          tooltip: '切换视图',
-          icon: Icon(_viewModeIcon, size: 19),
-          iconSize: 19,
-          padding: EdgeInsets.zero,
-          onSelected: _setViewMode,
-          itemBuilder: (context) => <PopupMenuEntry<String>>[
-            _viewMenuItem('grid', Icons.grid_view_outlined, '网格视图'),
-            _viewMenuItem('carousel', Icons.view_carousel_outlined, '轮播图视图'),
-          ],
-        ),
+        _viewModeButton(),
         const SizedBox(width: 4),
       ],
     );
@@ -2027,7 +2461,6 @@ class _LibraryScreenState extends State<LibraryScreen>
                   chip('A', '确认'),
                   chip('B', '返回'),
                   chip('X', '搜索'),
-                  chip('↑ / ↓', '移动焦点'),
                 ],
               ),
             ),
@@ -2128,6 +2561,8 @@ class _LibraryScreenState extends State<LibraryScreen>
       final Color foreground = AppTheme.textSecondary;
       return IconButton(
         tooltip: action.label,
+        // 第一项作为 START 的落点：焦点直接从卡片跳到这里。
+        focusNode: identical(action, _sideMenuActions.first) ? _railFocus : null,
         // Material 3 下 IconButton 会按主题把点击区撑到至少 48 高，
         // 七个入口在矮屏就放不下；这里固定尺寸并关掉 tap target 外扩，
         // 尺寸完全由外层按剩余高度均分决定。
@@ -2620,22 +3055,26 @@ class _LibraryScreenState extends State<LibraryScreen>
     // 与平台视图保持一致：轮播模式下「最近游玩 / 收藏」也用轮播展示。
     if (_canUseCarousel) return _carouselView(games);
 
-    return GridView.builder(
-      // 滚动位置按分类分别记住：从详情页 / 设置页返回时不会被重置到顶部。
-      key: PageStorageKey<String>('grid-category-$category'),
-      padding: EdgeInsets.fromLTRB(12, 6, 12, AppTheme.bottomNavClearance + 12),
-      gridDelegate: _gridDelegate(context),
-      itemCount: games.length,
-      itemBuilder: (context, index) {
-        final item = games[index];
-        return _gameCard(
-          item.platform,
-          item.game,
-          index: index,
-          total: games.length,
-          onTap: () => _openGame(item.platform, item.game),
-        );
-      },
+    return FocusTraversalGroup(
+      // 方向键按「正上方 / 正下方」对齐移动，见 [GridTraversalPolicy]。
+      policy: const GridTraversalPolicy(),
+      child: GridView.builder(
+        // 滚动位置按分类分别记住：从详情页 / 设置页返回时不会被重置到顶部。
+        key: PageStorageKey<String>('grid-category-$category'),
+        padding: EdgeInsets.fromLTRB(12, 6, 12, AppTheme.bottomNavClearance + 12),
+        gridDelegate: _gridDelegate(context),
+        itemCount: games.length,
+        itemBuilder: (context, index) {
+          final item = games[index];
+          return _gameCard(
+            item.platform,
+            item.game,
+            index: index,
+            total: games.length,
+            onTap: () => _openGame(item.platform, item.game),
+          );
+        },
+      ),
     );
   }
 
@@ -2654,23 +3093,27 @@ class _LibraryScreenState extends State<LibraryScreen>
     // 有搜索或筛选时轮播无法表达稀疏结果，回退为网格。
     if (_canUseCarousel) return _carouselView(games);
 
-    return GridView.builder(
-      // 每个平台各自记住滚动位置：从详情页返回、或本页因数据刷新重建时，
-      // 仍停留在原来的位置，不会跳回顶部。
-      key: PageStorageKey<String>('grid-platform-${platform.directory}'),
-      padding: EdgeInsets.fromLTRB(12, 0, 12, AppTheme.bottomNavClearance + 12),
-      gridDelegate: _gridDelegate(context),
-      itemCount: games.length,
-      itemBuilder: (context, index) {
-        final item = games[index];
-        return _gameCard(
-          item.platform,
-          item.game,
-          index: index,
-          total: games.length,
-          onTap: () => _openGame(item.platform, item.game),
-        );
-      },
+    return FocusTraversalGroup(
+      // 方向键按「正上方 / 正下方」对齐移动，见 [GridTraversalPolicy]。
+      policy: const GridTraversalPolicy(),
+      child: GridView.builder(
+        // 每个平台各自记住滚动位置：从详情页返回、或本页因数据刷新重建时，
+        // 仍停留在原来的位置，不会跳回顶部。
+        key: PageStorageKey<String>('grid-platform-${platform.directory}'),
+        padding: EdgeInsets.fromLTRB(12, 0, 12, AppTheme.bottomNavClearance + 12),
+        gridDelegate: _gridDelegate(context),
+        itemCount: games.length,
+        itemBuilder: (context, index) {
+          final item = games[index];
+          return _gameCard(
+            item.platform,
+            item.game,
+            index: index,
+            total: games.length,
+            onTap: () => _openGame(item.platform, item.game),
+          );
+        },
+      ),
     );
   }
 
@@ -2718,18 +3161,13 @@ class _LibraryScreenState extends State<LibraryScreen>
         _carouselIndex = index;
         // 轮到新卡片就换背景（该游戏的同人图），帧尾统一处理。
         _scheduleBackdropSync();
-        // 副屏跟着换成当前页的静态简介，但保持「不播视频」：
-        // 轮播只是浏览，媒体资源留给网格聚焦与详情页。
+        // 副屏跟着换成当前页那款游戏，内容与网格视图完全一致。
         // 翻页回调可能发生在布局阶段，投放推迟到帧尾执行。
         if (index >= 0 && index < games.length) {
           final current = games[index];
           WidgetsBinding.instance.addPostFrameCallback((_) {
             if (!mounted || !_canUseCarousel) return;
-            _publishSecondaryFor(
-              current.platform,
-              current.game,
-              withVideo: false,
-            );
+            _publishSecondaryFor(current.platform, current.game);
           });
         }
       },
@@ -2796,15 +3234,19 @@ class _LibraryScreenState extends State<LibraryScreen>
     int index = 0,
     int total = 0,
   }) {
-    return GameGridCard(
-      platform: platform,
-      game: game,
-      coverPath: _coverPathOf(platform, game),
-      playSeconds: _playSecondsOf(platform, game),
-      index: index,
-      total: total,
-      onTap: onTap,
-      onFocusChange: (focused) => _onGameFocus(platform, game, focused),
+    // 焦点跟随滚动：网格一屏放不下时，方向键把焦点移到屏外的卡片上会
+    // 自动滚回来，手柄不会「按着按着焦点就没了」。
+    return FocusScrollAnchor(
+      child: GameGridCard(
+        platform: platform,
+        game: game,
+        coverPath: _coverPathOf(platform, game),
+        playSeconds: _playSecondsOf(platform, game),
+        index: index,
+        total: total,
+        onTap: onTap,
+        onFocusChange: (focused) => _onGameFocus(platform, game, focused),
+      ),
     );
   }
 

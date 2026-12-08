@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import '../../models/gamepad_binding.dart';
 import '../../theme.dart';
+import '../gamepad_navigation.dart';
 
 /// 设置页的分组。
 ///
@@ -19,6 +20,55 @@ enum SettingsGroup {
   final String label;
   final IconData icon;
   final String description;
+}
+
+/// 右侧设置内容区的焦点遍历策略。
+///
+/// 需求：选定左侧分组后，焦点只在右侧这一组设置项里上下移动，第一项再按 ↑
+/// 跳到最后一项、最后一项再按 ↓ 回到第一项。默认的
+/// [ReadingOrderTraversalPolicy] 走到边界就停（或按作用域的 edgeBehavior
+/// 逃到页面其它地方），所以这里补上「上下回绕」。
+///
+/// 左右方向不在这里处理：页面把内容作用域的
+/// `directionalTraversalEdgeBehavior` 设成 [TraversalEdgeBehavior.stop]，
+/// 左右移动只会在内容区内部（双栏布局）生效，再也回不到左侧分组栏。
+class SettingsContentTraversalPolicy extends ReadingOrderTraversalPolicy {
+  SettingsContentTraversalPolicy();
+
+  /// 复用的实例：策略本身无状态，没必要每次 build 重新分配。
+  static final SettingsContentTraversalPolicy instance =
+      SettingsContentTraversalPolicy();
+
+  @override
+  bool inDirection(FocusNode currentNode, TraversalDirection direction) {
+    if (super.inDirection(currentNode, direction)) return true;
+    if (direction != TraversalDirection.up &&
+        direction != TraversalDirection.down) {
+      return false;
+    }
+    return _wrapVertically(currentNode, direction == TraversalDirection.up);
+  }
+
+  /// 上下越界回绕：向上一路走到第一个时落到最后一个，反方向同理。
+  bool _wrapVertically(FocusNode currentNode, bool upward) {
+    final scope = currentNode.nearestScope;
+    if (scope == null) return false;
+    final ordered = sortDescendants(scope.traversalDescendants, currentNode)
+        .where(
+          (node) =>
+              node != currentNode &&
+              node.context != null &&
+              node.canRequestFocus &&
+              !node.rect.isEmpty,
+        )
+        .toList();
+    if (ordered.isEmpty) return false;
+    final target = upward ? ordered.last : ordered.first;
+    // 走策略自己的聚焦回调：长列表回绕时会把目标项滚动到可视区域，
+    // 否则用户看到的是「按了上键什么都没发生」。
+    requestFocusCallback(target, alignment: 0.5);
+    return true;
+  }
 }
 
 /// 分组栏的焦点控制器。
@@ -183,31 +233,12 @@ class _RailItemState extends State<_RailItem> {
     // 手柄 / 键盘导航时描一圈强调色：选中（当前分组）与焦点（即将激活）
     // 是两种不同状态，侧栏里必须能区分开。
     return AnimatedContainer(
-      duration: const Duration(milliseconds: 150),
+      duration: AppFocusRing.duration,
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: _focused ? AppTheme.accent : Colors.transparent,
-          width: 1.5,
-        ),
+        border: AppFocusRing.border(focused: _focused),
         // 焦点项加深阴影：侧栏条目贴在一起，只换描边颜色不容易看出光标在哪。
-        boxShadow: _focused
-            ? <BoxShadow>[
-                BoxShadow(
-                  color: Colors.black.withValues(
-                    alpha: AppTheme.isDark ? 0.5 : 0.22,
-                  ),
-                  blurRadius: 18,
-                  spreadRadius: 1,
-                  offset: const Offset(0, 8),
-                ),
-                BoxShadow(
-                  color: AppTheme.accent.withValues(alpha: 0.45),
-                  blurRadius: 16,
-                  spreadRadius: 2,
-                ),
-              ]
-            : null,
+        boxShadow: _focused ? AppFocusRing.glow() : null,
       ),
       child: Material(
         color: selected ? AppTheme.accent : Colors.transparent,
@@ -358,6 +389,11 @@ class _GamepadRebindDialogState extends State<GamepadRebindDialog> {
   @override
   void initState() {
     super.initState();
+    // 十字键被手柄报成轴（`AXIS_HAT_X/Y`）时不会产生任何 KeyEvent，只监听
+    // 按键的对话框永远收不到方向键：用户按 ←/→ 想绑定「上一款 / 下一款」，
+    // 界面却一直停在「请按下目标按键」，看起来就是「方向键无法识别」。
+    // 这里把轴方向也接住，并映射回方向键本身（与键盘方向键等价）。
+    GamepadDirectionHooks.add(_handleAxisDirection);
     // 对话框一出现就取得焦点，否则收不到手柄按键。
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _focusNode.requestFocus();
@@ -366,8 +402,22 @@ class _GamepadRebindDialogState extends State<GamepadRebindDialog> {
 
   @override
   void dispose() {
+    GamepadDirectionHooks.remove(_handleAxisDirection);
     _focusNode.dispose();
     super.dispose();
+  }
+
+  /// 轴方向 → 方向键。返回 true 表示已消费，轴事件不再落到下层页面
+  /// （否则对话框还在等待按键，背后的轮播就先翻页了）。
+  bool _handleAxisDirection(TraversalDirection direction) {
+    if (!mounted) return false;
+    _commit(switch (direction) {
+      TraversalDirection.up => LogicalKeyboardKey.arrowUp,
+      TraversalDirection.down => LogicalKeyboardKey.arrowDown,
+      TraversalDirection.left => LogicalKeyboardKey.arrowLeft,
+      TraversalDirection.right => LogicalKeyboardKey.arrowRight,
+    });
+    return true;
   }
 
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
@@ -378,9 +428,14 @@ class _GamepadRebindDialogState extends State<GamepadRebindDialog> {
       Navigator.of(context).pop();
       return KeyEventResult.handled;
     }
+    _commit(key);
+    return KeyEventResult.handled;
+  }
+
+  /// 记下预览文案并把按键交回给设置页。
+  void _commit(LogicalKeyboardKey key) {
     setState(() => _preview = GamepadBindings.labelOf(key));
     Navigator.of(context).pop(key);
-    return KeyEventResult.handled;
   }
 
   @override

@@ -3,6 +3,8 @@ import 'dart:math' as math;
 import 'dart:ui' show ImageFilter, TileMode;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 
 import 'services/dual_screen_service.dart';
 
@@ -298,8 +300,45 @@ class AppTheme {
       backgroundColor: Colors.transparent,
       elevation: 0,
     ),
+    // 以下是全局的「手柄焦点」样式：Material 按钮系列默认只有一层很淡的
+    // 叠加色，和自绘卡片 / 胶囊的强调色描边 + 光晕完全不同。统一在主题里给
+    // 焦点加一圈 AppFocusRing 描边 + 一层 focus 底色，全 app 的按钮都对齐。
     textButtonTheme: TextButtonThemeData(
-      style: TextButton.styleFrom(foregroundColor: palette.accent),
+      style: TextButton.styleFrom(
+        foregroundColor: palette.accent,
+      ).copyWith(side: AppFocusRing.side(), overlayColor: AppFocusRing.overlay()),
+    ),
+    filledButtonTheme: FilledButtonThemeData(
+      style: FilledButton.styleFrom(
+        backgroundColor: palette.accent,
+        foregroundColor: palette.onAccent,
+      ).copyWith(
+        side: AppFocusRing.side(idle: palette.accent),
+        overlayColor: AppFocusRing.overlay(),
+      ),
+    ),
+    outlinedButtonTheme: OutlinedButtonThemeData(
+      style: OutlinedButton.styleFrom(
+        foregroundColor: palette.textPrimary,
+      ).copyWith(
+        side: AppFocusRing.side(idle: palette.border),
+        overlayColor: AppFocusRing.overlay(),
+      ),
+    ),
+    iconButtonTheme: IconButtonThemeData(
+      style: IconButton.styleFrom(
+        foregroundColor: palette.textPrimary,
+      ).copyWith(side: AppFocusRing.side(), overlayColor: AppFocusRing.overlay()),
+    ),
+    // 开关的焦点提示原本只是拇指一圈几乎看不见的叠加色；给焦点态加同样的
+    // 强调色叠加，和按钮 / 描边保持一致的强度。
+    switchTheme: SwitchThemeData(
+      overlayColor: WidgetStateProperty.resolveWith((states) {
+        if (states.contains(WidgetState.focused)) {
+          return palette.accent.withValues(alpha: 0.28);
+        }
+        return null;
+      }),
     ),
     iconTheme: IconThemeData(color: palette.textPrimary),
     dividerTheme: DividerThemeData(color: palette.border),
@@ -733,6 +772,80 @@ class _ImageBackdrop extends StatelessWidget {
   }
 }
 
+/// 统一的「焦点高亮」样式。
+///
+/// 全应用的可聚焦项（卡片、胶囊、侧栏条目、设置项……）共用同一套描边宽度、
+/// 过渡时长与光晕参数，避免每个页面的选中效果各自为政——用户在哪儿看到的
+/// 「当前选中」都长一个样，手柄 / 键盘导航时才有一致的空间感。
+class AppFocusRing {
+  const AppFocusRing._();
+
+  /// 描边宽度常驻不变，只切换颜色：改宽度会让内容整体位移。
+  static const double borderWidth = 1.5;
+
+  /// 高亮过渡时长。
+  static const Duration duration = Duration(milliseconds: 170);
+
+  /// 焦点描边：获得焦点时换成强调色，否则用底色描边（可传透明）。
+  static BoxBorder border({required bool focused, Color? idleColor}) {
+    return Border.all(
+      color: focused ? AppTheme.accent : (idleColor ?? Colors.transparent),
+      width: borderWidth,
+    );
+  }
+
+  /// 焦点光晕：一层深色投影把选中项托离背景，一层强调色光晕保证远距离、
+  /// 复杂背景下也能一眼认出当前项。
+  ///
+  /// [blur] 用于尺寸差异较大的元素（整张卡片用更大的扩散半径）。
+  static List<BoxShadow> glow({double blur = 18}) {
+    return <BoxShadow>[
+      BoxShadow(
+        color: Colors.black.withValues(alpha: AppTheme.isDark ? 0.5 : 0.24),
+        blurRadius: blur,
+        spreadRadius: 1,
+        offset: const Offset(0, 8),
+      ),
+      BoxShadow(
+        color: AppTheme.accent.withValues(alpha: 0.45),
+        blurRadius: blur - 2,
+        spreadRadius: 2,
+      ),
+    ];
+  }
+
+  /// 焦点底色：获得焦点时铺一层很淡的强调色。
+  ///
+  /// 描边 + 光晕表达「当前项」，底色则让「整行 / 整块」的选中范围也显现出来
+  /// （列表行、可展开卡片标题行、Material 按钮都用同一档透明度）。
+  static Color fill() =>
+      AppTheme.accent.withValues(alpha: AppTheme.isDark ? 0.14 : 0.10);
+
+  /// Material 按钮的焦点描边：获得焦点换成强调色环，其余状态用 [idle]。
+  ///
+  /// 宽度与 [borderWidth] 一致，和自绘的卡片 / 胶囊是同一套视觉语言。
+  static WidgetStateProperty<BorderSide?> side({
+    Color idle = Colors.transparent,
+  }) {
+    return WidgetStateProperty.resolveWith((states) {
+      if (states.contains(WidgetState.focused)) {
+        return BorderSide(color: AppTheme.accent, width: borderWidth);
+      }
+      return BorderSide(color: idle);
+    });
+  }
+
+  /// Material 按钮的焦点叠加色：只在获得焦点时给一层 [fill]。
+  static WidgetStateProperty<Color?> overlay() {
+    return WidgetStateProperty.resolveWith((states) {
+      if (states.contains(WidgetState.focused)) {
+        return AppTheme.accent.withValues(alpha: AppTheme.isDark ? 0.18 : 0.12);
+      }
+      return null;
+    });
+  }
+}
+
 /// 可点击的毛玻璃卡片。
 ///
 /// 焦点态（手柄 / 键盘导航）会放大一点、描边换成强调色并外发光，
@@ -751,6 +864,12 @@ class GlassCard extends StatefulWidget {
   /// 焦点变化回调：手柄 / 键盘导航时用于记录当前选中的卡片。
   final ValueChanged<bool>? onFocusChange;
 
+  /// 后代获得焦点时是否点亮整张卡片。
+  ///
+  /// 卡片本身只是「容器」（例如详情页的信息面板），内部按钮各自带焦点环时，
+  /// 再把整张卡点亮就会出现内外两圈焦点框；这类场景置 false，只保留按钮环。
+  final bool highlightFocus;
+
   const GlassCard({
     super.key,
     required this.child,
@@ -761,6 +880,7 @@ class GlassCard extends StatefulWidget {
     this.onLongPress,
     this.borderColor,
     this.onFocusChange,
+    this.highlightFocus = true,
   });
 
   @override
@@ -789,17 +909,17 @@ class _GlassCardState extends State<GlassCard> {
     // 是可聚焦的 InkWell，只看卡片自身是否可点就永远显示不出焦点态。
     final focused = _focused;
     final content = AnimatedContainer(
-      duration: const Duration(milliseconds: 170),
+      duration: AppFocusRing.duration,
       curve: Curves.easeOutCubic,
       decoration: BoxDecoration(
         color: AppTheme.palette.glassFill,
         borderRadius: BorderRadius.circular(radius),
-        // 描边宽度保持 1，只换颜色：改宽度会让卡片内容整体位移 1dp。
+        // 描边宽度全应用统一（AppFocusRing），只换颜色：宽度变化会让内容位移。
         border: Border.all(
           color:
               widget.borderColor ??
               (focused ? AppTheme.accent : AppTheme.palette.glassBorder),
-          width: 1,
+          width: AppFocusRing.borderWidth,
         ),
         // 焦点态叠两层阴影：一层压在卡片下方的深色投影，让选中项像被托离
         // 背景；一层强调色光晕，远距离、复杂背景下也能一眼认出当前选中项。
@@ -809,21 +929,7 @@ class _GlassCardState extends State<GlassCard> {
             blurRadius: 16,
             offset: const Offset(0, 5),
           ),
-          if (focused) ...[
-            BoxShadow(
-              color: Colors.black.withValues(
-                alpha: AppTheme.isDark ? 0.55 : 0.26,
-              ),
-              blurRadius: 32,
-              spreadRadius: 2,
-              offset: const Offset(0, 14),
-            ),
-            BoxShadow(
-              color: AppTheme.accent.withValues(alpha: 0.45),
-              blurRadius: 26,
-              spreadRadius: 3,
-            ),
-          ],
+          if (focused) ...AppFocusRing.glow(blur: 30),
         ],
       ),
       padding: widget.padding,
@@ -866,6 +972,7 @@ class _GlassCardState extends State<GlassCard> {
         ),
       );
     }
+    if (!widget.highlightFocus) return surface;
     // 监听「后代是否获得焦点」：只做视觉反馈，自身不可聚焦、不参与遍历，
     // 避免给手柄导航平白多出一个空焦点。
     return Focus(
@@ -915,35 +1022,158 @@ class _FocusGlowState extends State<FocusGlow> {
       skipTraversal: true,
       onFocusChange: _setFocused,
       child: AnimatedContainer(
-        duration: const Duration(milliseconds: 150),
+        duration: AppFocusRing.duration,
         curve: Curves.easeOutCubic,
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(widget.radius),
           // 描边常驻但透明，避免状态切换时布局跳动。
-          border: Border.all(
-            color: _focused ? AppTheme.accent : Colors.transparent,
-            width: 1.5,
-          ),
+          border: AppFocusRing.border(focused: _focused),
           boxShadow: !widget.enabled || !_focused
               ? null
-              : <BoxShadow>[
-                  BoxShadow(
-                    color: Colors.black.withValues(
-                      alpha: AppTheme.isDark ? 0.5 : 0.22,
-                    ),
-                    blurRadius: 18,
-                    spreadRadius: 1,
-                    offset: const Offset(0, 8),
-                  ),
-                  BoxShadow(
-                    color: AppTheme.accent.withValues(alpha: 0.42),
-                    blurRadius: 16,
-                    spreadRadius: 2,
-                  ),
-                ],
+              : AppFocusRing.glow(),
         ),
         child: widget.child,
       ),
+    );
+  }
+}
+
+/// 焦点跟随滚动：包在长列表 / 网格的每一项外层。
+///
+/// Flutter 的方向键遍历只移动焦点、不会滚动。列表一屏放不下时焦点很快就走到
+/// 屏幕外，手柄用户看到的是「焦点不见了、界面没反应」。这里在后代获得焦点时
+/// 把它滚进可视区：
+/// - 完全可见时不动，避免逐项重定心带来的跳动；
+/// - 被裁掉时才居中显示；
+/// - 只在手柄 / 键盘导航（traditional 高亮模式）时生效，手指点击不触发，
+///   否则触摸选中的卡片会莫名把列表拉过去。
+class FocusScrollAnchor extends StatelessWidget {
+  const FocusScrollAnchor({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onFocusChange: (focused) {
+        if (!focused) return;
+        // 等这一帧布局完成，拿到的是最终位置。
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!context.mounted) return;
+          _reveal(context);
+        });
+      },
+      child: child,
+    );
+  }
+
+  static void _reveal(BuildContext context) {
+    if (FocusManager.instance.highlightMode != FocusHighlightMode.traditional) {
+      return;
+    }
+    final box = context.findRenderObject();
+    if (box is! RenderBox || !box.hasSize) return;
+    final viewport = RenderAbstractViewport.maybeOf(box);
+    final position = Scrollable.maybeOf(context)?.position;
+    if (viewport == null || position == null || !position.hasPixels) return;
+    final leading = viewport.getOffsetToReveal(box, 0).offset;
+    final trailing = viewport.getOffsetToReveal(box, 1).offset;
+    final current = position.pixels;
+    // 完全落在可视区内：不滚动。
+    if (current >= leading - 0.5 && current <= trailing + 0.5) return;
+    Scrollable.ensureVisible(
+      context,
+      alignment: 0.5,
+      duration: const Duration(milliseconds: 180),
+      curve: Curves.easeOutCubic,
+    );
+  }
+}
+
+/// 可聚焦的「整行」控件：设置项开关、左右切换的选项行共用。
+///
+/// 手柄操作下这一整行是一个焦点单位：
+/// - A（Enter / 手柄 A）触发 [onTap]；
+/// - ← / → 触发 [onLeft] / [onRight]（用于开关、档位这类就地调整）。
+///
+/// 这样设置页不必再把焦点挪到右侧那个小小的 Switch 或下拉框上，方向键也不会
+/// 出现「同一条设置里有两个停靠点」的情况。焦点视觉和卡片 / 胶囊同一套：
+/// 强调色描边 + 光晕 + 一层很淡的强调色底。
+class AppFocusRow extends StatefulWidget {
+  const AppFocusRow({
+    super.key,
+    required this.child,
+    this.onTap,
+    this.onLeft,
+    this.onRight,
+    this.radius = 10,
+    this.padding = const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+  });
+
+  final Widget child;
+  final VoidCallback? onTap;
+  final VoidCallback? onLeft;
+  final VoidCallback? onRight;
+  final double radius;
+  final EdgeInsetsGeometry padding;
+
+  @override
+  State<AppFocusRow> createState() => _AppFocusRowState();
+}
+
+class _AppFocusRowState extends State<AppFocusRow> {
+  bool _focused = false;
+
+  void _setFocused(bool value) {
+    if (_focused == value) return;
+    setState(() => _focused = value);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    Widget row = AnimatedContainer(
+      duration: AppFocusRing.duration,
+      curve: Curves.easeOutCubic,
+      decoration: BoxDecoration(
+        color: _focused ? AppFocusRing.fill() : Colors.transparent,
+        borderRadius: BorderRadius.circular(widget.radius),
+        border: AppFocusRing.border(focused: _focused),
+        boxShadow: _focused ? AppFocusRing.glow(blur: 14) : null,
+      ),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: widget.onTap,
+          borderRadius: BorderRadius.circular(widget.radius),
+          // 底色 / 描边由外层统一画，InkWell 只负责点击的水波纹。
+          focusColor: Colors.transparent,
+          hoverColor: Colors.transparent,
+          child: Padding(padding: widget.padding, child: widget.child),
+        ),
+      ),
+    );
+    // 注意必须包在 InkWell 外层：焦点节点属于 InkWell，按键事件只会沿着
+    // 「焦点节点 → 祖先」冒泡，包在里面的快捷键根本收不到。
+    if (widget.onLeft != null || widget.onRight != null) {
+      row = CallbackShortcuts(
+        bindings: <ShortcutActivator, VoidCallback>{
+          if (widget.onLeft != null)
+            const SingleActivator(LogicalKeyboardKey.arrowLeft): () =>
+                widget.onLeft!(),
+          if (widget.onRight != null)
+            const SingleActivator(LogicalKeyboardKey.arrowRight): () =>
+                widget.onRight!(),
+        },
+        child: row,
+      );
+    }
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onFocusChange: _setFocused,
+      child: row,
     );
   }
 }
@@ -1005,33 +1235,20 @@ class _GlassChipState extends State<GlassChip> {
         borderRadius: BorderRadius.circular(30),
         focusColor: Colors.transparent,
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 180),
+          duration: AppFocusRing.duration,
           curve: Curves.easeOutCubic,
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(30),
             color: selected ? AppTheme.accent : AppTheme.palette.glassFill,
-            border: Border.all(
-              color: selected
-                  ? AppTheme.accent
-                  : (focused ? AppTheme.accent : AppTheme.border),
+            border: AppFocusRing.border(
+              focused: focused,
+              idleColor: selected ? AppTheme.accent : AppTheme.border,
             ),
             boxShadow: <BoxShadow>[
-              if (focused) ...[
-                BoxShadow(
-                  color: Colors.black.withValues(
-                    alpha: AppTheme.isDark ? 0.5 : 0.24,
-                  ),
-                  blurRadius: 18,
-                  spreadRadius: 1,
-                  offset: const Offset(0, 8),
-                ),
-                BoxShadow(
-                  color: AppTheme.accent.withValues(alpha: 0.5),
-                  blurRadius: 16,
-                  spreadRadius: 2,
-                ),
-              ] else if (selected)
+              if (focused)
+                ...AppFocusRing.glow()
+              else if (selected)
                 BoxShadow(
                   color: AppTheme.accent.withValues(alpha: 0.3),
                   blurRadius: 10,
@@ -1214,6 +1431,15 @@ class GlassExpansionCard extends StatefulWidget {
 class _GlassExpansionCardState extends State<GlassExpansionCard> {
   late bool _expanded;
 
+  /// 标题行是否持有焦点：决定标题色与整行底色的高亮。
+  bool _focused = false;
+
+  /// 标题行的焦点节点。
+  ///
+  /// 显式持有是为了展开后能按几何位置直接把焦点送进内容区（见 [_onTitleTap]），
+  /// 不用靠「下一个焦点是谁」这类不确定的推断。
+  final FocusNode _titleNode = FocusNode(debugLabel: 'expansion-title');
+
   @override
   void initState() {
     super.initState();
@@ -1249,7 +1475,27 @@ class _GlassExpansionCardState extends State<GlassExpansionCard> {
   @override
   void dispose() {
     DualScreenService.instance.release(this);
+    _titleNode.dispose();
     super.dispose();
+  }
+
+  /// 按下标题行：折叠 ↔ 展开。
+  ///
+  /// 手柄 / 键盘展开后，帧尾按几何位置往下一格把焦点交给内容区的第一个控件：
+  /// 用户按完 A 就能直接继续调节，不必再猜「焦点还在标题上、要按几次 ↓」。
+  /// 手指点击不抢焦点，免得触摸时页面莫名滚动。
+  void _onTitleTap() {
+    final expand = !_expanded;
+    setState(() => _expanded = expand);
+    _publishSecondary();
+    if (!expand) return;
+    if (FocusManager.instance.highlightMode != FocusHighlightMode.traditional) {
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_expanded) return;
+      _titleNode.focusInDirection(TraversalDirection.down);
+    });
   }
 
   @override
@@ -1260,25 +1506,45 @@ class _GlassExpansionCardState extends State<GlassExpansionCard> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           InkWell(
+            focusNode: _titleNode,
             borderRadius: BorderRadius.vertical(
               top: const Radius.circular(18),
               bottom: _expanded ? Radius.zero : const Radius.circular(18),
             ),
-            onTap: () {
-              setState(() => _expanded = !_expanded);
-              _publishSecondary();
-            },
+            onTap: _onTitleTap,
             onFocusChange: (focused) {
+              setState(() => _focused = focused);
               if (focused) _publishSecondary();
             },
-            child: Padding(
+            // 焦点底色交给 InkWell 之外的这层统一上色，和 AppFocusRow 一致。
+            focusColor: Colors.transparent,
+            child: AnimatedContainer(
+              duration: AppFocusRing.duration,
+              curve: Curves.easeOutCubic,
+              // 焦点态整行铺一层极淡的强调色：卡片描边 + 光晕之外，
+              // 长列表里也能看出「光标停在这一行」而不是整张卡。
+              color: _focused ? AppFocusRing.fill() : Colors.transparent,
               // 统一的标题行高度：所有设置项折叠后都是同样高的一整行。
-              padding: const EdgeInsets.fromLTRB(16, 13, 16, 13),
+              padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
               child: Row(
                 children: <Widget>[
                   if (widget.icon != null) ...<Widget>[
-                    Icon(widget.icon, size: 17, color: AppTheme.accent),
-                    const SizedBox(width: 8),
+                    Container(
+                      width: 28,
+                      height: 28,
+                      decoration: BoxDecoration(
+                        color: AppTheme.accent.withValues(
+                          alpha: _focused ? 0.22 : 0.12,
+                        ),
+                        borderRadius: BorderRadius.circular(9),
+                      ),
+                      child: Icon(
+                        widget.icon,
+                        size: 16,
+                        color: AppTheme.accent,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
                   ],
                   Expanded(
                     child: Text(
@@ -1286,7 +1552,9 @@ class _GlassExpansionCardState extends State<GlassExpansionCard> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        color: AppTheme.textPrimary,
+                        color: _focused
+                            ? AppTheme.accent
+                            : AppTheme.textPrimary,
                         fontSize: 15,
                         fontWeight: FontWeight.w600,
                       ),
@@ -1302,7 +1570,9 @@ class _GlassExpansionCardState extends State<GlassExpansionCard> {
                         overflow: TextOverflow.ellipsis,
                         textAlign: TextAlign.end,
                         style: TextStyle(
-                          color: AppTheme.textSecondary,
+                          color: _focused
+                              ? AppTheme.textPrimary
+                              : AppTheme.textSecondary,
                           fontSize: 12,
                         ),
                       ),
@@ -1312,7 +1582,9 @@ class _GlassExpansionCardState extends State<GlassExpansionCard> {
                   Icon(
                     _expanded ? Icons.expand_less : Icons.expand_more,
                     size: 20,
-                    color: AppTheme.textSecondary,
+                    color: _focused
+                        ? AppTheme.accent
+                        : AppTheme.textSecondary,
                   ),
                 ],
               ),
@@ -1325,12 +1597,25 @@ class _GlassExpansionCardState extends State<GlassExpansionCard> {
                 ? CrossFadeState.showSecond
                 : CrossFadeState.showFirst,
             firstChild: const SizedBox(width: double.infinity, height: 0),
-            secondChild: Padding(
-              padding: widget.contentPadding,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: widget.children,
-              ),
+            secondChild: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                // 标题行与展开内容之间加一条分隔线：结构层次更清楚，
+                // 手柄停在标题行上时也能一眼看出「下面是这一项的内容」。
+                Divider(
+                  height: 1,
+                  thickness: 1,
+                  color: AppTheme.border.withValues(alpha: 0.6),
+                ),
+                const SizedBox(height: 10),
+                Padding(
+                  padding: widget.contentPadding,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: widget.children,
+                  ),
+                ),
+              ],
             ),
           ),
         ],

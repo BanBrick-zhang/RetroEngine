@@ -1,11 +1,13 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:retroengine/screens/library_screen.dart';
 import 'package:retroengine/services/library_controller.dart';
 import 'package:retroengine/theme.dart';
+import 'package:retroengine/widgets/library/game_card.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// 常驻左侧「选项」栏：七个入口必须一屏全部显示，不依赖上下滑动。
@@ -55,6 +57,12 @@ void main() {
         home: LibraryScreen(libraryPath: root.path, onReload: () {}),
       ),
     );
+    await warmUp(tester);
+    // 页面自己的首次扫描需要真实事件循环时间，否则卡片不会渲染出来。
+    await tester.runAsync(() async {
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      await LibraryController.instance.load(path: root.path);
+    });
     await warmUp(tester);
   }
 
@@ -156,5 +164,47 @@ void main() {
       );
     }
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('START 只把焦点送进常驻选项栏，B 退回游戏卡片', (tester) async {
+    await pumpRail(tester, const Size(800, 600));
+
+    final Finder rail = find.byKey(const ValueKey('side-menu-rail'));
+    final Finder firstEntry = find.descendant(
+      of: rail,
+      matching: find.ancestor(
+        of: find.byTooltip('账号'),
+        matching: find.byType(IconButton),
+      ),
+    );
+    final card = find.byType(GameGridCard).first;
+    GameGridCard? focusedGame() => FocusManager.instance.primaryFocus?.context
+        ?.findAncestorWidgetOfExactType<GameGridCard>();
+
+    // 启动时焦点已经在第一张卡片上。
+    expect(focusedGame(), isNotNull, reason: '启动后焦点应在第一张游戏卡片上');
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.gameButtonStart);
+    await warmUp(tester);
+    // 选项栏常驻时 START 不应再弹一层同样的菜单。
+    expect(
+      find.byType(AlertDialog),
+      findsNothing,
+      reason: '选项栏常驻时 START 只移动焦点，不弹菜单',
+    );
+    expect(
+      tester.widget<IconButton>(firstEntry).focusNode?.hasFocus,
+      isTrue,
+      reason: 'START 应把焦点送到选项栏第一项',
+    );
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.gameButtonB);
+    await warmUp(tester);
+    expect(focusedGame(), isNotNull, reason: 'B 应把焦点还给游戏卡片');
+    expect(
+      tester.getRect(find.byType(GameGridCard).first),
+      tester.getRect(card),
+      reason: '焦点应回到进入选项栏之前的那张卡片',
+    );
   });
 }
