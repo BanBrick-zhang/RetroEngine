@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 
+import '../models/gamepad_binding.dart';
 import '../theme.dart';
+import 'console_panel.dart';
+import 'gamepad_dialog.dart';
 
 /// 翻译结果确认弹窗。
 ///
@@ -14,7 +17,7 @@ Future<String?> showTranslationResultDialog(
   String? directionLabel,
   int maxLines = 6,
 }) {
-  return showDialog<String>(
+  return showGamepadDialog<String>(
     context: context,
     builder: (_) => _TranslationResultDialog(
       original: original,
@@ -69,79 +72,73 @@ class _TranslationResultDialogState extends State<_TranslationResultDialog> {
 
   @override
   Widget build(BuildContext context) {
-    return AlertDialog(
-      backgroundColor: AppTheme.surface,
-      title: Row(
-        children: [
-          Icon(Icons.translate, color: AppTheme.accent, size: 20),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Text(widget.title,
-                style: TextStyle(
-                    color: AppTheme.textPrimary, fontSize: 17)),
-          ),
-        ],
-      ),
-      content: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
+    return ConsolePanel(
+      title: widget.title,
+      icon: Icons.translate,
+      maxWidth: 520,
+      contentPadding: const EdgeInsets.fromLTRB(22, 2, 22, 14),
+      actions: [
+        ConsoleActionButton(
+          label: '取消',
+          action: GamepadAction.back,
+          onTap: () => Navigator.pop(context),
+        ),
+        ConsoleActionButton(
+          label: '应用翻译',
+          action: GamepadAction.open,
+          variant: ConsoleButtonVariant.primary,
+          onTap: _apply,
+        ),
+      ],
+      hints: [ConsoleHints.confirm('应用翻译'), ConsoleHints.back('取消')],
+      children: [
+        Row(
           children: [
-            Row(
-              children: [
-                Text('原文',
-                    style:
-                        TextStyle(color: AppTheme.textSecondary, fontSize: 12)),
-                if (widget.directionLabel != null) ...[
-                  const Spacer(),
-                  Text(widget.directionLabel!,
-                      style: TextStyle(
-                          color: AppTheme.accent, fontSize: 11)),
-                ],
-              ],
+            Text(
+              '原文',
+              style: TextStyle(color: AppTheme.textSecondary, fontSize: 12),
             ),
-            const SizedBox(height: 6),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: AppTheme.background,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: AppTheme.border),
+            if (widget.directionLabel != null) ...[
+              const Spacer(),
+              Text(
+                widget.directionLabel!,
+                style: TextStyle(color: AppTheme.accent, fontSize: 11),
               ),
-              child: Text(
-                widget.original,
-                maxLines: 5,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                    color: AppTheme.textSecondary, fontSize: 12, height: 1.5),
-              ),
-            ),
-            const SizedBox(height: 14),
-            Text('译文（可直接修改）',
-                style: TextStyle(color: AppTheme.textSecondary, fontSize: 12)),
-            const SizedBox(height: 6),
-            TextField(
-              controller: _controller,
-              minLines: 1,
-              maxLines: widget.maxLines,
-              style: TextStyle(color: AppTheme.textPrimary, fontSize: 14),
-              decoration: const InputDecoration(
-                hintText: '翻译结果',
-                isDense: true,
-              ),
-            ),
+            ],
           ],
         ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('取消'),
+        const SizedBox(height: 6),
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: AppTheme.palette.subtleFill,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: AppTheme.border),
+          ),
+          child: Text(
+            widget.original,
+            maxLines: 5,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: AppTheme.textSecondary,
+              fontSize: 12,
+              height: 1.5,
+            ),
+          ),
         ),
-        FilledButton(
-          onPressed: _apply,
-          child: const Text('应用翻译'),
+        const SizedBox(height: 14),
+        Text(
+          '译文（可直接修改）',
+          style: TextStyle(color: AppTheme.textSecondary, fontSize: 12),
+        ),
+        const SizedBox(height: 6),
+        TextField(
+          controller: _controller,
+          minLines: 1,
+          maxLines: widget.maxLines,
+          style: TextStyle(color: AppTheme.textPrimary, fontSize: 14),
+          decoration: const InputDecoration(hintText: '翻译结果', isDense: true),
         ),
       ],
     );

@@ -132,7 +132,7 @@ void main() {
     node.requestFocus();
     await tester.pumpAndSettle();
 
-    // 选中态额外叠了深色下坠投影与强调色光晕。
-    expect(decoration().boxShadow, hasLength(3));
+    // 选中态额外叠了深色下坠投影、贴边硬环与柔光三层（见 AppFocusRing.glow）。
+    expect(decoration().boxShadow, hasLength(4));
   });
 }

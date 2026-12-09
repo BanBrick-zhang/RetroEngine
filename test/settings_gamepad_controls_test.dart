@@ -247,6 +247,58 @@ void main() {
     );
   });
 
+  testWidgets('滚到底展开最后一组后，↑/↓ 仍能在组内逐项移动', (tester) async {
+    tester.view.physicalSize = const Size(1200, 420);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(wrap(SettingsScreen(onLibraryChanged: (_) {})));
+    await warmUp(tester);
+
+    // 选中分组栏最后一项：内容区直接停在列表底部，此时展开的卡片
+    // 上半截在屏幕外，正是「展开后既看不到、按 ↓ 也毫无反应」的场景。
+    await tester.tap(find.text('高级').last);
+    await warmUp(tester);
+
+    final List<String> visited = <String>[];
+    String? currentCard() => FocusManager.instance.primaryFocus?.context
+        ?.findAncestorWidgetOfExactType<GlassExpansionCard>()
+        ?.title;
+
+    for (var i = 0; i < 8; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await warmUp(tester);
+      final Rect? rect = focusedRect();
+      expect(rect, isNotNull, reason: '第 ${i + 1} 次按 ↓ 后焦点不应丢失');
+      expect(
+        rect!.top,
+        greaterThanOrEqualTo(-0.5),
+        reason: '第 ${i + 1} 次按 ↓ 后焦点跑到可视区上方：$rect',
+      );
+      expect(
+        rect.bottom,
+        lessThanOrEqualTo(420.5),
+        reason: '第 ${i + 1} 次按 ↓ 后焦点跑到可视区下方：$rect',
+      );
+      final String? title = currentCard();
+      if (title != null) visited.add(title);
+    }
+
+    expect(
+      visited.length,
+      greaterThan(3),
+      reason: '连续按 ↓ 应能依次选中多个设置项，实际只走到：$visited',
+    );
+    // 走到组尾会回绕到组首，允许重复；但连续两次停在同一项就是没前进。
+    for (var i = 1; i < visited.length; i++) {
+      expect(
+        visited[i],
+        isNot(visited[i - 1]),
+        reason: '第 ${i + 1} 次按 ↓ 没有换到下一个设置项：$visited',
+      );
+    }
+  });
+
   testWidgets('折叠行按 A 展开后焦点顺势落进内容区', (tester) async {
     tester.view.physicalSize = const Size(1200, 800);
     tester.view.devicePixelRatio = 1.0;

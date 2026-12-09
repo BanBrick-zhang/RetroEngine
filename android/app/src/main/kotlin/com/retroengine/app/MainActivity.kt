@@ -141,9 +141,11 @@ class MainActivity : FlutterActivity() {
      * 返回键 / 音量键等系统键不在此列，保持原来的系统行为。
      */
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        // 有手柄把同一次操作同时报成「按键 + 轴」，记下按键时间让轴那条路让开。
+        // 有手柄把同一次操作同时报成「按键 + 轴」：按键先到的，记下时间让轴
+        // 那条路让开；轴先到的，这条按键就只是影子，直接吞掉。否则一次按键
+        // 会移动两格（网格、选项、设置里都是「按一下跳过两个栏目」）。
         if (event.action == KeyEvent.ACTION_DOWN) {
-            gamepadAxisBridge?.noteKeyEvent(event.keyCode)
+            if (gamepadAxisBridge?.noteKeyEvent(event.keyCode) == true) return true
         }
         if (super.dispatchKeyEvent(event)) return true
         if (!isGamepadKey(event.keyCode)) return false

@@ -111,8 +111,8 @@ void main() {
     await pumpUntilReady(tester);
     expect(focusedCard(), isNotNull, reason: '启动即选中第一款');
 
-    // ↑ 跳到顶栏（落在筛选上），再按 → 走到「切换视图」。
-    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    // X 把焦点送进顶栏（落在搜索上），再按 → 一路走到「切换视图」。
+    await tester.sendKeyEvent(LogicalKeyboardKey.gameButtonX);
     await tester.pump();
     var reached = FocusManager.instance.primaryFocus?.debugLabel == 'view-mode';
     for (var i = 0; i < 3 && !reached; i++) {

@@ -2,7 +2,7 @@ name: retroengine
 description: "RetroEngine 游戏库管理与模拟器启动工具"
 publish_to: "none"
 
-version: 0.2.1+21
+version: 0.2.2+22
 
 environment:
   sdk: ^3.14.0

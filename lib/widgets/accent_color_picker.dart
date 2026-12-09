@@ -1,13 +1,14 @@
 import 'package:flutter/material.dart';
 
 import '../theme.dart';
+import 'gamepad_dialog.dart';
 
 /// 打开「自定义主题色」色盘，返回用户确认的颜色；取消时返回 null。
 Future<Color?> showAccentColorPicker(
   BuildContext context, {
   required Color initial,
 }) {
-  return showDialog<Color>(
+  return showGamepadDialog<Color>(
     context: context,
     builder: (_) => _AccentColorPickerDialog(initial: initial),
   );

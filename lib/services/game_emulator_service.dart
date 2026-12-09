@@ -49,12 +49,22 @@ class GameEmulatorService {
   /// 保存覆盖；[override] 为空或全部字段未设置时删除该游戏的覆盖。
   Future<void> save(String gameKey, GameEmulatorOverride? override) async {
     final all = await loadAll();
-    if (override == null || override.isEmpty) {
+    final had = all.containsKey(gameKey);
+    final removed = override == null || override.isEmpty;
+    if (removed) {
       all.remove(gameKey);
     } else {
       all[gameKey] = override;
     }
     await _write(all);
+    // 同 EmulatorService.saveConfig：删除要留墓碑，否则合并时被对端旧值复活。
+    if (removed) {
+      if (had) {
+        await PreferencesService.markProfileEntryDeleted('gameOverrides', gameKey);
+      }
+    } else {
+      await PreferencesService.clearProfileEntryDeleted('gameOverrides', gameKey);
+    }
   }
 
   Future<void> clear(String gameKey) => save(gameKey, null);

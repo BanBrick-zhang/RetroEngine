@@ -239,12 +239,88 @@ class PreferencesService {
   /// 最近一次同步报告（JSON）。
   static const _profileLastReport = 'profile_last_report';
 
+  /// 读取删除墓碑：`'范围|键'` -> 删除时间戳（毫秒）。
+  static Future<Map<String, int>> get profileDeletedEntries async {
+    final raw = (await _prefs).getString(_profileDeletedEntries);
+    if (raw == null || raw.isEmpty) return <String, int>{};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return <String, int>{};
+      final result = <String, int>{};
+      decoded.forEach((key, value) {
+        final ms = value is int
+            ? value
+            : int.tryParse(value?.toString() ?? '');
+        if (ms != null && ms > 0) result[key.toString()] = ms;
+      });
+      return result;
+    } catch (_) {
+      return <String, int>{};
+    }
+  }
+
+  static Future<void> setProfileDeletedEntries(Map<String, int> value) async {
+    final prefs = await _prefs;
+    if (value.isEmpty) {
+      await prefs.remove(_profileDeletedEntries);
+    } else {
+      await prefs.setString(_profileDeletedEntries, jsonEncode(value));
+    }
+  }
+
+  /// 记下一条删除墓碑（`scope` 用同步范围名，如 `emulators`）。
+  ///
+  /// 写设置是高频动作，这里只在真的删过东西时落盘，且条目有上限，
+  /// 避免时间戳无限增长。
+  static Future<void> markProfileEntryDeleted(String scope, String key) async {
+    if (key.isEmpty) return;
+    final entries = await profileDeletedEntries;
+    final id = '$scope|$key';
+    entries[id] = DateTime.now().millisecondsSinceEpoch;
+    if (entries.length > 400) {
+      final ordered = entries.entries.toList()
+        ..sort((a, b) => a.value.compareTo(b.value));
+      ordered.removeRange(0, ordered.length - 400);
+      entries
+        ..clear()
+        ..addAll({for (final e in ordered) e.key: e.value});
+    }
+    await setProfileDeletedEntries(entries);
+  }
+
+  /// 撤销删除墓碑：用户又把同一个键设了值，历史删除记录就该作废。
+  static Future<void> clearProfileEntryDeleted(String scope, String key) async {
+    if (key.isEmpty) return;
+    final entries = await profileDeletedEntries;
+    if (entries.remove('$scope|$key') == null) return;
+    await setProfileDeletedEntries(entries);
+  }
+
+  /// 批量丢弃已过期的墓碑（`maxAge` 之外的不再有意义）。
+  static Future<void> pruneProfileDeletedEntries(Duration maxAge) async {
+    final entries = await profileDeletedEntries;
+    if (entries.isEmpty) return;
+    final cutoff = DateTime.now().subtract(maxAge).millisecondsSinceEpoch;
+    // 用 <=：时间戳精确到毫秒，刚写入的墓碑与同一毫秒算出的 cutoff 相等，
+    // 严格小于会让「刚好到期」的那条永远清不掉。
+    entries.removeWhere((_, value) => value <= cutoff);
+    await setProfileDeletedEntries(entries);
+  }
+
   /// 上次退出时还有未 push 的改动，启动后补同步。
   static const _profilePendingAuto = 'profile_pending_auto';
 
   /// 已被用户移除的设备 ID：导入云端统计时跳过它们的归属，
   /// 避免「删了又回来」。
   static const _profileForgottenDevices = 'profile_forgotten_devices';
+
+  /// 用户主动删除过的按键条目（墓碑）：`'范围|键'` -> 删除时间戳（毫秒）。
+  ///
+  /// 设置同步的 merge 方向是「两端独有 key 都保留」的并集，删除本身不留痕迹，
+  /// 于是云端残留的旧条目会在下一次合并时把用户刚清掉的值带回来（典型现象：
+  /// 游戏库里清除某平台的默认模拟器，过一会儿又变回来了）。这里记下删除时间，
+  /// 合并时据此判定「对端那条是历史残留」还是「对方后来又真的设过」。
+  static const _profileDeletedEntries = 'profile_deleted_entries';
 
   /// 游戏级模拟器覆盖（JSON）：gameKey -> {emulator, core, args}。
   static const _gameEmulatorOverrides = 'game_emulator_overrides';
@@ -994,8 +1070,7 @@ class PreferencesService {
 
   /// 最近一次同步报告（JSON），无记录时为 null。
   static Future<String?> get profileLastReport async =>
-      (await _prefs).getString(_profileLastReport);
-  static Future<void> setProfileLastReport(String? value) async {
+      (await _prefs).getString(_profileLastReport);  static Future<void> setProfileLastReport(String? value) async {
     final prefs = await _prefs;
     if (value == null || value.isEmpty) {
       await prefs.remove(_profileLastReport);

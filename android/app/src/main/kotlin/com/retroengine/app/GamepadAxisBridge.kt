@@ -39,6 +39,9 @@ class GamepadAxisBridge(messenger: BinaryMessenger) {
     /** 最近一次收到实体方向键的时间：这类手柄的轴读数只是按键的「影子」。 */
     private var lastDpadKeyAt = 0L
 
+    /** 最近一次真正上报轴方向的时间：反过来给「轴先到」的手柄让按键让路。 */
+    private var lastAxisAt = 0L
+
     private val repeat = object : Runnable {
         override fun run() {
             val current = direction ?: return
@@ -47,9 +50,24 @@ class GamepadAxisBridge(messenger: BinaryMessenger) {
         }
     }
 
-    /** 记录按键形式的方向键，用来给轴输入让路。 */
-    fun noteKeyEvent(keyCode: Int) {
-        if (isDpadKey(keyCode)) lastDpadKeyAt = SystemClock.uptimeMillis()
+    /**
+     * 记录按键形式的方向键。
+     *
+     * 两个方向都要让路：
+     * - 按键先到 → [handleMotionEvent] 看 [lastDpadKeyAt] 不再上报轴；
+     * - 轴先到 → 这里返回 true，调用方直接吞掉这条按键。
+     *
+     * 少了后半段，一次按键会「轴报一次 + 键报一次」，焦点一跳两格
+     * （主界面网格、选项菜单里表现为「按一下跳过两个栏目」）。
+     *
+     * @return true 表示这条按键只是刚才轴事件的影子，应当丢弃。
+     */
+    fun noteKeyEvent(keyCode: Int): Boolean {
+        if (!isDpadKey(keyCode)) return false
+        val now = SystemClock.uptimeMillis()
+        val shadow = now - lastAxisAt < AXIS_SUPPRESS_MS
+        lastDpadKeyAt = now
+        return shadow
     }
 
     /**
@@ -100,6 +118,7 @@ class GamepadAxisBridge(messenger: BinaryMessenger) {
     }
 
     private fun emit(direction: String) {
+        lastAxisAt = SystemClock.uptimeMillis()
         channel.invokeMethod("direction", direction)
     }
 
@@ -129,5 +148,8 @@ class GamepadAxisBridge(messenger: BinaryMessenger) {
 
         /** 按键与轴同时存在时，以按键为准的时间窗。 */
         const val KEY_SUPPRESS_MS = 300L
+
+        /** 轴先到时，紧随其后的方向键按键视为影子、直接丢弃的时间窗。 */
+        const val AXIS_SUPPRESS_MS = 120L
     }
 }

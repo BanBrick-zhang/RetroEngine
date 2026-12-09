@@ -155,19 +155,35 @@ class _VideoPreviewState extends State<VideoPreview>
     width: double.infinity,
     height: widget.placeholderHeight,
     decoration: BoxDecoration(
-      color: AppTheme.subtleFill,
+      // 视频窗口一律黑底：副屏整块是黑的，占位与播放画面同色，
+      // 切换游戏时不会闪出一块白/灰的方片。
+      color: Colors.black,
       borderRadius: BorderRadius.circular(12),
     ),
     child: Column(
       mainAxisAlignment: MainAxisAlignment.center,
       children: <Widget>[
-        Icon(Icons.movie_outlined, size: 26, color: AppTheme.textSecondary),
+        const Icon(Icons.movie_outlined, size: 26, color: Colors.white38),
         const SizedBox(height: 6),
         Text(
           text,
-          style: TextStyle(color: AppTheme.textSecondary, fontSize: 12),
+          style: const TextStyle(color: Colors.white54, fontSize: 12),
         ),
       ],
+    ),
+  );
+
+  /// 视频准备中只占位、不放任何文案。
+  ///
+  /// 快速切换游戏时片源一换再换，每个新视频都要重新初始化；如果这段空窗
+  /// 显示「视频加载中…」，下屏就会不停闪字、比空白更刺眼。这里保持与
+  /// 播放画面一致的纯黑块，等画面就绪后直接替换，视觉上不跳。
+  Widget _blank() => Container(
+    width: double.infinity,
+    height: widget.placeholderHeight,
+    decoration: BoxDecoration(
+      color: Colors.black,
+      borderRadius: BorderRadius.circular(12),
     ),
   );
 
@@ -175,12 +191,17 @@ class _VideoPreviewState extends State<VideoPreview>
   Widget build(BuildContext context) {
     final controller = _controller;
     if (controller == null) {
-      return _placeholder(_failed ? '视频无法播放' : '暂无视频（搜刮后自动显示）');
+      if (_failed) return _placeholder('视频无法播放');
+      // 有片源但还没接手（刚切换游戏 / 正在初始化）：保持黑块，
+      // 不要退回「暂无视频」——那一帧在副屏就是一块亮色遮罩。
+      if ((widget.path ?? '').isNotEmpty) return _blank();
+      return _placeholder('暂无视频（搜刮后自动显示）');
     }
     return ValueListenableBuilder<VideoPlayerValue>(
       valueListenable: controller,
       builder: (context, value, _) {
-        if (!value.isInitialized) return _placeholder('视频加载中…');
+        // 正在初始化：安静占位，不显示「加载中」文案。
+        if (!value.isInitialized) return _blank();
         return ClipRRect(
           borderRadius: BorderRadius.circular(12),
           child: Stack(

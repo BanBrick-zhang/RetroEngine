@@ -1,7 +1,10 @@
 import 'package:flutter/material.dart';
 
+import '../models/gamepad_binding.dart';
 import '../services/library_service.dart';
 import '../theme.dart';
+import 'console_panel.dart';
+import 'gamepad_dialog.dart';
 
 /// 权限引导结果。
 enum DirectoryAccessOutcome {
@@ -32,32 +35,40 @@ Future<StorageAccessPrompt> ensureStorageAccessPrompt(
   }
   if (!isMounted()) return StorageAccessPrompt.cancelled;
 
-  final open = await showDialog<bool>(
+  final open = await showGamepadDialog<bool>(
     context: context,
-    builder: (dialogContext) => AlertDialog(
-      backgroundColor: AppTheme.surface,
-      title: Row(
-        children: [
-          Icon(Icons.folder_off_outlined, color: AppTheme.warning),
-          SizedBox(width: 10),
-          Text('需要文件访问权限',
-              style: TextStyle(color: AppTheme.textPrimary, fontSize: 17)),
-        ],
-      ),
-      content: Text(
+    builder: (dialogContext) => ConsolePanel(
+      title: '需要文件访问权限',
+      icon: Icons.folder_off_outlined,
+      shrinkWrap: true,
+      maxWidth: 480,
+      contentPadding: const EdgeInsets.fromLTRB(22, 2, 22, 14),
+      scrollable: false,
+      body: Text(
         '浏览和读取游戏库需要“所有文件访问权限”。\n'
         '开启后返回应用会自动继续，无需重新点击。',
-        style: TextStyle(color: AppTheme.textSecondary, fontSize: 13, height: 1.6),
+        style: TextStyle(
+          color: AppTheme.textSecondary,
+          fontSize: 13.5,
+          height: 1.65,
+        ),
       ),
       actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(dialogContext, false),
-          child: const Text('取消'),
+        ConsoleActionButton(
+          label: '取消',
+          action: GamepadAction.back,
+          onTap: () => Navigator.pop(dialogContext, false),
         ),
-        FilledButton(
-          onPressed: () => Navigator.pop(dialogContext, true),
-          child: const Text('打开权限设置'),
+        ConsoleActionButton(
+          label: '打开权限设置',
+          action: GamepadAction.open,
+          variant: ConsoleButtonVariant.primary,
+          onTap: () => Navigator.pop(dialogContext, true),
         ),
+      ],
+      hints: const [
+        GamepadHint('打开权限设置', action: GamepadAction.open),
+        GamepadHint('取消', action: GamepadAction.back),
       ],
     ),
   );
@@ -84,59 +95,76 @@ Future<DirectoryAccessOutcome> ensureDirectoryAccess(
   if (result.ok) return DirectoryAccessOutcome.granted;
   if (!isMounted()) return DirectoryAccessOutcome.cancelled;
 
-  final action = await showDialog<String>(
+  final action = await showGamepadDialog<String>(
     context: context,
-    builder: (dialogContext) => AlertDialog(
-      backgroundColor: AppTheme.surface,
-      title: Row(
-        children: [
-          Icon(Icons.lock_outline, color: AppTheme.warning),
-          SizedBox(width: 10),
-          Text('需要目录访问权限',
-              style: TextStyle(color: AppTheme.textPrimary, fontSize: 17)),
-        ],
-      ),
-      content: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              '应用无法读取所选目录，因此看不到 ROM 和 retroengine.toml。请授予“所有文件访问权限”：',
-              style: TextStyle(
-                  color: AppTheme.textSecondary, fontSize: 13, height: 1.6)),
-            const SizedBox(height: 12),
-            _statusRow('目录可访问', result.exists),
-            _statusRow('可读取', result.canRead),
-            _statusRow('可写入', result.canWrite),
-            _statusRow('所有文件访问权限', result.manageGranted ?? false),
-            const SizedBox(height: 12),
-            Text(
-              '点「打开权限设置」会直达该权限页面（Android 11 及以上位于'
-              '「特殊应用权限 → 所有文件访问权限」）。开启开关后直接返回本应用即可，'
-              '目录已自动保存，无需再次选择，应用会自动读取游戏库。',
-              style: TextStyle(
-                  color: AppTheme.textSecondary, fontSize: 12, height: 1.6)),
-            const SizedBox(height: 8),
-            Text(path,
-                style: TextStyle(
-                    color: AppTheme.textPrimary, fontSize: 11)),
-          ],
-        ),
-      ),
+    builder: (dialogContext) => ConsolePanel(
+      title: '需要目录访问权限',
+      icon: Icons.lock_outline,
+      maxWidth: 560,
+      contentPadding: const EdgeInsets.fromLTRB(22, 2, 22, 14),
       actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(dialogContext, 'cancel'),
-          child: const Text('取消'),
+        ConsoleActionButton(
+          label: '取消',
+          action: GamepadAction.back,
+          onTap: () => Navigator.pop(dialogContext, 'cancel'),
         ),
-        TextButton(
-          onPressed: () => Navigator.pop(dialogContext, 'settings'),
-          child: const Text('打开权限设置'),
+        ConsoleActionButton(
+          label: '打开权限设置',
+          icon: Icons.settings_outlined,
+          onTap: () => Navigator.pop(dialogContext, 'settings'),
         ),
-        FilledButton(
-          onPressed: () => Navigator.pop(dialogContext, 'retry'),
-          child: const Text('已授权，重新检测'),
+        ConsoleActionButton(
+          label: '已授权，重新检测',
+          action: GamepadAction.open,
+          variant: ConsoleButtonVariant.primary,
+          onTap: () => Navigator.pop(dialogContext, 'retry'),
         ),
+      ],
+      hints: const [
+        GamepadHint('选择', glyph: '↑↓'),
+        GamepadHint('重新检测', action: GamepadAction.open),
+        GamepadHint('取消', action: GamepadAction.back),
+      ],
+      children: [
+        Text(
+          '应用无法读取所选目录，因此看不到 ROM 和 retroengine.toml。请授予“所有文件访问权限”：',
+          style: TextStyle(
+            color: AppTheme.textSecondary,
+            fontSize: 13.5,
+            height: 1.65,
+          ),
+        ),
+        const SizedBox(height: 14),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          decoration: BoxDecoration(
+            color: AppTheme.palette.subtleFill,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: AppTheme.border),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _statusRow('目录可访问', result.exists),
+              _statusRow('可读取', result.canRead),
+              _statusRow('可写入', result.canWrite),
+              _statusRow('所有文件访问权限', result.manageGranted ?? false),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+        Text(
+          '点「打开权限设置」会直达该权限页面（Android 11 及以上位于'
+          '「特殊应用权限 → 所有文件访问权限」）。开启开关后直接返回本应用即可，'
+          '目录已自动保存，无需再次选择，应用会自动读取游戏库。',
+          style: TextStyle(
+            color: AppTheme.textSecondary,
+            fontSize: 12.5,
+            height: 1.65,
+          ),
+        ),
+        const SizedBox(height: 10),
+        Text(path, style: TextStyle(color: AppTheme.textPrimary, fontSize: 11)),
       ],
     ),
   );

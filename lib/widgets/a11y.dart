@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../theme.dart';
+import 'gamepad_dialog.dart';
 
 /// 无障碍最小触控面积（Material / WCAG 2.5.5 均要求 48dp）。
 const double kMinTouchTarget = 48;
@@ -74,7 +75,7 @@ Future<bool> confirmDestructive(
   String confirmLabel = '继续',
   String cancelLabel = '取消',
 }) async {
-  final result = await showDialog<bool>(
+  final result = await showGamepadDialog<bool>(
     context: context,
     builder: (dialogContext) => AlertDialog(
       backgroundColor: AppTheme.surface,

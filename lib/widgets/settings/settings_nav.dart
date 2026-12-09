@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -41,12 +43,71 @@ class SettingsContentTraversalPolicy extends ReadingOrderTraversalPolicy {
 
   @override
   bool inDirection(FocusNode currentNode, TraversalDirection direction) {
-    if (super.inDirection(currentNode, direction)) return true;
-    if (direction != TraversalDirection.up &&
-        direction != TraversalDirection.down) {
-      return false;
+    if (direction == TraversalDirection.up ||
+        direction == TraversalDirection.down) {
+      // 上下优先走自己的几何判断：双栏布局下 [ReadingOrderTraversalPolicy]
+      // 会把左右两列的卡片当成同一「阅读行」，一次 ↓ 可能串到另一列去，
+      // 表现为「按一下跳过两个设置项」。这里按矩形位置取真正的正下方。
+      if (_moveVertically(currentNode, direction)) return true;
+      if (super.inDirection(currentNode, direction)) return true;
+      return _wrapVertically(currentNode, direction == TraversalDirection.up);
     }
-    return _wrapVertically(currentNode, direction == TraversalDirection.up);
+    return super.inDirection(currentNode, direction);
+  }
+
+  /// 上下移动到「同一列里紧邻的那一项」。
+  ///
+  /// 判定顺序：
+  /// 1. 只要竖直方向在目标一侧的候选；
+  /// 2. 先看与本行横向有重叠的（同一列，双栏布局里就是本列下一张卡）；
+  /// 3. 没有同列候选时才取水平距离最近的（单栏布局 / 列走到底）。
+  ///
+  /// 找到就用策略的聚焦回调请求焦点，长列表里顺带把目标滚进视口。
+  bool _moveVertically(FocusNode currentNode, TraversalDirection direction) {
+    final scope = currentNode.nearestScope;
+    final base = currentNode.rect;
+    if (scope == null || base.isEmpty) return false;
+    final down = direction == TraversalDirection.down;
+    // 用中心点比较：卡片高度不一，按边比较会把「几乎同一行」的项判错。
+    final currentCenter = base.center.dy;
+
+    FocusNode? sameColumn;
+    double sameColumnScore = double.infinity;
+    FocusNode? nearest;
+    double nearestScore = double.infinity;
+
+    for (final node in scope.traversalDescendants) {
+      if (node == currentNode) continue;
+      if (node is FocusScopeNode) continue;
+      if (!node.canRequestFocus || node.context == null) continue;
+      final rect = node.rect;
+      if (rect.isEmpty) continue;
+      final dy = rect.center.dy - currentCenter;
+      if (down ? dy <= 0 : dy >= 0) continue;
+
+      final overlap =
+          math.min(rect.right, base.right) - math.max(rect.left, base.left);
+      final verticalGap = down
+          ? rect.top - base.bottom
+          : base.top - rect.bottom;
+      final horizontalGap = (rect.center.dx - base.center.dx).abs();
+
+      // 同列：竖直距离（贴得越近越好），重叠区越大越优先。
+      final columnScore = (verticalGap < 0 ? 0 : verticalGap) - overlap * 0.001;
+      if (overlap > 0 && columnScore < sameColumnScore) {
+        sameColumn = node;
+        sameColumnScore = columnScore;
+      }
+      if (horizontalGap < nearestScore) {
+        nearest = node;
+        nearestScore = horizontalGap;
+      }
+    }
+
+    final target = sameColumn ?? nearest;
+    if (target == null) return false;
+    requestFocusCallback(target, alignment: 0.5);
+    return true;
   }
 
   /// 上下越界回绕：向上一路走到第一个时落到最后一个，反方向同理。

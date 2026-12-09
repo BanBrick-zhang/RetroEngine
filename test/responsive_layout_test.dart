@@ -189,7 +189,7 @@ void main() {
     for (final label in const <String>[
       '确认',
       '返回',
-      '搜索',
+      '顶栏',
       '切换游戏',
       '切换标签',
       '选项',

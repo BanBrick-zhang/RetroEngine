@@ -30,6 +30,7 @@ import '../widgets/app_toast.dart';
 import '../widgets/decoded_file_image.dart';
 import '../widgets/emulator_picker.dart';
 import '../widgets/game_edit_dialog.dart';
+import '../widgets/gamepad_dialog.dart';
 import '../widgets/gamepad_navigation.dart';
 import '../widgets/video_preview.dart';
 import 'save_binding_screen.dart';
@@ -65,6 +66,12 @@ class _GameDetailScreenState extends State<GameDetailScreen>
   ///
   /// 落在这里，按 ← 是返回、按 → 是「更多」菜单，顶栏按钮都能走到。
   final FocusNode _chromeFocus = FocusNode(debugLabel: 'detail-chrome');
+
+  /// 「开始游戏」按钮：进页面后的默认焦点。
+  ///
+  /// 详情页的唯一主操作就是启动游戏，手柄进来直接按 A 就能玩，
+  /// 不必先按方向键找按钮。
+  final FocusNode _playFocus = FocusNode(debugLabel: 'detail-play');
 
   /// 平台对象始终来自 [LibraryController] 的最新快照：重新扫描后平台与游戏
   /// 都会是新对象，本页随之重新指向新对象，不会停留在旧数据上。
@@ -145,6 +152,7 @@ class _GameDetailScreenState extends State<GameDetailScreen>
     BackgroundScrapeService.instance.removeListener(_onBackgroundScrape);
     LibraryController.instance.removeListener(_onLibraryChanged);
     _chromeFocus.dispose();
+    _playFocus.dispose();
     super.dispose();
   }
 
@@ -525,7 +533,7 @@ class _GameDetailScreenState extends State<GameDetailScreen>
     }
     await PreferencesService.setPlaytimeUsagePrompted(true);
     if (!mounted) return;
-    final go = await showDialog<bool>(
+    final go = await showGamepadDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         backgroundColor: AppTheme.surface,
@@ -554,7 +562,7 @@ class _GameDetailScreenState extends State<GameDetailScreen>
 
   /// 启动前检查未通过时的确认框；返回 true 表示仍然启动。
   Future<bool?> _showPreflightDialog(LaunchDiagnostics diagnostics) {
-    return showDialog<bool>(
+    return showGamepadDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         backgroundColor: AppTheme.surface,
@@ -604,7 +612,7 @@ class _GameDetailScreenState extends State<GameDetailScreen>
     EmulatorLaunchOutcome outcome,
     LaunchDiagnostics diagnostics,
   ) {
-    return showDialog<void>(
+    return showGamepadDialog<void>(
       context: context,
       builder: (context) => AlertDialog(
         backgroundColor: AppTheme.surface,
@@ -783,7 +791,7 @@ class _GameDetailScreenState extends State<GameDetailScreen>
   /// 全量同步会处理所有已启用目录，包括其他游戏的存档，因此必须让用户
   /// 自己确认，而不是在详情页默默执行。
   Future<void> _offerSyncAll() async {
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showGamepadDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         backgroundColor: AppTheme.surface,
@@ -943,11 +951,12 @@ class _GameDetailScreenState extends State<GameDetailScreen>
   Widget _actionRow({bool labelled = false}) {
     String? caption(String label) => labelled ? label : null;
     final launch = _actionButton(
+      focusNode: _playFocus,
       icon: Icons.play_arrow_rounded,
       label: caption('开始游戏'),
       color: AppTheme.accent,
-      // 「开始游戏」是唯一的主操作：强调色实心、尺寸略大，手柄选中时和
-      // 收藏 / 同步这类次要操作一眼就能分开。
+      // 「开始游戏」是唯一的主操作：三个按钮尺寸完全一致，只靠强调色
+      // 实心底与反色图标区分主次（见 [_actionButton]）。
       primary: true,
       wide: !labelled,
       busy: _launching,
@@ -979,27 +988,38 @@ class _GameDetailScreenState extends State<GameDetailScreen>
     );
 
     if (labelled) {
-      return Row(
-        children: [
-          Expanded(child: FocusGlow(radius: 10, child: launch)),
-          const SizedBox(width: 10),
-          Expanded(child: FocusGlow(radius: 10, child: favorite)),
-          const SizedBox(width: 10),
-          Expanded(child: FocusGlow(radius: 10, child: sync)),
-        ],
+      // 左右各留出光晕的扩散空间：卡片会裁剪子内容，按钮贴边时
+      // 最左 / 最右两个的焦点光晕会被裁掉一条。
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        child: Row(
+          children: [
+            Expanded(child: FocusGlow(radius: 10, child: launch)),
+            const SizedBox(width: 10),
+            Expanded(child: FocusGlow(radius: 10, child: favorite)),
+            const SizedBox(width: 10),
+            Expanded(child: FocusGlow(radius: 10, child: sync)),
+          ],
+        ),
       );
     }
-    // 图标态（单屏信息栏 / 双屏左栏）：三个按钮铺满整行，「开始游戏」占
-    // 更大的一份宽度并使用强调色实心底；收藏 / 同步保持次要样式。
-    // 以前三个 40×40 方块挤在两头、中间留白，看起来既不整齐也不分主次。
-    return Row(
-      children: [
-        Expanded(flex: 5, child: FocusGlow(radius: 11, child: launch)),
-        const SizedBox(width: 8),
-        Expanded(flex: 4, child: FocusGlow(radius: 10, child: favorite)),
-        const SizedBox(width: 8),
-        Expanded(flex: 4, child: FocusGlow(radius: 10, child: sync)),
-      ],
+    // 图标态（单屏信息栏 / 双屏左栏）：三个按钮等宽等高、铺满整行，
+    // 只有「开始游戏」用强调色实心底区分主次——统一规格后这一行视觉上
+    // 是一条整齐的操作栏，不再是「一大两小」的错落尺寸。
+    //
+    // 内缩 12：信息栏卡片的圆角裁剪会把贴边按钮的焦点光晕切掉，
+    // 留出这段间距后最左 / 最右两枚的光圈才是完整的。
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      child: Row(
+        children: [
+          Expanded(child: FocusGlow(radius: 11, child: launch)),
+          const SizedBox(width: 8),
+          Expanded(child: FocusGlow(radius: 10, child: favorite)),
+          const SizedBox(width: 8),
+          Expanded(child: FocusGlow(radius: 10, child: sync)),
+        ],
+      ),
     );
   }
 
@@ -1009,7 +1029,7 @@ class _GameDetailScreenState extends State<GameDetailScreen>
   /// 三个按钮的表现一模一样。
   ///
   /// - [label] 非空时在图标右侧显示文字（等宽布局下使用）；
-  /// - [primary] 主操作（开始游戏）：强调色实心底 + 反色图标，图标态下更高；
+  /// - [primary] 主操作（开始游戏）：强调色实心底 + 反色图标，尺寸与其它按钮一致；
   /// - [wide] 由父级 Expanded 撑满可用宽度（按钮不再固定成方块）。
   Widget _actionButton({
     required IconData icon,
@@ -1022,6 +1042,7 @@ class _GameDetailScreenState extends State<GameDetailScreen>
     bool wide = false,
     VoidCallback? onTap,
     String? tooltip,
+    FocusNode? focusNode,
   }) {
     final interactive = enabled && !busy && onTap != null;
     // 主操作是实心强调色底，图标必须用反色才不会糊在一起。
@@ -1029,13 +1050,13 @@ class _GameDetailScreenState extends State<GameDetailScreen>
         ? AppTheme.textSecondary
         : (primary ? AppTheme.onAccent : color);
     final button = InkWell(
+      focusNode: focusNode,
       onTap: interactive ? onTap : null,
       borderRadius: BorderRadius.circular(10),
       child: Container(
-        // 主操作在图标态下更高，配合更宽的占位，形成明确的主次层级。
-        height: primary && label == null
-            ? kDetailActionPrimaryHeight
-            : kDetailActionHeight,
+        // 三个按钮统一规格：主次只靠颜色（实心强调色 / 次要底色）区分，
+        // 尺寸不再做差异化，横向排开时是一条齐平的操作栏。
+        height: kDetailActionHeight,
         width: label == null && !wide ? kDetailActionHeight : null,
         padding: label == null
             ? EdgeInsets.zero
@@ -1390,6 +1411,8 @@ class _GameDetailScreenState extends State<GameDetailScreen>
               // 按 ↑ 走到顶后焦点交给「更多」，再按 ← 依次是通关、返回。
               body: GamepadPageScope(
                 chromeFocusNode: _chromeFocus,
+                // 进页面默认停在「开始游戏」上：手柄按 A 直接启动。
+                initialFocusNode: _playFocus,
                 child: Stack(
                   children: [Positioned.fill(child: _carouselBody())],
                 ),
@@ -1579,10 +1602,8 @@ class _GameDetailScreenState extends State<GameDetailScreen>
               height: 1.25,
             ),
           ),
-          if (dev != null && dev.isNotEmpty)
-            _secondaryMetaLine('开发商', dev),
-          if (date != null && date.isNotEmpty)
-            _secondaryMetaLine('发售日期', date),
+          if (dev != null && dev.isNotEmpty) _secondaryMetaLine('开发商', dev),
+          if (date != null && date.isNotEmpty) _secondaryMetaLine('发售日期', date),
           const SizedBox(height: 16),
           // 三个按钮等宽、都带文字，视觉上完全一致。
           _actionRow(labelled: true),
@@ -1969,7 +1990,7 @@ class _MediaCarouselState extends State<_MediaCarousel> {
   /// 全屏查看当前媒体：手柄 A 打开，A / B / 点击任意处关闭。
   void _openViewer(_MediaItem item) {
     if (item.isVideo) return;
-    showDialog<void>(
+    showGamepadDialog<void>(
       context: context,
       barrierColor: Colors.black.withValues(alpha: 0.9),
       builder: (_) => _MediaViewer(item: item),
@@ -2238,15 +2259,11 @@ class _MediaViewer extends StatelessWidget {
 /// 两者高度不一致会让整行统计高低不齐，这里抽成常量统一约束。
 const double kDetailHeaderChipHeight = 34;
 
-/// 信息栏操作行的次要按钮高度（收藏 / 同步）。
-const double kDetailActionHeight = 40;
-
-/// 信息栏操作行的主操作高度（开始游戏）。
+/// 信息栏操作行的按钮高度（开始游戏 / 收藏 / 同步）。
 ///
-/// 「开始游戏」是详情页唯一的主操作：图标态下比次要按钮高 8dp、并且占更宽的
-/// 一份宽度，一眼就能分出主次。宽度不再固定成方块——三个 40×40 方块挤在两头
-/// 既留白又分不出重点。
-const double kDetailActionPrimaryHeight = 48;
+/// 三个按钮统一规格，主次只靠颜色区分：开始游戏是强调色实心底，收藏与
+/// 同步是次要底色。
+const double kDetailActionHeight = 40;
 
 /// 详情页溢出菜单中的操作。
 ///

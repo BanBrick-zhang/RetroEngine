@@ -251,10 +251,36 @@ class _LibraryScreenState extends State<LibraryScreen>
   /// 「网格视图里选不中游戏卡片」。作用域节点不参与命中，只作为遍历起点。
   late final FocusScopeNode _gamepadFocus;
 
-  /// 顶栏的「筛选」按钮：↑ 从内容区跳到顶栏时的落点。
+  /// 顶栏的「筛选」按钮。
   ///
   /// 落在筛选上，按 ← 是搜索、按 → 是切换视图，顶栏所有按钮都能碰到。
   final FocusNode _toolbarFocus = FocusNode(debugLabel: 'toolbar-entry');
+
+  /// 顶栏「搜索」按钮：X 键的落点。
+  ///
+  /// 需求是「X 只把焦点送到右上角的搜索 / 筛选 / 视图切换按钮处」，
+  /// 落在最左侧的搜索上，← / → 就能把三个按钮都走一遍。
+  final FocusNode _searchFocus = FocusNode(debugLabel: 'toolbar-search');
+
+  /// 顶栏按钮组的宿主节点（自身不可聚焦）。
+  ///
+  /// 只用来判定「焦点是不是还在工具栏里」——按键要冒泡到工具栏这一层
+  /// 才能被 [_handleToolbarKey] 接住，退出工具栏时也据此还原焦点。
+  final FocusNode _toolbarHostFocus = FocusNode(
+    debugLabel: 'toolbar-host',
+    skipTraversal: true,
+    canRequestFocus: false,
+  );
+
+  /// 左侧常驻选项栏的宿主节点（自身不可聚焦）。
+  ///
+  /// 用来判定焦点是否被锁在选项栏内：方向键在栏内上下移动，
+  /// 但不管怎么按都不会移出栏外，只有 B 键能把焦点还回内容区。
+  final FocusNode _railHostFocus = FocusNode(
+    debugLabel: 'side-menu-rail-host',
+    skipTraversal: true,
+    canRequestFocus: false,
+  );
 
   /// 视图切换按钮的焦点节点。
   ///
@@ -852,6 +878,8 @@ class _LibraryScreenState extends State<LibraryScreen>
   /// 顶部搜索按钮：弹出搜索框，输入即时过滤下方卡片。
   Widget _searchButton() {
     return _toolbarIcon(
+      // X 键的落点：进顶栏后从搜索开始，← / → 就能走遍三个按钮。
+      focusNode: _searchFocus,
       icon: Icons.search_rounded,
       tooltip: _query.isEmpty ? '搜索' : '搜索：$_query',
       active: _query.isNotEmpty,
@@ -1136,8 +1164,11 @@ class _LibraryScreenState extends State<LibraryScreen>
     _exitTimer?.cancel();
     _gamepadFocus.dispose();
     _toolbarFocus.dispose();
+    _searchFocus.dispose();
+    _toolbarHostFocus.dispose();
     _viewModeFocus.dispose();
     _railFocus.dispose();
+    _railHostFocus.dispose();
     super.dispose();
   }
 
@@ -1158,6 +1189,29 @@ class _LibraryScreenState extends State<LibraryScreen>
 
     // 先用用户自定义映射判定，再回落键盘别名（Enter / Esc / Q / E / `/`）。
     final action = _bindings.actionOf(key);
+    // 焦点停在左侧选项栏里：这里只放行「上下移动 / A / B / START」，
+    // 其余按键（L/R 切标签、X 去顶栏……）一律吞掉，保证焦点不会离开选项栏。
+    if (_isRailNode(FocusManager.instance.primaryFocus)) {
+      if (action == GamepadAction.back ||
+          key == LogicalKeyboardKey.escape) {
+        return _handleBack();
+      }
+      if (action == GamepadAction.open || key == LogicalKeyboardKey.enter) {
+        // 交给选项栏图标自己响应 ActivateIntent。
+        return KeyEventResult.ignored;
+      }
+      if (action == GamepadAction.menu) {
+        _focusPinnedMenu();
+        return KeyEventResult.handled;
+      }
+      final railDirection = _directionOf(key);
+      if (railDirection != null) {
+        return _handleDirection(railDirection)
+            ? KeyEventResult.handled
+            : KeyEventResult.ignored;
+      }
+      return KeyEventResult.handled;
+    }
     // 除 B / Esc 之外的任何按键都会打断「连按两次 B 退出」的预备状态。
     if (action != GamepadAction.back && key != LogicalKeyboardKey.escape) {
       _disarmExit();
@@ -1168,7 +1222,9 @@ class _LibraryScreenState extends State<LibraryScreen>
       case GamepadAction.back:
         return _handleBack();
       case GamepadAction.search:
-        _openSearchDialog();
+        // X 只负责把焦点送到右上角的搜索 / 筛选 / 视图切换按钮，不弹窗；
+        // 到了那里再按 A 才会打开搜索框。
+        _focusToolbarSearch();
         return KeyEventResult.handled;
       case GamepadAction.prevGame:
         // 焦点停在顶栏按钮 / 标签上时，左右键先交给焦点遍历（在按钮之间
@@ -1249,11 +1305,37 @@ class _LibraryScreenState extends State<LibraryScreen>
 
   /// 方向键语义，键盘方向键 / 手柄十字键 / 原生「轴」事件共用。
   ///
-  /// 返回 true 表示已消费：←/→ 切换游戏、↑ 在内容区走到头后交给顶栏。
+  /// 返回 true 表示已消费：←/→ 切换游戏、↑ 在内容区内部移动。
   /// 返回 false 时事件继续冒泡，由 [moveFocusInDirection] 做默认遍历。
   bool _handleDirection(TraversalDirection direction) {
+    final primary = FocusManager.instance.primaryFocus;
+    // 焦点被锁在左侧选项栏里：↑/↓ 在栏内移动，走到头也不外溢；
+    // ←/→ 同样不外溢（栏是单列，横移没有意义）。只有 B 能离开。
+    if (_isRailNode(primary)) {
+      if ((direction == TraversalDirection.up ||
+              direction == TraversalDirection.down) &&
+          primary != null) {
+        primary.focusInDirection(direction);
+      }
+      return true;
+    }
+    // 焦点在顶栏工具栏里：↑ 到头（无操作）、↓ 回内容区、←/→ 在按钮间移动。
+    if (_isToolbarNode(primary)) {
+      switch (direction) {
+        case TraversalDirection.up:
+          return true;
+        case TraversalDirection.down:
+          _returnFocusToContent();
+          return true;
+        case TraversalDirection.left:
+        case TraversalDirection.right:
+          // 返回 false：交给默认的焦点遍历（工具栏自己的遍历分组内横移），
+          // 走到头也找不到候选，焦点自然留在工具栏里。
+          return false;
+      }
+    }
     // 内容区还没有选中项：先用这一下方向键把焦点补进内容区，避免「按了没反应」。
-    if (FocusManager.instance.primaryFocus is FocusScopeNode) {
+    if (primary is FocusScopeNode) {
       final focused = _focusFirstInContent();
       // 轮播视图没有「逐张可停留的卡片焦点」：只补焦点不翻页的话，焦点落到轮播
       // 节点上、画面仍停在第一张，用户会觉得左右键完全没反应（正是「打开 app 后
@@ -1293,18 +1375,14 @@ class _LibraryScreenState extends State<LibraryScreen>
         if (_focusOnChrome) return false;
         return _stepGame(delta) == KeyEventResult.handled;
       case TraversalDirection.up:
-        // ↑：内容区走到最上面后继续按，把焦点交给顶栏（搜索 / 筛选 / 视图切换）。
-        // 页面作用域只包 body，默认遍历看不到顶栏，不显式跳一下的话
-        // 手柄永远进不了顶栏——这正是「选不到视图切换和筛选」的原因。
-        final primary = FocusManager.instance.primaryFocus;
-        if (primary == null) return false;
-        // 先让默认遍历在内容区内部往上走（网格的上一行、标签条）。
-        if (!identical(primary, _gamepadFocus) &&
-            primary.focusInDirection(TraversalDirection.up)) {
-          return true;
-        }
-        if (_toolbarFocus.context == null) return false;
-        _toolbarFocus.requestFocus();
+        // ↑：只在内容区内部往上走（网格的上一行）。
+        //
+        // 这里刻意不再「走到头就跳顶栏」：需求是方向键只能操控游戏卡片，
+        // 顶栏属于另一个入口（X 键聚焦），否则焦点会在卡片 / 顶栏之间乱跳。
+        // 走到最上面一行后返回 false，交给默认遍历；内容区外没有候选，
+        // 于是这次按键什么也不做，焦点稳定停在卡片上。
+        if (primary == null || identical(primary, _gamepadFocus)) return false;
+        primary.focusInDirection(TraversalDirection.up);
         return true;
       case TraversalDirection.down:
         return false;
@@ -1355,20 +1433,92 @@ class _LibraryScreenState extends State<LibraryScreen>
   bool _isChromeNode(FocusNode? node) {
     if (node == null || node is FocusScopeNode) return false;
     if (node.debugLabel == 'carousel') return false;
-    if (node == _toolbarFocus || node == _viewModeFocus || node == _railFocus) {
+    if (_isToolbarNode(node) || _isRailNode(node)) {
       return true;
     }
     for (var cursor = node.parent; cursor != null; cursor = cursor.parent) {
       if (identical(cursor, _gamepadFocus)) return false;
-      if (identical(cursor, _toolbarFocus) ||
-          identical(cursor, _viewModeFocus) ||
-          identical(cursor, _railFocus)) {
+      if (identical(cursor, _toolbarHostFocus) ||
+          identical(cursor, _railHostFocus)) {
         return true;
       }
     }
     // 父链断掉（节点已销毁 / 从未挂上焦点树）：按内容区处理，
     // 交给翻页逻辑，而不是让这次按键消失。
     return node.parent != null;
+  }
+
+  /// 焦点是否停在左侧常驻选项栏内（含栏内图标按钮及其子节点）。
+  bool _isRailNode(FocusNode? node) {
+    if (node == null || node is FocusScopeNode) return false;
+    for (FocusNode? cursor = node; cursor != null; cursor = cursor.parent) {
+      if (identical(cursor, _railHostFocus)) return true;
+    }
+    return false;
+  }
+
+  /// 焦点是否停在顶栏工具栏内（搜索 / 筛选 / 视图切换）。
+  bool _isToolbarNode(FocusNode? node) {
+    if (node == null || node is FocusScopeNode) return false;
+    if (identical(node, _searchFocus) ||
+        identical(node, _toolbarFocus) ||
+        identical(node, _viewModeFocus)) {
+      return true;
+    }
+    for (FocusNode? cursor = node; cursor != null; cursor = cursor.parent) {
+      if (identical(cursor, _toolbarHostFocus)) return true;
+    }
+    return false;
+  }
+
+  /// X：把焦点送到顶栏最左侧的搜索按钮（不打开搜索框）。
+  ///
+  /// 先记下当前卡片，之后按 B 才能原地还回去；从选项栏里按 X 不会走到这里
+  /// （[_handleGamepadKey] 已经保证选项栏内焦点不外溢）。
+  void _focusToolbarSearch() {
+    final primary = FocusManager.instance.primaryFocus;
+    if (primary != null &&
+        !identical(primary, _gamepadFocus) &&
+        !_isRailNode(primary) &&
+        !_isToolbarNode(primary)) {
+      _lastCardNode = primary;
+    }
+    if (_searchFocus.context != null) {
+      _searchFocus.requestFocus();
+    }
+  }
+
+  /// 顶栏工具栏的按键：在 toolbar 内部横向移动、↓/B 回到内容区。
+  ///
+  /// 工具栏在 body 的焦点作用域之外，页面的 [_handleGamepadKey] 收不到这里的
+  /// 事件，所以在工具栏外层补一层转发；↑ 到头不动作，保证焦点不会往上飞出屏幕。
+  KeyEventResult _handleToolbarKey(KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+    final action = _bindings.actionOf(key);
+    if (action == GamepadAction.back || key == LogicalKeyboardKey.escape) {
+      _returnFocusToContent();
+      return KeyEventResult.handled;
+    }
+    if (action == GamepadAction.search ||
+        key == LogicalKeyboardKey.slash) {
+      // 已经在工具栏里：X 把焦点定位到搜索按钮，重复按下不会打开弹窗。
+      _searchFocus.requestFocus();
+      return KeyEventResult.handled;
+    }
+    if (action == GamepadAction.menu) {
+      _focusPinnedMenu();
+      return KeyEventResult.handled;
+    }
+    // A / Enter 交给按钮自己（ActivateIntent）。
+    if (action == GamepadAction.open || key == LogicalKeyboardKey.enter) {
+      return KeyEventResult.ignored;
+    }
+    final direction = _directionOf(key);
+    if (direction == null) return KeyEventResult.ignored;
+    return _handleDirection(direction)
+        ? KeyEventResult.handled
+        : KeyEventResult.ignored;
   }
 
   /// A / Enter：打开当前焦点卡片、轮播居中页，或当前视图的第一款游戏。
@@ -1394,6 +1544,13 @@ class _LibraryScreenState extends State<LibraryScreen>
   ///
   /// 库页本身是首页，没有上一级页面可退，所以返回语义落在「撤销当前临时状态」上。
   KeyEventResult _handleBack() {
+    // 焦点在常驻选项栏 / 顶栏工具栏里：B 的第一语义是「退出这块区域」，
+    // 把焦点还给进入前那张卡片，而不是顺手清掉搜索词或筛选项。
+    if (_isRailNode(FocusManager.instance.primaryFocus) ||
+        _isToolbarNode(FocusManager.instance.primaryFocus)) {
+      _returnFocusToContent();
+      return KeyEventResult.handled;
+    }
     if (_query.isNotEmpty) {
       setState(() => _query = '');
       return KeyEventResult.handled;
@@ -1478,7 +1635,12 @@ class _LibraryScreenState extends State<LibraryScreen>
   /// START：焦点送进常驻选项栏的第一项，并记住原来的卡片以便 B 退回。
   void _focusPinnedMenu() {
     final primary = FocusManager.instance.primaryFocus;
-    if (primary != null && !identical(primary, _gamepadFocus)) {
+    // 只记住内容区的节点：焦点本来就在选项栏 / 顶栏里时再按 START，
+    // 不能把它们自己记成「返回目标」，否则 B 会在两块区域之间来回跳。
+    if (primary != null &&
+        !identical(primary, _gamepadFocus) &&
+        !_isRailNode(primary) &&
+        !_isToolbarNode(primary)) {
       _lastCardNode = primary;
     }
     if (_railFocus.context != null) {
@@ -1490,7 +1652,12 @@ class _LibraryScreenState extends State<LibraryScreen>
   void _returnFocusToContent() {
     final previous = _lastCardNode;
     _lastCardNode = null;
-    if (previous != null && previous.context != null) {
+    // 只在目标仍挂在树上、且确实属于内容区时才原样还回去；
+    // 节点已随视图重建销毁时退回「内容区第一个可聚焦项」。
+    if (previous != null &&
+        previous.context != null &&
+        !_isRailNode(previous) &&
+        !_isToolbarNode(previous)) {
       previous.requestFocus();
       return;
     }
@@ -2241,6 +2408,7 @@ class _LibraryScreenState extends State<LibraryScreen>
           // 这里补一个纯转发节点（自身不可聚焦、不参与遍历），让 B / START
           // 在选项栏里同样生效，否则「START 进选项栏后再按 B 出不来」。
           child: Focus(
+            focusNode: _railHostFocus,
             canRequestFocus: false,
             skipTraversal: true,
             onKeyEvent: (_, KeyEvent event) => _handleGamepadKey(event),
@@ -2395,12 +2563,33 @@ class _LibraryScreenState extends State<LibraryScreen>
       // 顶部栏由平台标签条独占，当前平台与其后所有平台横向排列；
       // 搜索 / 筛选 / 视图按钮紧随其后，与平台图标同一行。
       title: _platformStrip(),
-      actions: [
-        _searchButton(),
-        _filterButton(),
-        _viewModeButton(),
-        const SizedBox(width: 4),
-      ],
+      actions: [_toolbarCluster()],
+    );
+  }
+
+  /// 右上角的「搜索 / 筛选 / 视图切换」按钮组。
+  ///
+  /// 三个按钮包在同一个遍历分组 + 一层按键转发里：
+  /// - X 键把焦点送进来（落在搜索上）；
+  /// - ←/→ 只在三个按钮之间移动，到头为止，不会滑进标签条；
+  /// - ↓ / B 回到内容区，↑ 到头不动作。
+  Widget _toolbarCluster() {
+    return Focus(
+      focusNode: _toolbarHostFocus,
+      canRequestFocus: false,
+      skipTraversal: true,
+      onKeyEvent: (_, KeyEvent event) => _handleToolbarKey(event),
+      child: FocusTraversalGroup(
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _searchButton(),
+            _filterButton(),
+            _viewModeButton(),
+            const SizedBox(width: 4),
+          ],
+        ),
+      ),
     );
   }
 
@@ -2460,7 +2649,7 @@ class _LibraryScreenState extends State<LibraryScreen>
                 children: [
                   chip('A', '确认'),
                   chip('B', '返回'),
-                  chip('X', '搜索'),
+                  chip('X', '顶栏'),
                 ],
               ),
             ),

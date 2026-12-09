@@ -2,8 +2,11 @@ import 'package:flutter/material.dart';
 
 import '../data/emulator_catalog.dart';
 import '../models/emulator.dart';
+import '../models/gamepad_binding.dart';
 import '../services/emulator_service.dart';
 import '../theme.dart';
+import 'console_panel.dart';
+import 'gamepad_dialog.dart';
 
 /// 选择结果：`config == null && removed == true` 表示清除该平台的默认模拟器。
 class EmulatorPickResult {
@@ -14,13 +17,19 @@ class EmulatorPickResult {
 }
 
 /// 弹出模拟器选择框；用户取消时返回 null。
+///
+/// 走 [showGamepadDialog]：这个弹窗常在「启动游戏」时被拉起，手柄用户必须
+/// 能直接上下选模拟器，而不是拿焦点去撞背景页面。
 Future<EmulatorPickResult?> showEmulatorPicker(
   BuildContext context, {
   required String platformName,
   EmulatorConfig? initial,
 }) {
-  return showDialog<EmulatorPickResult>(
+  return showGamepadDialog<EmulatorPickResult>(
     context: context,
+    // 面板顶部有「重新扫描」，按几何顺序抢焦点会落到它上面；
+    // 这里等列表加载完，由 _focusFirstOption 把焦点直接交给第一行。
+    autofocusFirst: false,
     builder: (context) =>
         _EmulatorPickerDialog(platformName: platformName, initial: initial),
   );
@@ -47,6 +56,15 @@ class _EmulatorPickerDialogState extends State<_EmulatorPickerDialog> {
   bool _loading = true;
   bool _passRom = true;
 
+  /// 每行的焦点节点按包名缓存：选中项变化会重建整棵列表，
+  /// 节点跟着重建的话焦点会瞬间掉到对话框作用域上（表现为「手柄按了就没了」）。
+  final Map<String, FocusNode> _rowNodes = <String, FocusNode>{};
+
+  FocusNode _rowNode(String id) => _rowNodes.putIfAbsent(
+    id,
+    () => FocusNode(debugLabel: 'emulator-pick-$id'),
+  );
+
   String get _platformKey => emulatorPlatformKey(widget.platformName);
 
   @override
@@ -59,6 +77,10 @@ class _EmulatorPickerDialogState extends State<_EmulatorPickerDialog> {
 
   @override
   void dispose() {
+    for (final node in _rowNodes.values) {
+      node.dispose();
+    }
+    _rowNodes.clear();
     _coreController.dispose();
     super.dispose();
   }
@@ -80,6 +102,62 @@ class _EmulatorPickerDialogState extends State<_EmulatorPickerDialog> {
           .toList();
       _loading = false;
     });
+    // 加载完成前没有任何可聚焦项，手柄按 A 只会落到「取消」上；
+    // 列表出来后帧尾把焦点交给第一行，用户按方向键即可继续。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _loading) return;
+      _focusFirstOption();
+    });
+  }
+
+  /// 把焦点交给列表里第一行可选项（有选中项时优先回到选中那一行）。
+  ///
+  /// 面板顶部还有「重新扫描」等工具按钮，只按几何位置取最靠前的控件会落到
+  /// 它们身上，手柄用户打开弹窗后得先往下按两下才开始选模拟器。
+  ///
+  /// 这里不再判断 `highlightMode`：手柄只报轴、不产生 KeyEvent 时它一直停在
+  /// touch 模式，于是焦点永远留在对话框作用域上，方向键只能把选中丢给按钮栏。
+  void _focusFirstOption() {
+    final scope = FocusManager.instance.primaryFocus?.nearestScope;
+    if (scope == null) return;
+    final rows = <FocusNode>[
+      for (final node in scope.traversalDescendants)
+        if (node is! FocusScopeNode &&
+            node.canRequestFocus &&
+            node.context != null &&
+            (node.debugLabel?.startsWith('emulator-pick-') ?? false))
+          node,
+    ];
+    final selectedPackage = _selected?.packageName;
+    final preferred = selectedPackage == null
+        ? null
+        : rows.cast<FocusNode?>().firstWhere(
+            (node) => node?.debugLabel == 'emulator-pick-$selectedPackage',
+            orElse: () => null,
+          );
+    if (preferred != null) {
+      preferred.requestFocus();
+      return;
+    }
+    if (rows.isNotEmpty) {
+      rows.first.requestFocus();
+      return;
+    }
+    FocusNode? best;
+    var bestTop = double.infinity;
+    var bestLeft = double.infinity;
+    for (final node in scope.traversalDescendants) {
+      if (node is FocusScopeNode) continue;
+      if (!node.canRequestFocus || node.context == null) continue;
+      final rect = node.rect;
+      if (rect.isEmpty) continue;
+      if (rect.top > bestTop + 0.5) continue;
+      if ((rect.top - bestTop).abs() <= 0.5 && rect.left >= bestLeft) continue;
+      best = node;
+      bestTop = rect.top;
+      bestLeft = rect.left;
+    }
+    best?.requestFocus();
   }
 
   void _selectCandidate(EmulatorCandidate candidate) {
@@ -114,155 +192,171 @@ class _EmulatorPickerDialogState extends State<_EmulatorPickerDialog> {
   bool _isSelectedPackage(String packageName) =>
       _selected?.packageName == packageName;
 
+  Future<void> _rescan() async {
+    setState(() => _loading = true);
+    await _load();
+  }
+
   @override
   Widget build(BuildContext context) {
-    return AlertDialog(
-      backgroundColor: AppTheme.surface,
-      titlePadding: const EdgeInsets.fromLTRB(20, 18, 20, 0),
-      contentPadding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-      title: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(
-            '默认模拟器 · ${widget.platformName}',
-            style: TextStyle(color: AppTheme.textPrimary, fontSize: 17),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            '启动该平台游戏时使用的应用',
-            style: TextStyle(color: AppTheme.textSecondary, fontSize: 11),
-          ),
-        ],
-      ),
-      content: SizedBox(
-        width: (MediaQuery.of(context).size.width * 0.92)
-            .clamp(280.0, 440.0)
-            .toDouble(),
-        height: (MediaQuery.of(context).size.height * 0.58)
-            .clamp(220.0, 420.0)
-            .toDouble(),
-        child: _loading
-            ? const Center(
-                child: SizedBox(
-                  width: 22,
-                  height: 22,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                ),
-              )
-            : ListView(
-                children: [
-                  if (_candidates.isNotEmpty) ...[
-                    _sectionTitle('已安装的推荐模拟器'),
-                    for (final candidate in _candidates)
-                      _candidateTile(candidate),
-                  ] else if (emulatorCandidates(widget.platformName).isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(4, 8, 4, 4),
-                      child: Text(
-                        '未检测到该平台的推荐模拟器，请先安装，'
-                        '或从下方已安装应用中选择',
-                        style: TextStyle(
-                          color: AppTheme.warning.withValues(alpha: 0.9),
-                          fontSize: 11,
-                        ),
-                      ),
-                    ),
-                  if (_notInstalled.isNotEmpty) ...[
-                    const SizedBox(height: 6),
-                    _sectionTitle('未安装的推荐模拟器'),
-                    for (final candidate in _notInstalled)
-                      _candidateTile(candidate, installed: false),
-                  ],
-                  if (_selected?.mode == LaunchMode.retroArch) ...[
-                    const SizedBox(height: 8),
-                    _sectionTitle('RetroArch 核心'),
-                    _coreSelector(),
-                    const SizedBox(height: 8),
-                  ],
-                  _sectionTitle('其他已安装应用'),
+    return ConsolePanel(
+      title: '默认模拟器',
+      subtitle: '${widget.platformName} · 启动该平台游戏时使用的应用',
+      icon: Icons.gamepad_rounded,
+      headerActions: [
+        ConsoleActionButton(
+          label: _loading ? '扫描中' : '重新扫描',
+          icon: Icons.refresh_rounded,
+          enabled: !_loading,
+          onTap: _rescan,
+        ),
+      ],
+      body: _loading
+          ? const Center(
+              child: SizedBox(
+                width: 22,
+                height: 22,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+            )
+          : ListView(
+              padding: EdgeInsets.zero,
+              children: [
+                if (_candidates.isNotEmpty) ...[
+                  ConsoleSectionHeader(
+                    '已安装的推荐模拟器',
+                    subtitle: '${_candidates.length} 个',
+                  ),
+                  for (final candidate in _candidates)
+                    _candidateTile(candidate),
+                ] else if (emulatorCandidates(widget.platformName).isNotEmpty)
                   Padding(
-                    padding: const EdgeInsets.only(bottom: 4),
-                    child: SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      dense: true,
-                      title: Text(
-                        '把游戏文件传给所选应用',
-                        style: TextStyle(
-                          color: AppTheme.textPrimary,
-                          fontSize: 12,
-                        ),
+                    padding: const EdgeInsets.fromLTRB(4, 4, 4, 8),
+                    child: Text(
+                      '未检测到该平台的推荐模拟器，请先安装，'
+                      '或从下方已安装应用中选择',
+                      style: TextStyle(
+                        color: AppTheme.warning.withValues(alpha: 0.9),
+                        fontSize: 12,
                       ),
-                      subtitle: Text(
-                        '关闭后仅打开应用主界面',
-                        style: TextStyle(
-                          color: AppTheme.textSecondary,
-                          fontSize: 11,
-                        ),
-                      ),
-                      value: _passRom,
-                      onChanged: (value) {
-                        setState(() {
-                          _passRom = value;
-                          final selected = _selected;
-                          if (selected != null &&
-                              selected.mode != LaunchMode.retroArch) {
-                            _selected = selected.copyWith(
-                              mode: value
-                                  ? (preferredLaunchModeForPackage(
-                                          selected.packageName,
-                                        ) ??
-                                        LaunchMode.view)
-                                  : LaunchMode.app,
-                            );
-                          }
-                        });
-                      },
                     ),
                   ),
-                  if (_otherApps.isEmpty)
-                    Padding(
-                      padding: EdgeInsets.symmetric(vertical: 12),
-                      child: Text(
-                        '未读取到其他应用',
-                        style: TextStyle(
-                          color: AppTheme.textSecondary,
-                          fontSize: 11,
-                        ),
-                      ),
-                    )
-                  else
-                    for (final app in _otherApps)
-                      _optionTile(
-                        title: app.label,
-                        subtitle: app.packageName,
-                        selected: _isSelectedPackage(app.packageName),
-                        onTap: () => _selectApp(app),
-                      ),
+                if (_notInstalled.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  const ConsoleSectionHeader(
+                    '未安装的推荐模拟器',
+                    icon: Icons.download_for_offline_outlined,
+                  ),
+                  for (final candidate in _notInstalled)
+                    _candidateTile(candidate, installed: false),
                 ],
-              ),
-      ),
-      actionsPadding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
+                if (_selected?.mode == LaunchMode.retroArch) ...[
+                  const SizedBox(height: 8),
+                  const ConsoleSectionHeader(
+                    'RetroArch 核心',
+                    icon: Icons.memory_rounded,
+                  ),
+                  _coreSelector(),
+                  const SizedBox(height: 8),
+                ],
+                const SizedBox(height: 8),
+                ConsoleSectionHeader(
+                  '其他已安装应用',
+                  subtitle: _otherApps.isEmpty
+                      ? null
+                      : '${_otherApps.length} 个',
+                ),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    title: Text(
+                      '把游戏文件传给所选应用',
+                      style: TextStyle(
+                        color: AppTheme.textPrimary,
+                        fontSize: 12,
+                      ),
+                    ),
+                    subtitle: Text(
+                      '关闭后仅打开应用主界面',
+                      style: TextStyle(
+                        color: AppTheme.textSecondary,
+                        fontSize: 11,
+                      ),
+                    ),
+                    value: _passRom,
+                    onChanged: (value) {
+                      setState(() {
+                        _passRom = value;
+                        final selected = _selected;
+                        if (selected != null &&
+                            selected.mode != LaunchMode.retroArch) {
+                          _selected = selected.copyWith(
+                            mode: value
+                                ? (preferredLaunchModeForPackage(
+                                        selected.packageName,
+                                      ) ??
+                                      LaunchMode.view)
+                                : LaunchMode.app,
+                          );
+                        }
+                      });
+                    },
+                  ),
+                ),
+                if (_otherApps.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    child: Text(
+                      '未读取到其他应用',
+                      style: TextStyle(
+                        color: AppTheme.textSecondary,
+                        fontSize: 11,
+                      ),
+                    ),
+                  )
+                else
+                  for (final app in _otherApps)
+                    _optionTile(
+                      title: app.label,
+                      subtitle: app.packageName,
+                      selected: _isSelectedPackage(app.packageName),
+                      onTap: () => _selectApp(app),
+                      focusNode: _rowNode(app.packageName),
+                    ),
+              ],
+            ),
       actions: [
         if (widget.initial != null)
-          TextButton(
-            onPressed: () =>
+          ConsoleActionButton(
+            label: '清除设置',
+            icon: Icons.delete_outline_rounded,
+            variant: ConsoleButtonVariant.danger,
+            tooltip: '清除后不再同步回本机',
+            onTap: () =>
                 Navigator.pop(context, const EmulatorPickResult(removed: true)),
-            child: Text('清除设置', style: TextStyle(color: AppTheme.danger)),
           ),
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('取消'),
+        ConsoleActionButton(
+          label: '取消',
+          action: GamepadAction.back,
+          onTap: () => Navigator.pop(context),
         ),
-        TextButton(
-          onPressed: _selected == null
-              ? null
-              : () => Navigator.pop(
-                  context,
-                  EmulatorPickResult(config: _normalizedSelection()),
-                ),
-          child: const Text('保存'),
+        ConsoleActionButton(
+          label: '保存',
+          action: GamepadAction.open,
+          variant: ConsoleButtonVariant.primary,
+          enabled: _selected != null,
+          onTap: () => Navigator.pop(
+            context,
+            EmulatorPickResult(config: _normalizedSelection()),
+          ),
         ),
+      ],
+      hints: const [
+        GamepadHint('选择', glyph: '↑↓'),
+        GamepadHint('保存', action: GamepadAction.open),
+        GamepadHint('取消', action: GamepadAction.back),
       ],
     );
   }
@@ -277,18 +371,6 @@ class _EmulatorPickerDialogState extends State<_EmulatorPickerDialog> {
     return selected.copyWith(core: cores.isEmpty ? null : cores.first);
   }
 
-  Widget _sectionTitle(String text) => Padding(
-    padding: const EdgeInsets.fromLTRB(4, 8, 4, 4),
-    child: Text(
-      text,
-      style: TextStyle(
-        color: AppTheme.textSecondary,
-        fontSize: 11,
-        fontWeight: FontWeight.w600,
-      ),
-    ),
-  );
-
   Widget _candidateTile(EmulatorCandidate c, {bool installed = true}) {
     return Opacity(
       opacity: installed ? 1 : 0.6,
@@ -300,6 +382,7 @@ class _EmulatorPickerDialogState extends State<_EmulatorPickerDialog> {
         enabled: installed,
         kind: c.kind,
         recommended: c.recommended,
+        focusNode: installed ? _rowNode(c.packageName) : null,
       ),
     );
   }
@@ -313,8 +396,11 @@ class _EmulatorPickerDialogState extends State<_EmulatorPickerDialog> {
     bool enabled = true,
     EmulatorKind? kind,
     bool recommended = false,
+    FocusNode? focusNode,
   }) {
     return InkWell(
+      focusNode: focusNode,
+      focusColor: AppFocusRing.fill(),
       borderRadius: BorderRadius.circular(10),
       onTap: enabled ? onTap : null,
       child: Container(

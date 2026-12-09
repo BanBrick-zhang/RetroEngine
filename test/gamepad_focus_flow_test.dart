@@ -213,14 +213,22 @@ void main() {
     );
 
     // 焦点在设置项上时，方向键应能在设置项之间继续移动。
+    // 1200dp 宽屏下设置项排两栏，阅读顺序上的「下一项」是同排的另一栏，
+    // 纵坐标不变，所以这里比对的是落到了哪一张卡片。
     await press(tester, LogicalKeyboardKey.arrowDown);
     final down = FocusManager.instance.primaryFocus;
+    final downCard = down?.context
+        ?.findAncestorWidgetOfExactType<GlassExpansionCard>();
     expect(
-      down?.context?.findAncestorWidgetOfExactType<GlassExpansionCard>(),
+      downCard,
       isNotNull,
       reason: '设置项之间应能用手柄方向键移动',
     );
-    expect(down?.rect.top, isNot(focusedTop), reason: '下方向键应换到下一张设置卡片');
+    expect(
+      down?.rect.left,
+      isNot(focused?.rect.left),
+      reason: '下方向键应换到下一张设置卡片',
+    );
   });
 
   testWidgets('设置页：在设置项上按 B 先退回左侧分组栏', (tester) async {

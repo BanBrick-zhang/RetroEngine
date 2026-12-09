@@ -405,6 +405,10 @@ class ProfileSyncService {
     final hashes = await PreferencesService.profileSyncedHashes;
     hashes[username] = hashFor(payload, scopes);
     await PreferencesService.setProfileSyncedHashes(hashes);
+    // 墓碑只需活到「对端追上这次删除」为止，太久没用的直接丢掉。
+    await PreferencesService.pruneProfileDeletedEntries(
+      const Duration(days: 30),
+    );
     ProfileChangeBus.instance.consume(scopes);
     _dirtyScopes.removeAll(scopes);
     await PreferencesService.setProfilePendingAuto(false);
@@ -578,7 +582,7 @@ class ProfileSyncService {
               changes.addAll(
                 ProfileCompare(local: local, remote: base).diffItems(selected),
               );
-              target = _merge(
+              target = await _merge(
                 local,
                 base,
                 selected,
@@ -843,13 +847,61 @@ class ProfileSyncService {
   ///
   /// 冲突项全部写入 [conflicts]，让用户能看到「哪一端被保留」，
   /// 而不是静默丢弃。
-  ProfilePayload _merge(
+  /// 仅供测试：直接跑一遍合并（含删除墓碑处理）。
+  @visibleForTesting
+  Future<ProfilePayload> mergeForTest(
+    ProfilePayload local,
+    ProfilePayload remote,
+    Set<SyncScope> scopes, {
+    required bool localWins,
+  }) =>
+      _merge(local, remote, scopes, <ProfileConflict>[], localWins: localWins);
+
+  /// 按删除墓碑剔掉「对端残留」的条目。
+  ///
+  /// 墓碑时间晚于对端整份档案的写入时间 -> 对端那条是删除前的旧值，丢弃；
+  /// 早于它 -> 说明对方在删除之后又主动设过，保留并销掉墓碑。
+  Future<void> _honorDeletions(
+    Map<String, dynamic> map,
+    String scope,
+    DateTime remoteUpdatedAt,
+  ) async {
+    final tombstones = await PreferencesService.profileDeletedEntries;
+    if (tombstones.isEmpty) return;
+    final prefix = '$scope|';
+    final remoteMs = remoteUpdatedAt.millisecondsSinceEpoch;
+    final consumed = <String>[];
+    map.removeWhere((key, _) {
+      final deletedAt = tombstones['$prefix$key'];
+      if (deletedAt == null) return false;
+      if (remoteMs > deletedAt) {
+        consumed.add(key);
+        return false;
+      }
+      return true;
+    });
+    for (final key in consumed) {
+      await PreferencesService.clearProfileEntryDeleted(scope, key);
+    }
+  }
+
+  /// 本端落败时，被云端值覆盖的删除墓碑不再有意义。
+  Future<void> _dropDeletions(String scope, Iterable<String> keys) async {
+    final tombstones = await PreferencesService.profileDeletedEntries;
+    final prefix = '$scope|';
+    final hit = keys.where((key) => tombstones.containsKey('$prefix$key'));
+    for (final key in hit) {
+      await PreferencesService.clearProfileEntryDeleted(scope, key);
+    }
+  }
+
+  Future<ProfilePayload> _merge(
     ProfilePayload local,
     ProfilePayload remote,
     Set<SyncScope> scopes,
     List<ProfileConflict> conflicts, {
     required bool localWins,
-  }) {
+  }) async {
     final now = DateTime.now().millisecondsSinceEpoch;
     final keptResolution = localWins ? 'kept_local' : 'kept_remote';
     final favorites = <String>{
@@ -947,6 +999,18 @@ class ProfileSyncService {
         }
         overrides[key] = value;
       });
+    }
+
+    // 并集合并会把「本端已删除、对端还留着」的条目重新带回来（清除平台默认
+    // 模拟器后又变回来）。删除时留下的墓碑在这里生效：本端胜出且对端那条写于
+    // 删除之前，就判定为历史残留并剔掉；本端落败说明用户/时间戳选了云端值，
+    // 删除意愿已被覆盖，墓碑作废。
+    if (localWins) {
+      await _honorDeletions(emulators, 'emulators', remote.updatedAt);
+      await _honorDeletions(overrides, 'gameOverrides', remote.updatedAt);
+    } else {
+      await _dropDeletions('emulators', emulators.keys);
+      await _dropDeletions('gameOverrides', overrides.keys);
     }
 
     final stats = <String, dynamic>{...local.playStats};

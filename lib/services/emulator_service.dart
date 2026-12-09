@@ -167,12 +167,23 @@ class EmulatorService {
   Future<void> saveConfig(String platformName, EmulatorConfig? config) async {
     final key = emulatorPlatformKey(platformName);
     final configs = await loadConfigs();
+    final had = configs.containsKey(key);
     if (config == null) {
       configs.remove(key);
     } else {
       configs[key] = config;
     }
     await _saveConfigs(configs);
+    // 云端合并是「两端独有的 key 都保留」，删除本身不留痕迹就会被对端的旧值
+    // 复活（清除平台默认模拟器后过一会儿又变回来）。这里显式记一笔墓碑，
+    // 重新设置时再销掉。
+    if (config == null) {
+      if (had) {
+        await PreferencesService.markProfileEntryDeleted('emulators', key);
+      }
+    } else {
+      await PreferencesService.clearProfileEntryDeleted('emulators', key);
+    }
   }
 
   /// 已安装的桌面应用（含包名、版本与预置模拟器的图标）。

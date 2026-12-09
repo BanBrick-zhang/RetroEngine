@@ -27,6 +27,7 @@ import '../theme.dart';
 import '../theme_controller.dart';
 import '../widgets/accent_color_picker.dart';
 import '../widgets/app_toast.dart';
+import '../widgets/console_panel.dart';
 import '../widgets/gamepad_navigation.dart';
 import '../widgets/permission_dialog.dart';
 import '../widgets/settings/settings_nav.dart';
@@ -209,9 +210,7 @@ class _SettingsScreenState extends State<SettingsScreen>
       _onDisplayCountChanged,
     );
     DualScreenService.instance.error.removeListener(_onDisplayCountChanged);
-    DualScreenService.instance.errorCode.removeListener(
-      _onDisplayCountChanged,
-    );
+    DualScreenService.instance.errorCode.removeListener(_onDisplayCountChanged);
     DualScreenService.instance.active.removeListener(_onDisplayCountChanged);
     DualScreenService.instance.displays.removeListener(_onDisplayCountChanged);
     DualScreenService.instance.release(this);
@@ -376,63 +375,83 @@ class _SettingsScreenState extends State<SettingsScreen>
       // 时先经过它，因此能抢在全局「返回上一页」之前把焦点送回分组栏。
       body: GamepadPageScope(
         chromeFocusNode: _chromeFocus,
+        // 长分组 + 折叠卡片：上下键按整页顺序逐项走并回绕，滚动只向下推进，
+        // 避免展开底部卡片后被反向滚动拉回顶部。
+        sequentialVertical: true,
+        contentFocusNode: _contentScope,
         child: Focus(
           canRequestFocus: false,
           skipTraversal: true,
           onKeyEvent: _handlePageKey,
           child: SafeArea(
             child: AppTheme.backdrop(
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  // 宽屏（平板 / 横屏）用左侧分组栏，窄屏用横向分组条，
-                  // 360dp 竖屏下不牺牲正文宽度。
-                  final wide = constraints.maxWidth >= 700;
-                  // 更宽的主屏（双屏掌机的主屏通常是这类分辨率）把设置项排成两栏：
-                  // 单列长列表会让内容全挤在左侧、右侧大片留空，滚动距离也翻倍。
-                  final twoColumn = constraints.maxWidth >= 1060;
-                  // 左右两栏共用同一组上下留白，首行才能对齐在同一水平线上；
-                  // 侧栏再往下补 4dp，让选项文字与卡片标题的文字基线对齐。
-                  final topInset = dense ? 8.0 : 14.0;
-                  final bottomInset = dense ? 16.0 : 32.0;
-                  if (!wide) {
-                    return _contentList(
-                      showStrip: true,
-                      topInset: topInset,
-                      bottomInset: bottomInset,
-                    );
-                  }
-                  return Row(
-                    // 两栏等高：侧栏的选中底色一直铺到页面底部，与内容列等长。
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      SizedBox(
-                        width: dense ? 168 : 196,
-                        child: SettingsGroupRail(
-                          value: _group,
-                          controller: _groupFocus,
-                          // 手柄 / 点击选中分组后，焦点顺势进入右侧设置项。
-                          onChanged: (value) =>
-                              _selectGroup(value, focusContent: true),
-                          dense: dense,
-                          padding: EdgeInsets.fromLTRB(
-                            12,
-                            topInset + 4,
-                            8,
-                            bottomInset,
-                          ),
-                        ),
-                      ),
-                      Expanded(
-                        child: _contentList(
-                          showStrip: false,
-                          topInset: topInset,
-                          bottomInset: bottomInset,
-                          twoColumn: twoColumn,
-                        ),
-                      ),
+              child: Column(
+                children: [
+                  Expanded(
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        // 宽屏（平板 / 横屏）用左侧分组栏，窄屏用横向分组条，
+                        // 360dp 竖屏下不牺牲正文宽度。
+                        final wide = constraints.maxWidth >= 700;
+                        // 更宽的主屏（双屏掌机的主屏通常是这类分辨率）把设置项排成两栏：
+                        // 单列长列表会让内容全挤在左侧、右侧大片留空，滚动距离也翻倍。
+                        final twoColumn = constraints.maxWidth >= 1060;
+                        // 左右两栏共用同一组上下留白，首行才能对齐在同一水平线上；
+                        // 侧栏再往下补 4dp，让选项文字与卡片标题的文字基线对齐。
+                        final topInset = dense ? 8.0 : 14.0;
+                        final bottomInset = dense ? 16.0 : 32.0;
+                        if (!wide) {
+                          return _contentList(
+                            showStrip: true,
+                            topInset: topInset,
+                            bottomInset: bottomInset,
+                          );
+                        }
+                        return Row(
+                          // 两栏等高：侧栏的选中底色一直铺到页面底部，与内容列等长。
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            SizedBox(
+                              width: dense ? 168 : 196,
+                              child: SettingsGroupRail(
+                                value: _group,
+                                controller: _groupFocus,
+                                // 手柄 / 点击选中分组后，焦点顺势进入右侧设置项。
+                                onChanged: (value) =>
+                                    _selectGroup(value, focusContent: true),
+                                dense: dense,
+                                padding: EdgeInsets.fromLTRB(
+                                  12,
+                                  topInset + 4,
+                                  8,
+                                  bottomInset,
+                                ),
+                              ),
+                            ),
+                            Expanded(
+                              child: _contentList(
+                                showStrip: false,
+                                topInset: topInset,
+                                bottomInset: bottomInset,
+                                twoColumn: twoColumn,
+                              ),
+                            ),
+                          ],
+                        );
+                      },
+                    ),
+                  ),
+                  // 手柄按键提示：跟随设置里的「手柄按键提示」显隐，
+                  // 纯触屏 / 键盘用户不会看到这一排占位。
+                  const GamepadHintBar(
+                    padding: EdgeInsets.fromLTRB(20, 0, 20, 10),
+                    hints: [
+                      GamepadHint('切换分组', glyph: '↑↓'),
+                      GamepadHint('进入 / 修改', action: GamepadAction.open),
+                      GamepadHint('返回上一页', action: GamepadAction.back),
                     ],
-                  );
-                },
+                  ),
+                ],
               ),
             ),
           ),
@@ -623,9 +642,7 @@ class _SettingsScreenState extends State<SettingsScreen>
     };
     // 每张卡片都是「焦点跟随滚动」的锚点：方向键把焦点移到折叠行时，若它
     // 已经被滚出可视区就自动滚回来，长分组里不会出现「焦点跑到屏幕外」。
-    return <Widget>[
-      for (final card in cards) FocusScrollAnchor(child: card),
-    ];
+    return <Widget>[for (final card in cards) FocusScrollAnchor(child: card)];
   }
 
   /// 游戏库相关设置。默认折叠：分组里两张卡片都展开时一屏放不下，
@@ -1133,7 +1150,7 @@ class _SettingsScreenState extends State<SettingsScreen>
         ),
         const SizedBox(height: 4),
         Text(
-          '关闭后改为右下角悬浮按钮，点开才显示菜单',
+          '关闭后回到左上角的菜单按钮，点开才显示侧栏',
           style: TextStyle(color: AppTheme.textSecondary, fontSize: 11),
         ),
       ],
@@ -1186,54 +1203,21 @@ class _SettingsScreenState extends State<SettingsScreen>
       icon: Icons.aspect_ratio_rounded,
       summary: percent >= 100 ? '铺满可用区域' : '占可用区域 $percent%',
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: SliderTheme(
-                data: SliderThemeData(
-                  trackHeight: 3,
-                  activeTrackColor: AppTheme.accent,
-                  inactiveTrackColor: AppTheme.border,
-                  thumbColor: AppTheme.accent,
-                  overlayShape: const RoundSliderOverlayShape(
-                    overlayRadius: 14,
-                  ),
-                ),
-                child: Slider(
-                  value: _carouselCardScale.clamp(60, 100),
-                  min: 60,
-                  max: 100,
-                  divisions: 8,
-                  label: '$percent%',
-                  onChanged: (v) {
-                    setState(() => _carouselCardScale = v);
-                    // 同步全局状态：主界面轮播立即按新尺寸重排。
-                    AppTheme.carouselCardScale.value = v;
-                  },
-                  onChangeEnd: (v) =>
-                      PreferencesService.setCarouselCardScale(v),
-                ),
-              ),
-            ),
-            SizedBox(
-              width: 44,
-              child: Text(
-                '$percent%',
-                textAlign: TextAlign.end,
-                style: TextStyle(
-                  color: AppTheme.textPrimary,
-                  fontSize: 12,
-                  fontFeatures: const <FontFeature>[
-                    FontFeature.tabularFigures(),
-                  ],
-                ),
-              ),
-            ),
-          ],
-        ),
-        Text(
-          '调小后卡片四周留白更多，横屏时相邻卡片露出的部分也更多。',
-          style: TextStyle(color: AppTheme.textSecondary, fontSize: 11),
+        // 整行焦点：←/→ 每次 5%，比拖滑块更容易停在整数档位上。
+        _sliderRow(
+          label: '占可用区域',
+          value: _carouselCardScale,
+          min: 60,
+          max: 100,
+          step: 5,
+          divisions: 8,
+          hint: '调小后卡片四周留白更多，横屏时相邻卡片露出的部分也更多。',
+          onChanged: (v) {
+            setState(() => _carouselCardScale = v);
+            // 同步全局状态：主界面轮播立即按新尺寸重排。
+            AppTheme.carouselCardScale.value = v;
+          },
+          onChangeEnd: (v) => PreferencesService.setCarouselCardScale(v),
         ),
       ],
     );
@@ -1365,6 +1349,108 @@ class _SettingsScreenState extends State<SettingsScreen>
     return options[_gamepadHint] ?? '自动';
   }
 
+  /// 数值滑块行：整行作为一个焦点项，←/→ 逐步调节，A 也能前进一档。
+  ///
+  /// 原生 [Slider] 只能「被聚焦后按方向键」，而它的焦点提示只有拇指外一圈很淡的
+  /// overlay，手柄玩家在毛玻璃背景上几乎看不见焦点停在哪；拖动条本身也不是
+  /// 一整个可聚焦的矩形。改成整行焦点后：焦点框、左侧指示条和开关行一致，
+  /// ←/→ 精确步进，触摸仍然可以直接拖。
+  Widget _sliderRow({
+    required String label,
+    required double value,
+    required double min,
+    required double max,
+    required String hint,
+    required ValueChanged<double> onChanged,
+    required ValueChanged<double> onChangeEnd,
+    double? step,
+    int? divisions,
+    bool enabled = true,
+  }) {
+    final stepSize = step ?? (max - min) / (divisions ?? 10);
+
+    void nudge(int direction) {
+      if (!enabled) return;
+      final next = (value + stepSize * direction).clamp(min, max).toDouble();
+      if ((next - value).abs() < 1e-6) return;
+      // 手柄调整是「一次一格」，直接落盘，不需要等拖动结束。
+      onChanged(next);
+      onChangeEnd(next);
+    }
+
+    return AppFocusRow(
+      onLeft: enabled ? () => nudge(-1) : null,
+      onRight: enabled ? () => nudge(1) : null,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Text(
+                label,
+                style: TextStyle(
+                  color: enabled
+                      ? AppTheme.textPrimary
+                      : AppTheme.textSecondary,
+                  fontSize: 13,
+                ),
+              ),
+              // 滑块只保留指针拖动：键盘 / 手柄的方向键交给整行的
+              // AppFocusRow 处理，避免「焦点在滑块上时左右键被它吃掉」。
+              Expanded(
+                child: ExcludeFocus(
+                  child: SliderTheme(
+                    data: SliderThemeData(
+                      trackHeight: 3,
+                      activeTrackColor: AppTheme.accent,
+                      inactiveTrackColor: AppTheme.border,
+                      thumbColor: AppTheme.accent,
+                      overlayShape: const RoundSliderOverlayShape(
+                        overlayRadius: 14,
+                      ),
+                    ),
+                    child: Slider(
+                      value: value.clamp(min, max),
+                      min: min,
+                      max: max,
+                      divisions: divisions,
+                      label: '${value.round()}%',
+                      // 上层的开关关掉时不隐藏滑块，而是禁用并变灰：
+                      // 位置不动，用户知道这里还有一个可调的参数。
+                      onChanged: enabled ? onChanged : null,
+                      onChangeEnd: enabled ? onChangeEnd : null,
+                    ),
+                  ),
+                ),
+              ),
+              SizedBox(
+                width: 44,
+                child: Text(
+                  '${value.round()}%',
+                  textAlign: TextAlign.end,
+                  style: TextStyle(
+                    color: enabled
+                        ? AppTheme.textPrimary
+                        : AppTheme.textSecondary,
+                    fontSize: 12,
+                    fontFeatures: const <FontFeature>[
+                      FontFeature.tabularFigures(),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+          Text(
+            hint,
+            style: TextStyle(color: AppTheme.textSecondary, fontSize: 11),
+          ),
+        ],
+      ),
+    );
+  }
+
   /// 模糊度滑块行：主界面背景与详情页背景共用同一套外观与交互。
   Widget _blurRow({
     required String label,
@@ -1374,64 +1460,17 @@ class _SettingsScreenState extends State<SettingsScreen>
     required ValueChanged<double> onChangeEnd,
     bool enabled = true,
   }) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            Text(
-              label,
-              style: TextStyle(
-                color: enabled ? AppTheme.textPrimary : AppTheme.textSecondary,
-                fontSize: 13,
-              ),
-            ),
-            Expanded(
-              child: SliderTheme(
-                data: SliderThemeData(
-                  trackHeight: 3,
-                  activeTrackColor: AppTheme.accent,
-                  inactiveTrackColor: AppTheme.border,
-                  thumbColor: AppTheme.accent,
-                  overlayShape: const RoundSliderOverlayShape(
-                    overlayRadius: 14,
-                  ),
-                ),
-                child: Slider(
-                  value: value.clamp(0, 100),
-                  max: 100,
-                  divisions: 100,
-                  label: '${value.round()}%',
-                  // 上层的开关关掉时不隐藏滑块，而是禁用并变灰：
-                  // 位置不动，用户知道这里还有一个可调的参数。
-                  onChanged: enabled ? onChanged : null,
-                  onChangeEnd: enabled ? onChangeEnd : null,
-                ),
-              ),
-            ),
-            SizedBox(
-              width: 44,
-              child: Text(
-                '${value.round()}%',
-                textAlign: TextAlign.end,
-                style: TextStyle(
-                  color: enabled
-                      ? AppTheme.textPrimary
-                      : AppTheme.textSecondary,
-                  fontSize: 12,
-                  fontFeatures: const <FontFeature>[
-                    FontFeature.tabularFigures(),
-                  ],
-                ),
-              ),
-            ),
-          ],
-        ),
-        Text(
-          hint,
-          style: TextStyle(color: AppTheme.textSecondary, fontSize: 11),
-        ),
-      ],
+    return _sliderRow(
+      label: label,
+      value: value,
+      min: 0,
+      max: 100,
+      step: 1,
+      divisions: 100,
+      hint: hint,
+      onChanged: onChanged,
+      onChangeEnd: onChangeEnd,
+      enabled: enabled,
     );
   }
 
@@ -1603,7 +1642,9 @@ class _SettingsScreenState extends State<SettingsScreen>
                   : '当前只有一块屏幕。连接副屏（折叠屏外屏 / 外接显示器）后，'
                         '开启本项即可自动显示。'),
           style: TextStyle(
-            color: failureText != null ? AppTheme.accent : AppTheme.textSecondary,
+            color: failureText != null
+                ? AppTheme.accent
+                : AppTheme.textSecondary,
             fontSize: 12,
             height: 1.5,
           ),
@@ -2005,7 +2046,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                 side: BorderSide(color: AppTheme.border),
               ),
             ),
-            ],
+          ],
         ),
         const SizedBox(height: 10),
         Text(
@@ -2957,49 +2998,54 @@ class _SettingsScreenState extends State<SettingsScreen>
   /// 单个字段胶囊：整块可点，选中时填充主题色淡底 + 主题色描边。
   Widget _scrapeFieldChip(String field) {
     final checked = _scrapeFields.contains(field);
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(8),
-        onTap: () => _toggleScrapeField(field, !checked),
-        child: AnimatedContainer(
-          duration: AppTheme.scaled(const Duration(milliseconds: 140)),
-          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
-          decoration: BoxDecoration(
-            color: checked
-                ? AppTheme.accent.withValues(alpha: 0.16)
-                : AppTheme.subtleFill,
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(
+    // 胶囊很小，选中态和焦点态必须能同时分辨：选中改底色，
+    // 焦点额外套一圈强调色描边 + 光晕（手柄焦点在这类密集网格里最容易丢失）。
+    return FocusGlow(
+      radius: 8,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(8),
+          onTap: () => _toggleScrapeField(field, !checked),
+          child: AnimatedContainer(
+            duration: AppTheme.scaled(const Duration(milliseconds: 140)),
+            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
+            decoration: BoxDecoration(
               color: checked
-                  ? AppTheme.accent.withValues(alpha: 0.55)
-                  : AppTheme.border,
-            ),
-          ),
-          child: Row(
-            children: [
-              Icon(
-                checked ? Icons.check_circle_rounded : Icons.circle_outlined,
-                size: 13,
-                color: checked ? AppTheme.accent : AppTheme.textSecondary,
+                  ? AppTheme.accent.withValues(alpha: 0.16)
+                  : AppTheme.subtleFill,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(
+                color: checked
+                    ? AppTheme.accent.withValues(alpha: 0.55)
+                    : AppTheme.border,
               ),
-              const SizedBox(width: 4),
-              Expanded(
-                child: Text(
-                  ResourceFields.labelOf(field),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: checked
-                        ? AppTheme.textPrimary
-                        : AppTheme.textSecondary,
-                    fontSize: 11.5,
-                    height: 1.2,
-                    fontWeight: checked ? FontWeight.w600 : FontWeight.w400,
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  checked ? Icons.check_circle_rounded : Icons.circle_outlined,
+                  size: 13,
+                  color: checked ? AppTheme.accent : AppTheme.textSecondary,
+                ),
+                const SizedBox(width: 4),
+                Expanded(
+                  child: Text(
+                    ResourceFields.labelOf(field),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: checked
+                          ? AppTheme.textPrimary
+                          : AppTheme.textSecondary,
+                      fontSize: 11.5,
+                      height: 1.2,
+                      fontWeight: checked ? FontWeight.w600 : FontWeight.w400,
+                    ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -3049,14 +3095,14 @@ class _SettingsScreenState extends State<SettingsScreen>
               ),
             ),
             // Switch 只作为状态呈现，不参与焦点遍历：整行已经是焦点单位，
-              // ExcludeFocus 保证方向键不会在「同一行里」多停一次。
-              ExcludeFocus(
-                child: Switch(
-                  value: value,
-                  activeThumbColor: AppTheme.accent,
-                  onChanged: set,
-                ),
+            // ExcludeFocus 保证方向键不会在「同一行里」多停一次。
+            ExcludeFocus(
+              child: Switch(
+                value: value,
+                activeThumbColor: AppTheme.accent,
+                onChanged: set,
               ),
+            ),
           ],
         ),
       ),

@@ -142,8 +142,8 @@ void main() {
     // 网格视图启动即锁定第一款游戏。
     expect(panel.value?.kind, SecondaryPanelKind.gameBrief);
 
-    // ↑ 把焦点交给顶栏：不再有卡片被锁定，副屏切品牌页。
-    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    // X 把焦点交给顶栏：不再有卡片被锁定，副屏切品牌页。
+    await tester.sendKeyEvent(LogicalKeyboardKey.gameButtonX);
     for (var i = 0; i < 8; i++) {
       await tester.pump(const Duration(milliseconds: 80));
     }

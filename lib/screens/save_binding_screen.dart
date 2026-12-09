@@ -338,76 +338,65 @@ class _SaveBindingScreenState extends State<SaveBindingScreen> {
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
-      child: GlassCard(
-        padding: EdgeInsets.zero,
-        radius: 14,
-        child: ExpansionTile(
-          initiallyExpanded: selected.isNotEmpty,
-          shape: const Border(),
-          collapsedShape: const Border(),
-          tilePadding: const EdgeInsets.symmetric(horizontal: 14),
-          childrenPadding: const EdgeInsets.fromLTRB(6, 0, 6, 8),
-          leading: Icon(Icons.folder_outlined,
-              size: 18, color: AppTheme.accent),
-          title: Text(folder.label,
-              style:
-                  TextStyle(color: AppTheme.textPrimary, fontSize: 13.5)),
-          subtitle: Text(
-            all.isEmpty
-                ? '没有找到存档文件'
-                : '${all.length} 个候选 · 已选 ${selected.length}',
-            style:
-                TextStyle(color: AppTheme.textSecondary, fontSize: 10.5),
-          ),
-          children: [
-            if (all.isEmpty)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(14, 4, 14, 8),
-                child: Text('该目录不存在或没有符合后缀规则的存档文件。',
-                    style: TextStyle(
-                        color: AppTheme.textSecondary, fontSize: 11)),
-              )
-            else ...[
-              Row(
-                children: [
-                  TextButton(
-                    onPressed: () => setState(() {
-                      _selected[folder.id] = files.toSet();
-                    }),
-                    child: const Text('全选', style: TextStyle(fontSize: 11.5)),
-                  ),
-                  TextButton(
-                    onPressed: () => setState(() {
-                      _selected[folder.id] = <String>{};
-                    }),
-                    child: const Text('清空', style: TextStyle(fontSize: 11.5)),
-                  ),
-                ],
-              ),
-              for (final path in files)
-                CheckboxListTile(
-                  dense: true,
-                  visualDensity: VisualDensity.compact,
-                  value: selected.contains(path),
-                  activeColor: AppTheme.accent,
-                  title: Text(path,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                          color: AppTheme.textPrimary, fontSize: 12)),
-                  onChanged: (value) => setState(() {
-                    final set = _selected.putIfAbsent(
-                        folder.id, () => <String>{});
-                    if (value == true) {
-                      set.add(path);
-                    } else {
-                      set.remove(path);
-                    }
+      // 与设置页共用同一套折叠逻辑：A 展开并把焦点送进第一个存档，
+      // 展开期间方向键只在子项内移动，B 收起并回到分组标题。
+      child: GlassExpansionCard(
+        title: folder.label,
+        subtitle: all.isEmpty
+            ? '没有找到存档文件'
+            : '${all.length} 个候选 · 已选 ${selected.length}',
+        icon: Icons.folder_outlined,
+        initiallyExpanded: selected.isNotEmpty,
+        contentPadding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+        children: [
+          if (all.isEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(6, 4, 6, 8),
+              child: Text('该目录不存在或没有符合后缀规则的存档文件。',
+                  style: TextStyle(
+                      color: AppTheme.textSecondary, fontSize: 11)),
+            )
+          else ...[
+            Row(
+              children: [
+                TextButton(
+                  onPressed: () => setState(() {
+                    _selected[folder.id] = files.toSet();
                   }),
+                  child: const Text('全选', style: TextStyle(fontSize: 11.5)),
                 ),
-            ],
+                TextButton(
+                  onPressed: () => setState(() {
+                    _selected[folder.id] = <String>{};
+                  }),
+                  child: const Text('清空', style: TextStyle(fontSize: 11.5)),
+                ),
+              ],
+            ),
+            for (final path in files)
+              CheckboxListTile(
+                dense: true,
+                visualDensity: VisualDensity.compact,
+                contentPadding: EdgeInsets.zero,
+                value: selected.contains(path),
+                activeColor: AppTheme.accent,
+                title: Text(path,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                        color: AppTheme.textPrimary, fontSize: 12)),
+                onChanged: (value) => setState(() {
+                  final set = _selected.putIfAbsent(
+                      folder.id, () => <String>{});
+                  if (value == true) {
+                    set.add(path);
+                  } else {
+                    set.remove(path);
+                  }
+                }),
+              ),
           ],
-        ),
+        ],
       ),
     );
   }

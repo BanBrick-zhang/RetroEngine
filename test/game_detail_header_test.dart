@@ -122,30 +122,22 @@ void main() {
         expect(finder, findsOneWidget, reason: '$size 应能找到「$tip」按钮');
         sizes.add(tester.getSize(finder));
       }
-      // 图标态：主操作（开始游戏）比收藏 / 同步更高更宽，形成明确的主次
-      // 层级；收藏与同步严格等大，否则看起来就是一个大一个小。
-      expect(
-        sizes[0].height,
-        kDetailActionPrimaryHeight,
-        reason: '$size 主操作应更高：$sizes',
-      );
-      expect(sizes[1].height, kDetailActionHeight, reason: '$size：$sizes');
-      expect(sizes[2].height, kDetailActionHeight, reason: '$size：$sizes');
+      // 图标态：三个按钮统一规格（等高、等宽），主次只靠颜色区分——
+      // 开始游戏是强调色实心底，收藏 / 同步是次要底色。
+      for (final size in sizes) {
+        expect(size.height, kDetailActionHeight, reason: '三个操作按钮应等高：$sizes');
+      }
       expect(
         sizes[0].width,
-        greaterThan(sizes[1].width),
-        reason: '$size 主操作应占更宽的一份：$sizes',
+        closeTo(sizes[1].width, 1),
+        reason: '开始游戏与收藏应等宽：$sizes',
       );
       expect(
         sizes[1].width,
-        closeTo(sizes[2].width, 0.5),
-        reason: '$size 收藏与同步应等宽：$sizes',
+        closeTo(sizes[2].width, 1),
+        reason: '收藏与同步应等宽：$sizes',
       );
-      expect(
-        find.text('开始游戏'),
-        findsNothing,
-        reason: '$size 窄信息栏里按钮只显示图标',
-      );
+      expect(find.text('开始游戏'), findsNothing, reason: '$size 窄信息栏里按钮只显示图标');
     }
   });
 

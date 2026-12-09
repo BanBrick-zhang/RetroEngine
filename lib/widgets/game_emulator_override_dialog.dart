@@ -2,8 +2,11 @@ import 'package:flutter/material.dart';
 
 import '../data/emulator_catalog.dart';
 import '../models/emulator.dart';
+import '../models/gamepad_binding.dart';
 import '../services/emulator_service.dart';
 import '../theme.dart';
+import 'console_panel.dart';
+import 'gamepad_dialog.dart';
 
 /// 按游戏覆盖模拟器 / 核心 / 启动参数。
 ///
@@ -14,7 +17,7 @@ Future<GameEmulatorOverride?> showGameEmulatorOverrideDialog(
   required String platformName,
   required GameEmulatorOverride? initial,
 }) {
-  return showDialog<GameEmulatorOverride>(
+  return showGamepadDialog<GameEmulatorOverride>(
     context: context,
     builder: (context) => _GameEmulatorOverrideDialog(
       platformName: platformName,
@@ -79,157 +82,148 @@ class _GameEmulatorOverrideDialogState
     final recommended = _entries.where((e) => e.candidate.recommended).toList();
     // 平台默认模拟器可能是用户从「其它应用」里手动指定的，不在预置候选里；
     // 单独补一项，否则下拉框会因为值不在 items 中触发断言。
-    final custom = _package != null &&
+    final custom =
+        _package != null &&
             !_entries.any((e) => e.candidate.packageName == _package)
         ? widget.initial?.emulator
         : null;
-    return AlertDialog(
-      backgroundColor: AppTheme.surface,
-      title: const Text('本游戏的启动设置'),
-      content: SizedBox(
-        width: 420,
-        child: _loading
-            ? const Padding(
-                padding: EdgeInsets.symmetric(vertical: 24),
-                child: Center(child: CircularProgressIndicator()),
-              )
-            : SingleChildScrollView(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      '只影响这一个游戏；未选择的项目沿用平台默认配置。',
-                      style: TextStyle(
-                        color: AppTheme.textSecondary,
-                        fontSize: 11.5,
-                        height: 1.5,
-                      ),
+    return ConsolePanel(
+      title: '本游戏的启动设置',
+      subtitle: widget.platformName,
+      icon: Icons.tune_rounded,
+      maxWidth: 520,
+      contentPadding: const EdgeInsets.fromLTRB(22, 2, 22, 14),
+      scrollable: false,
+      body: _loading
+          ? const Padding(
+              padding: EdgeInsets.symmetric(vertical: 24),
+              child: Center(child: CircularProgressIndicator()),
+            )
+          : SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    '只影响这一个游戏；未选择的项目沿用平台默认配置。',
+                    style: TextStyle(
+                      color: AppTheme.textSecondary,
+                      fontSize: 11.5,
+                      height: 1.5,
                     ),
-                    const SizedBox(height: 14),
-                    Text(
-                      '模拟器',
-                      style: TextStyle(
-                        color: AppTheme.textPrimary,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                      ),
+                  ),
+                  const SizedBox(height: 14),
+                  const ConsoleSectionHeader('模拟器'),
+                  const SizedBox(height: 6),
+                  DropdownButtonFormField<String?>(
+                    initialValue: _package,
+                    isExpanded: true,
+                    decoration: const InputDecoration(
+                      isDense: true,
+                      hintText: '沿用平台默认',
                     ),
-                    const SizedBox(height: 6),
-                    DropdownButtonFormField<String?>(
-                      initialValue: _package,
-                      isExpanded: true,
-                      decoration: const InputDecoration(
-                        isDense: true,
-                        hintText: '沿用平台默认',
+                    items: [
+                      const DropdownMenuItem<String?>(
+                        value: null,
+                        child: Text('沿用平台默认'),
                       ),
-                      items: [
-                        const DropdownMenuItem<String?>(
-                          value: null,
-                          child: Text('沿用平台默认'),
-                        ),
-                        for (final entry in _entries)
-                          DropdownMenuItem<String?>(
-                            value: entry.candidate.packageName,
-                            child: Text(
-                              '${entry.candidate.label}'
-                              '${entry.versionLabel.isEmpty ? "" : " · ${entry.versionLabel}"}'
-                              '${entry.usable ? "" : "（未安装）"}',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
+                      for (final entry in _entries)
+                        DropdownMenuItem<String?>(
+                          value: entry.candidate.packageName,
+                          child: Text(
+                            '${entry.candidate.label}'
+                            '${entry.versionLabel.isEmpty ? "" : " · ${entry.versionLabel}"}'
+                            '${entry.usable ? "" : "（未安装）"}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                           ),
-                        if (custom != null)
-                          DropdownMenuItem<String?>(
-                            value: custom.packageName,
-                            child: Text(
-                              '${custom.label}（自定义）',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
+                        ),
+                      if (custom != null)
+                        DropdownMenuItem<String?>(
+                          value: custom.packageName,
+                          child: Text(
+                            '${custom.label}（自定义）',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                    ],
+                    onChanged: (value) => setState(() => _package = value),
+                  ),
+                  const SizedBox(height: 14),
+                  const ConsoleSectionHeader('核心（RetroArch 专用）'),
+                  const SizedBox(height: 6),
+                  TextField(
+                    controller: _coreCtrl,
+                    decoration: InputDecoration(
+                      isDense: true,
+                      hintText: cores.isEmpty
+                          ? '例如 mgba_libretro_android.so'
+                          : cores.first,
+                    ),
+                  ),
+                  if (cores.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      children: [
+                        for (final core in cores.take(4))
+                          ActionChip(
+                            label: Text(
+                              core,
+                              style: const TextStyle(fontSize: 10),
                             ),
+                            visualDensity: VisualDensity.compact,
+                            onPressed: () =>
+                                setState(() => _coreCtrl.text = core),
                           ),
                       ],
-                      onChanged: (value) => setState(() => _package = value),
                     ),
-                    const SizedBox(height: 14),
-                    Text(
-                      '核心（RetroArch 专用）',
-                      style: TextStyle(
-                        color: AppTheme.textPrimary,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    TextField(
-                      controller: _coreCtrl,
-                      decoration: InputDecoration(
-                        isDense: true,
-                        hintText: cores.isEmpty
-                            ? '例如 mgba_libretro_android.so'
-                            : cores.first,
-                      ),
-                    ),
-                    if (cores.isNotEmpty) ...[
-                      const SizedBox(height: 6),
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 4,
-                        children: [
-                          for (final core in cores.take(4))
-                            ActionChip(
-                              label: Text(core, style: const TextStyle(fontSize: 10)),
-                              visualDensity: VisualDensity.compact,
-                              onPressed: () =>
-                                  setState(() => _coreCtrl.text = core),
-                            ),
-                        ],
-                      ),
-                    ],
-                    const SizedBox(height: 14),
-                    Text(
-                      '启动参数',
-                      style: TextStyle(
-                        color: AppTheme.textPrimary,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    TextField(
-                      controller: _argsCtrl,
-                      minLines: 2,
-                      maxLines: 4,
-                      decoration: const InputDecoration(
-                        isDense: true,
-                        hintText: '每行一个 key=value，例如\nCONFIGFILE=/sdcard/retroarch.cfg',
-                      ),
-                    ),
-                    if (recommended.isNotEmpty) ...[
-                      const SizedBox(height: 12),
-                      Text(
-                        '推荐：${recommended.map((e) => e.candidate.label).join("、")}',
-                        style: TextStyle(
-                          color: AppTheme.textSecondary,
-                          fontSize: 10.5,
-                        ),
-                      ),
-                    ],
                   ],
-                ),
+                  const SizedBox(height: 14),
+                  const ConsoleSectionHeader('启动参数'),
+                  const SizedBox(height: 6),
+                  TextField(
+                    controller: _argsCtrl,
+                    minLines: 2,
+                    maxLines: 4,
+                    decoration: const InputDecoration(
+                      isDense: true,
+                      hintText:
+                          '每行一个 key=value，例如\nCONFIGFILE=/sdcard/retroarch.cfg',
+                    ),
+                  ),
+                  if (recommended.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      '推荐：${recommended.map((e) => e.candidate.label).join("、")}',
+                      style: TextStyle(
+                        color: AppTheme.textSecondary,
+                        fontSize: 10.5,
+                      ),
+                    ),
+                  ],
+                ],
               ),
-      ),
+            ),
       actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(const GameEmulatorOverride()),
-          child: const Text('恢复平台默认'),
+        ConsoleActionButton(
+          label: '恢复平台默认',
+          icon: Icons.restore,
+          onTap: () => Navigator.of(context).pop(const GameEmulatorOverride()),
         ),
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('取消'),
+        ConsoleActionButton(
+          label: '取消',
+          action: GamepadAction.back,
+          onTap: () => Navigator.of(context).pop(),
         ),
-        ElevatedButton(
-          onPressed: () {
+        ConsoleActionButton(
+          label: '保存',
+          action: GamepadAction.open,
+          icon: Icons.save_outlined,
+          variant: ConsoleButtonVariant.primary,
+          onTap: () {
             EmulatorConfig? emulator;
             if (_package != null) {
               for (final entry in _entries) {
@@ -257,8 +251,12 @@ class _GameEmulatorOverrideDialogState
               ),
             );
           },
-          child: const Text('保存'),
         ),
+      ],
+      hints: const [
+        GamepadHint('编辑字段', glyph: '↑↓'),
+        GamepadHint('保存', action: GamepadAction.open),
+        GamepadHint('取消', action: GamepadAction.back),
       ],
     );
   }
