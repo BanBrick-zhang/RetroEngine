@@ -7,13 +7,13 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   PlatformLibrary buildPlatform() => PlatformLibrary(
-        directory: '/lib/PSP',
-        platform: 'PSP',
-        games: <GameEntry>[
-          GameEntry(name: '最终幻想', file: 'ff.iso', id: 'g1'),
-          GameEntry(name: '怪物猎人', file: 'mh.iso' /* 无 id */),
-        ],
-      );
+    directory: '/lib/PSP',
+    platform: 'PSP',
+    games: <GameEntry>[
+      GameEntry(name: '最终幻想', file: 'ff.iso', id: 'g1'),
+      GameEntry(name: '怪物猎人', file: 'mh.iso' /* 无 id */),
+    ],
+  );
 
   setUp(() {
     SharedPreferences.setMockInitialValues(<String, Object>{});
@@ -22,8 +22,10 @@ void main() {
   test('gameKeyOf 优先使用 UUID，缺失时回退平台与 ROM 路径', () {
     final platform = buildPlatform();
     expect(FavoritesService.gameKeyOf(platform, platform.games[0]), 'id:g1');
-    expect(FavoritesService.gameKeyOf(platform, platform.games[1]),
-        'rom:PSP/mh.iso');
+    expect(
+      FavoritesService.gameKeyOf(platform, platform.games[1]),
+      'rom:PSP/mh.iso',
+    );
   });
 
   test('切换收藏并持久化，监听者收到通知', () async {

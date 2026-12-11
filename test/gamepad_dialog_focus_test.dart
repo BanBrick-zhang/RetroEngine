@@ -1,17 +1,18 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:retroengine/services/emulator_service.dart';
 import 'package:retroengine/theme.dart';
-import 'package:retroengine/widgets/emulator_picker.dart';
 import 'package:retroengine/widgets/gamepad_dialog.dart';
 import 'package:retroengine/widgets/gamepad_navigation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// 弹窗（尤其是启动游戏时拉起的模拟器选择框）必须能被手柄操作。
+/// 列表型弹窗必须能被手柄操作。
 ///
 /// 真机接手柄时高亮模式常常停在 touch（手柄只报轴、不产生 KeyEvent），
 /// 早先的实现在这种状态下既不会把焦点送进弹窗，方向键也会被背景页面抢走。
+///
+/// 这里用测试自带的 [_FakePickerDialog] 复刻「单选列表 + 操作按钮」结构，
+/// 只校验 showGamepadDialog 的手柄可达性，不依赖任何具体业务弹窗。
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -28,10 +29,10 @@ void main() {
   Future<void> sendAxis(WidgetTester tester, String direction) async {
     await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .handlePlatformMessage(
-      axisChannel,
-      codec.encodeMethodCall(MethodCall('direction', direction)),
-      (_) {},
-    );
+          axisChannel,
+          codec.encodeMethodCall(MethodCall('direction', direction)),
+          (_) {},
+        );
     await warmUp(tester);
   }
 
@@ -44,24 +45,9 @@ void main() {
     FocusManager.instance.highlightStrategy = FocusHighlightStrategy.automatic;
   });
 
-  /// 起一个「页面按钮 → 模拟器选择弹窗」的场景，并把高亮模式钉死成 touch。
+  /// 起一个「页面按钮 → 单选列表弹窗」的场景，并把高亮模式钉死成 touch。
   Future<void> bootPicker(WidgetTester tester) async {
     SharedPreferences.setMockInitialValues(<String, Object>{});
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(
-          const MethodChannel('com.retroengine.app/launcher'),
-          (call) async => <dynamic>[
-            for (final name in ['Alpha Emu', 'Beta Emu', 'Gamma Emu'])
-              <String, dynamic>{
-                'package': 'com.example.${name.split(' ').first.toLowerCase()}',
-                'label': name,
-                'version': '1.0',
-              },
-          ],
-        );
-    // 已安装应用是进程级缓存的，不刷新会带着上一个用例的结果（甚至未完成的
-    // Future）进来，列表就永远是空的。
-    EmulatorService.instance.installedApps(refresh: true);
     tester.view.physicalSize = const Size(900, 1600);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -80,9 +66,9 @@ void main() {
                 child: Builder(
                   builder: (context) => TextButton(
                     autofocus: true,
-                    onPressed: () => showEmulatorPicker(
-                      context,
-                      platformName: 'Game Boy Advance',
+                    onPressed: () => showGamepadDialog<void>(
+                      context: context,
+                      builder: (_) => const _FakePickerDialog(),
                     ),
                     child: const Text('选择模拟器'),
                   ),
@@ -99,15 +85,15 @@ void main() {
   /// 把高亮模式钉回 touch：真机接手柄只报轴时就是这个状态，
   /// 早先的弹窗实现在此状态下方向键完全没反应。
   void forceTouchHighlight() {
-    FocusManager.instance.highlightStrategy = FocusHighlightStrategy.alwaysTouch;
+    FocusManager.instance.highlightStrategy =
+        FocusHighlightStrategy.alwaysTouch;
   }
 
   bool pageButtonFocused(WidgetTester tester) => tester
       .widgetList<TextButton>(find.widgetWithText(TextButton, '选择模拟器'))
       .any((button) => button.focusNode?.hasPrimaryFocus ?? false);
 
-  testWidgets('touch 高亮模式下打开弹窗，焦点会进入弹窗内容而不是停在作用域',
-      (tester) async {
+  testWidgets('touch 高亮模式下打开弹窗，焦点会进入弹窗内容而不是停在作用域', (tester) async {
     await bootPicker(tester);
 
     await tester.sendKeyEvent(LogicalKeyboardKey.gameButtonA);
@@ -244,7 +230,8 @@ void main() {
       ),
     );
     await warmUp(tester);
-    FocusManager.instance.highlightStrategy = FocusHighlightStrategy.alwaysTouch;
+    FocusManager.instance.highlightStrategy =
+        FocusHighlightStrategy.alwaysTouch;
 
     await tester.sendKeyEvent(LogicalKeyboardKey.gameButtonA);
     await warmUp(tester);
@@ -295,7 +282,8 @@ void main() {
       ),
     );
     await warmUp(tester);
-    FocusManager.instance.highlightStrategy = FocusHighlightStrategy.alwaysTouch;
+    FocusManager.instance.highlightStrategy =
+        FocusHighlightStrategy.alwaysTouch;
 
     await tester.sendKeyEvent(LogicalKeyboardKey.gameButtonA);
     await warmUp(tester);
@@ -323,4 +311,76 @@ void main() {
       reason: '焦点应仍留在文本框内',
     );
   });
+}
+
+/// 测试专用的「单选列表 + 操作按钮」弹窗，结构与业务选择器一致。
+///
+/// 每行用带 `debugLabel` 的 [FocusNode]，便于断言手柄焦点确实落在行上。
+class _FakePickerDialog extends StatefulWidget {
+  const _FakePickerDialog();
+
+  @override
+  State<_FakePickerDialog> createState() => _FakePickerDialogState();
+}
+
+class _FakePickerDialogState extends State<_FakePickerDialog> {
+  static const List<String> _ids = <String>[
+    'com.example.alpha',
+    'com.example.beta',
+    'com.example.gamma',
+  ];
+
+  String? _selected;
+  final Map<String, FocusNode> _nodes = <String, FocusNode>{};
+
+  @override
+  void initState() {
+    super.initState();
+    _selected = _ids.first;
+    for (final id in _ids) {
+      _nodes[id] = FocusNode(debugLabel: 'emulator-pick-$id');
+    }
+  }
+
+  @override
+  void dispose() {
+    for (final node in _nodes.values) {
+      node.dispose();
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: AppTheme.surface,
+      title: const Text('选择启动器'),
+      content: SizedBox(
+        width: 360,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (final id in _ids)
+              ListTile(
+                focusNode: _nodes[id],
+                autofocus: id == _ids.first,
+                title: Text(id.split('.').last.toUpperCase()),
+                leading: Icon(
+                  id == _selected
+                      ? Icons.radio_button_checked
+                      : Icons.radio_button_unchecked,
+                ),
+                onTap: () => setState(() => _selected = id),
+              ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('取消'),
+        ),
+      ],
+    );
+  }
 }

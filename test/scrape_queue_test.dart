@@ -20,9 +20,9 @@ void main() {
   });
 
   ScrapeJob job(String name) => ScrapeJob(
-        platform: PlatformLibrary(directory: '/library/psx', platform: 'psx'),
-        game: GameEntry(name: name, file: '$name.bin'),
-      );
+    platform: PlatformLibrary(directory: '/library/psx', platform: 'psx'),
+    game: GameEntry(name: name, file: '$name.bin'),
+  );
 
   test('未配置凭据时逐条失败并保留失败原因', () async {
     service.enqueue(<ScrapeJob>[job('恶魔城'), job('最终幻想')]);

@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import '../models/library.dart';
 import '../models/scrape_options.dart';
 import 'app_log.dart';
+import 'library_controller.dart';
 import 'preferences_service.dart';
 import 'screenscraper_service.dart';
 
@@ -210,7 +211,9 @@ class BackgroundScrapeService extends ChangeNotifier {
       _notify();
       return;
     }
-    final current = _tasks.where((t) => t.key == key && t.isRunning).firstOrNull;
+    final current = _tasks
+        .where((t) => t.key == key && t.isRunning)
+        .firstOrNull;
     if (current == null) return;
     // HTTP 请求无法中断，只能等本次下载结束后标记取消。
     _skipKey = key;
@@ -260,7 +263,8 @@ class BackgroundScrapeService extends ChangeNotifier {
     final effective = options == null
         ? jobs
         : jobs
-            .map((job) => ScrapeJob(
+              .map(
+                (job) => ScrapeJob(
                   platform: job.platform,
                   game: job.game,
                   candidate: job.candidate,
@@ -268,8 +272,9 @@ class BackgroundScrapeService extends ChangeNotifier {
                   options: options,
                   renameGame: job.renameGame,
                   nameOverride: job.nameOverride,
-                ))
-            .toList();
+                ),
+              )
+              .toList();
 
     for (final job in effective) {
       final task = ScrapeTask(job);
@@ -325,9 +330,7 @@ class BackgroundScrapeService extends ChangeNotifier {
     }
     final canceledNow = _pending.length;
     _pending.clear();
-    _message = _running
-        ? '正在取消，当前任务结束后停止…'
-        : '已取消 $canceledNow 个任务';
+    _message = _running ? '正在取消，当前任务结束后停止…' : '已取消 $canceledNow 个任务';
     if (!_running) _cancelRequested = false;
     _notify();
   }
@@ -470,6 +473,9 @@ class BackgroundScrapeService extends ChangeNotifier {
           task.state = ScrapeTaskState.success;
           task.message = '已完成';
           task.progress = 1;
+          // 搜刮是就地替换库条目，通知快照订阅方（展示轮播 /
+          // 编辑工作区 / 详情页）立即刷新，无需退出游戏再进入。
+          LibraryController.instance.markChanged();
         }
       } catch (e) {
         task.state = ScrapeTaskState.failed;
@@ -490,8 +496,9 @@ class BackgroundScrapeService extends ChangeNotifier {
       _notify();
       // 给接口和 UI 留出喘息间隔，避免突发请求触发配额限制。
       if (_pending.isNotEmpty && !_cancelRequested && _intervalMs > 0) {
-        final deadline =
-            DateTime.now().add(Duration(milliseconds: _intervalMs));
+        final deadline = DateTime.now().add(
+          Duration(milliseconds: _intervalMs),
+        );
         while (DateTime.now().isBefore(deadline) &&
             !_cancelRequested &&
             !_paused) {
@@ -520,9 +527,9 @@ class BackgroundScrapeService extends ChangeNotifier {
     _message = canceled
         ? '后台搜刮已取消'
         : paused
-            ? '已暂停，剩余 $queuedCount 个任务'
-            : '后台搜刮完成：成功 $successCount，失败 $failedCount'
-                '${canceledCount > 0 ? '，取消 $canceledCount' : ''}';
+        ? '已暂停，剩余 $queuedCount 个任务'
+        : '后台搜刮完成：成功 $successCount，失败 $failedCount'
+              '${canceledCount > 0 ? '，取消 $canceledCount' : ''}';
     _notify();
   }
 

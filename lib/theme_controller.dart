@@ -32,9 +32,9 @@ enum MotionLevel {
   bool get disablesAnimation => scale <= 0;
 
   static MotionLevel fromId(String? id) => MotionLevel.values.firstWhere(
-        (value) => value.name == id,
-        orElse: () => MotionLevel.full,
-      );
+    (value) => value.name == id,
+    orElse: () => MotionLevel.full,
+  );
 }
 
 /// 可选主题色（同时用于浅色与深色两套调色板）。
@@ -67,9 +67,8 @@ class ThemeController extends ChangeNotifier {
   Color accent = AppTheme.defaultAccent;
 
   /// 当前主题色是否命中预设（否则视为用户在色盘里自定义的颜色）。
-  bool get accentIsPreset => accents.any(
-    (option) => option.color.toARGB32() == accent.toARGB32(),
-  );
+  bool get accentIsPreset =>
+      accents.any((option) => option.color.toARGB32() == accent.toARGB32());
 
   /// 主题色名称：预设色返回预设名，自定义色返回十六进制值。
   String get accentLabel {
@@ -169,36 +168,6 @@ class ThemeController extends ChangeNotifier {
     AppTheme.backgroundMotion.value = motionLevel == MotionLevel.full;
   }
 
-  /// 套用主屏通过双屏通道推来的外观快照。
-  ///
-  /// 副屏跑在独立引擎里，[mode] / [accent] / [fontScale] 都不会自己变化，
-  /// 只能由主屏下发。这里只套用内存状态并通知重建，**不写回偏好**，
-  /// 避免两个引擎互相覆盖对方刚写入的值。
-  void applyRemote(Map<String, dynamic> data) {
-    final dark = data['dark'];
-    if (dark is bool) {
-      mode = dark ? AppThemeMode.dark : AppThemeMode.light;
-    }
-    final accentValue = data['accent'];
-    if (accentValue is int && accentValue != accent.toARGB32()) {
-      accent = Color(accentValue);
-    }
-    final scale = data['fontScale'];
-    if (scale is num && (fontScale - scale.toDouble()).abs() > 0.001) {
-      fontScale = scale.toDouble();
-    }
-    final motion = data['motion'];
-    if (motion is String) {
-      final level = MotionLevel.fromId(motion);
-      if (level != motionLevel) {
-        motionLevel = level;
-        _applyMotion();
-      }
-    }
-    _apply();
-    notifyListeners();
-  }
-
   /// 系统明暗变化（仅「跟随系统」时生效）。
   void updateSystemBrightness(Brightness value) {
     if (_systemBrightness == value) return;
@@ -209,9 +178,6 @@ class ThemeController extends ChangeNotifier {
   }
 
   void _apply() {
-    AppTheme.apply(
-      dark: brightness == Brightness.dark,
-      accent: accent,
-    );
+    AppTheme.apply(dark: brightness == Brightness.dark, accent: accent);
   }
 }

@@ -17,13 +17,14 @@ class ScrapeOptions {
 
   /// 仅勾选指定字段（用于手动搜索弹窗）。
   ScrapeOptions.of(Iterable<String> selected, {this.fillMissingOnly = false})
-      : fields = Set<String>.unmodifiable(
-            selected.where(ResourceFields.all.contains));
+    : fields = Set<String>.unmodifiable(
+        selected.where(ResourceFields.all.contains),
+      );
 
   ScrapeOptions copyWith({bool? fillMissingOnly}) => ScrapeOptions(
-        fields: fields,
-        fillMissingOnly: fillMissingOnly ?? this.fillMissingOnly,
-      );
+    fields: fields,
+    fillMissingOnly: fillMissingOnly ?? this.fillMissingOnly,
+  );
 
   bool includes(String field) => fields.contains(field);
 

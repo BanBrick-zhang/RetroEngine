@@ -24,15 +24,18 @@ class GridTraversalPolicy extends FocusTraversalPolicy {
     final nodes = descendants.toList();
     // 阅读顺序：行优先，同一行内按列。焦点遍历（Tab / nextFocus）用它，
     // 保证顺序与卡片在网格里的视觉顺序一致。
-    mergeSort<FocusNode>(nodes, compare: (a, b) {
-      final ra = a.rect;
-      final rb = b.rect;
-      final dy = ra.center.dy - rb.center.dy;
-      if (dy.abs() > ra.height / 2) return dy < 0 ? -1 : 1;
-      final dx = ra.center.dx - rb.center.dx;
-      if (dx == 0) return 0;
-      return dx < 0 ? -1 : 1;
-    });
+    mergeSort<FocusNode>(
+      nodes,
+      compare: (a, b) {
+        final ra = a.rect;
+        final rb = b.rect;
+        final dy = ra.center.dy - rb.center.dy;
+        if (dy.abs() > ra.height / 2) return dy < 0 ? -1 : 1;
+        final dx = ra.center.dx - rb.center.dx;
+        if (dx == 0) return 0;
+        return dx < 0 ? -1 : 1;
+      },
+    );
     return nodes;
   }
 

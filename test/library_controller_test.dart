@@ -59,10 +59,7 @@ void main() {
     expect(snapshot.platformOf('不存在的目录'), isNull);
 
     final game = platform.games.first;
-    expect(
-      snapshot.gameOf(platform.directory, file: game.file),
-      same(game),
-    );
+    expect(snapshot.gameOf(platform.directory, file: game.file), same(game));
     expect(snapshot.gameOf(platform.directory, id: game.id), same(game));
     expect(snapshot.gameOf(platform.directory, file: 'Missing.gba'), isNull);
   });
@@ -137,9 +134,7 @@ void main() {
     expect(snapshot.gameCount, 2);
     expect(snapshot.allGames.length, 2);
     expect(
-      snapshot.allGames
-          .map((item) => p.basename(item.$1.directory))
-          .toSet(),
+      snapshot.allGames.map((item) => p.basename(item.$1.directory)).toSet(),
       <String>{'GBA', 'NES'},
     );
   });

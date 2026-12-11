@@ -151,7 +151,9 @@ class _ToastLayerState extends State<_ToastLayer>
                     color: Colors.transparent,
                     child: Container(
                       padding: const EdgeInsets.symmetric(
-                          horizontal: 14, vertical: 11),
+                        horizontal: 14,
+                        vertical: 11,
+                      ),
                       decoration: BoxDecoration(
                         color: AppTheme.surface.withValues(alpha: 0.96),
                         borderRadius: BorderRadius.circular(14),

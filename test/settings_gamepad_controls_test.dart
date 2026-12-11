@@ -1,15 +1,15 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:retroengine/screens/settings_screen.dart';
 import 'package:retroengine/theme.dart';
+import 'package:retroengine/widgets/settings/settings_nav.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// 手柄 / 键盘在设置页里的三个关键动作：
 /// - 一行设置只有一个焦点停靠点，← / → 就地调整；
 /// - 焦点走到屏幕外时列表自动滚回来；
-/// - 折叠行按 A 展开后，焦点顺势落进内容区。
+/// - 卡片内容常驻，方向键进入卡片即落在可操作控件上。
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -192,38 +192,39 @@ void main() {
       reason: '开关行由整行承担焦点',
     );
     expect(
-      find.ancestor(of: switchFinder.first, matching: find.byType(ExcludeFocus)),
+      find.ancestor(
+        of: switchFinder.first,
+        matching: find.byType(ExcludeFocus),
+      ),
       findsWidgets,
       reason: 'Switch 不应再单独占一个焦点停靠点',
     );
 
     // 整行接管左右键：← 关、→ 开，不必把焦点挪到右侧那个小开关上。
     final AppFocusRow row = tester.widget<AppFocusRow>(
-      find.ancestor(
-        of: switchFinder.first,
-        matching: find.byType(AppFocusRow),
-      ),
+      find.ancestor(of: switchFinder.first, matching: find.byType(AppFocusRow)),
     );
     expect(row.onLeft, isNotNull, reason: '← 应能关闭该开关');
     expect(row.onRight, isNotNull, reason: '→ 应能打开该开关');
   });
 
   testWidgets('设置项一路按 ↓ 往下走时列表自动滚动，焦点不会跑到屏幕外', (tester) async {
-    tester.view.physicalSize = const Size(1200, 420);
+    // 1000 宽：单栏长列表，10 次 ↓ 必然走出一屏，滚动跟随才有意义。
+    tester.view.physicalSize = const Size(1000, 300);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
 
     await tester.pumpWidget(wrap(SettingsScreen(onLibraryChanged: (_) {})));
     await warmUp(tester);
 
-    // 外观分组有十几行，420 高的窗口一屏放不下，必然需要滚动。
+    // 外观分组有多行设置，300 高的窗口一屏放不下，必然需要滚动。
     await tester.tap(find.text('外观与动效').last);
     await warmUp(tester);
 
     final double startOffset = _contentOffset(tester);
     expect(focusedRect(), isNotNull, reason: '切换分组后焦点应落在第一个设置项');
 
-    for (var i = 0; i < 12; i++) {
+    for (var i = 0; i < 10; i++) {
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
       await warmUp(tester);
       final Rect? rect = focusedRect();
@@ -235,7 +236,7 @@ void main() {
       );
       expect(
         rect.bottom,
-        lessThanOrEqualTo(420.5),
+        lessThanOrEqualTo(300.5),
         reason: '第 ${i + 1} 次按 ↓ 后焦点跑到了可视区下方：$rect',
       );
     }
@@ -247,7 +248,7 @@ void main() {
     );
   });
 
-  testWidgets('滚到底展开最后一组后，↑/↓ 仍能在组内逐项移动', (tester) async {
+  testWidgets('滚到底进入最后一组后，↑/↓ 仍能在组内逐项移动', (tester) async {
     tester.view.physicalSize = const Size(1200, 420);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -255,15 +256,13 @@ void main() {
     await tester.pumpWidget(wrap(SettingsScreen(onLibraryChanged: (_) {})));
     await warmUp(tester);
 
-    // 选中分组栏最后一项：内容区直接停在列表底部，此时展开的卡片
-    // 上半截在屏幕外，正是「展开后既看不到、按 ↓ 也毫无反应」的场景。
-    await tester.tap(find.text('高级').last);
+    // 选中分组栏最后一项：内容区直接停在列表底部，此时最后一张卡片
+    // 上半截在屏幕外，正是「焦点既看不到、按 ↓ 也毫无反应」的场景。
+    await tester.tap(find.text('搜刮与翻译').last);
     await warmUp(tester);
 
+    // 卡片里可能有多个控件，按「焦点落在哪个控件上」逐项检查。
     final List<String> visited = <String>[];
-    String? currentCard() => FocusManager.instance.primaryFocus?.context
-        ?.findAncestorWidgetOfExactType<GlassExpansionCard>()
-        ?.title;
 
     for (var i = 0; i < 8; i++) {
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
@@ -280,8 +279,7 @@ void main() {
         lessThanOrEqualTo(420.5),
         reason: '第 ${i + 1} 次按 ↓ 后焦点跑到可视区下方：$rect',
       );
-      final String? title = currentCard();
-      if (title != null) visited.add(title);
+      visited.add('${rect.top.round()},${rect.left.round()}');
     }
 
     expect(
@@ -299,7 +297,7 @@ void main() {
     }
   });
 
-  testWidgets('折叠行按 A 展开后焦点顺势落进内容区', (tester) async {
+  testWidgets('卡片内容常驻：方向键进入卡片即落在可操作控件上', (tester) async {
     tester.view.physicalSize = const Size(1200, 800);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -307,36 +305,32 @@ void main() {
     await tester.pumpWidget(wrap(SettingsScreen(onLibraryChanged: (_) {})));
     await warmUp(tester);
 
-    // 让焦点进到设置项：方向键从顶部进入第一张卡。
+    // 方向键从顶部进入第一张卡：内容常驻，焦点直接落在卡内控件上。
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
     await warmUp(tester);
     expect(
       FocusManager.instance.primaryFocus?.context
-          ?.findAncestorWidgetOfExactType<GlassExpansionCard>(),
+          ?.findAncestorWidgetOfExactType<SettingsCard>(),
       isNotNull,
-      reason: '方向键应先选中一张设置卡片',
+      reason: '方向键应直接选中卡内控件，不需要先展开',
     );
 
-    final Finder card = find.byType(GlassExpansionCard).first;
-    final Finder titleRow = find
-        .descendant(of: card, matching: find.byType(InkWell))
-        .first;
-    final Rect titleRect = tester.getRect(titleRow);
-
-    await tester.sendKeyEvent(LogicalKeyboardKey.gameButtonA);
-    await warmUp(tester);
-
+    final Finder card = find.byType(SettingsCard).first;
+    // 无需任何展开，卡内操作按钮就在树里。
     expect(
-      find.descendant(of: card, matching: find.byIcon(Icons.expand_less)),
+      find.descendant(of: card, matching: find.text('选择目录')),
       findsOneWidget,
-      reason: '按 A 应展开该行',
+      reason: '卡片内容应始终可见',
+    );
+    final Rect titleRect = tester.getRect(
+      find.descendant(of: card, matching: find.text('游戏库')),
     );
     final Rect? rect = focusedRect();
     expect(rect, isNotNull);
     expect(
       rect!.top,
       greaterThanOrEqualTo(titleRect.bottom - 1),
-      reason: '展开后焦点应落在标题行下方的内容里，而不是停在标题上',
+      reason: '焦点应落在标题行之下的内容控件上',
     );
   });
 }
@@ -344,8 +338,9 @@ void main() {
 /// 设置内容区的滚动位置（取所有 Scrollable 里最大的那个）。
 double _contentOffset(WidgetTester tester) {
   var max = 0.0;
-  for (final ScrollableState state
-      in tester.stateList<ScrollableState>(find.byType(Scrollable))) {
+  for (final ScrollableState state in tester.stateList<ScrollableState>(
+    find.byType(Scrollable),
+  )) {
     if (state.position.hasPixels && state.position.pixels > max) {
       max = state.position.pixels;
     }

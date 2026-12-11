@@ -77,8 +77,9 @@ void main() {
               as RenderRepaintBoundary;
       final ui.Image image = await boundary.toImage();
       width = image.width;
-      final ByteData? data =
-          await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+      final ByteData? data = await image.toByteData(
+        format: ui.ImageByteFormat.rawRgba,
+      );
       pixels = data!.buffer.asUint8List();
     });
 
@@ -88,7 +89,8 @@ void main() {
     expect(
       ratio,
       greaterThan(0.5),
-      reason: '面板底色占比仅 ${(ratio * 100).toStringAsFixed(1)}%，'
+      reason:
+          '面板底色占比仅 ${(ratio * 100).toStringAsFixed(1)}%，'
           '说明面板仍是半透明，背后内容会透出来',
     );
   });

@@ -9,8 +9,6 @@ import 'package:path/path.dart' as p;
 import '../data/pinyin_initials.dart';
 import '../models/gamepad_binding.dart';
 import '../models/library.dart';
-import '../models/play_stats.dart';
-import '../services/playtime_service.dart';
 import '../theme.dart';
 import 'decoded_file_image.dart';
 
@@ -71,12 +69,6 @@ class LibraryCarousel extends StatefulWidget {
   /// 轮播内容。单平台视图传入该平台的游戏，分类视图传入跨平台集合。
   final List<CarouselEntry> entries;
 
-  /// 父级（游戏库页）已经加载好的游玩统计（gameKey -> PlayStats）。
-  ///
-  /// 轮播不再自己读取统计：同一批数据此前被库页与轮播各加载一遍，
-  /// 现在统一由库页批量加载并下发，切平台 / 次数变化都随父级重建刷新。
-  final Map<String, PlayStats> stats;
-
   final ValueChanged<CarouselEntry> onOpen;
 
   /// 当前居中页变化回调，供外部（如手柄 A 键）知道打开哪一款。
@@ -101,7 +93,6 @@ class LibraryCarousel extends StatefulWidget {
     super.key,
     required this.entries,
     required this.onOpen,
-    this.stats = const <String, PlayStats>{},
     this.onIndexChanged,
     this.bindings,
     this.controller,
@@ -531,8 +522,6 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
       if (developer != null && developer.isNotEmpty) developer,
       if (releaseDate != null && releaseDate.isNotEmpty) releaseDate,
     ].join(' · ');
-    // 时长角标与显示条件共用一次计算，避免重复拼统计键。
-    final playSeconds = _playSeconds(entry);
 
     return GlassCard(
       padding: const EdgeInsets.all(8),
@@ -642,16 +631,6 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
                 child: _Pill(
                   icon: Icons.format_list_numbered_rounded,
                   text: '${index + 1} / ${widget.entries.length}',
-                ),
-              ),
-            // 游玩时长固定在封面右上角。
-            if (playSeconds > 0)
-              Positioned(
-                right: 12,
-                top: 12,
-                child: _Pill(
-                  icon: Icons.schedule_rounded,
-                  text: PlayTimeFormat.compact(playSeconds),
                 ),
               ),
           ],
@@ -785,11 +764,6 @@ class _LibraryCarouselState extends State<LibraryCarousel> {
       duration: const Duration(milliseconds: 320),
       curve: Curves.easeOutCubic,
     );
-  }
-
-  int _playSeconds(CarouselEntry entry) {
-    final key = PlaytimeService.gameKeyOf(entry.platform, entry.game);
-    return widget.stats[key]?.playSeconds ?? 0;
   }
 
   /// 首字母条缓存。

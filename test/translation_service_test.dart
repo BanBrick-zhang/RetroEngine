@@ -8,7 +8,8 @@ void main() {
   test('解析成功响应取 words 字段', () {
     expect(
       TranslationService.parseResponse(
-          '{"code":200,"words":"how are you","msg":"ok"}'),
+        '{"code":200,"words":"how are you","msg":"ok"}',
+      ),
       'how are you',
     );
   });
@@ -16,14 +17,21 @@ void main() {
   test('解析失败响应抛出 msg', () {
     expect(
       () => TranslationService.parseResponse('{"code":400,"msg":"通讯秘钥不正确！"}'),
-      throwsA(isA<TranslationException>()
-          .having((e) => e.message, 'message', contains('秘钥'))),
+      throwsA(
+        isA<TranslationException>().having(
+          (e) => e.message,
+          'message',
+          contains('秘钥'),
+        ),
+      ),
     );
   });
 
   test('返回格式异常时抛出异常', () {
-    expect(() => TranslationService.parseResponse('not json'),
-        throwsA(isA<TranslationException>()));
+    expect(
+      () => TranslationService.parseResponse('not json'),
+      throwsA(isA<TranslationException>()),
+    );
   });
 
   test('识别文本是否包含中文', () {
@@ -48,8 +56,13 @@ void main() {
     SharedPreferences.setMockInitialValues(<String, Object>{});
     await expectLater(
       TranslationService.toChinese('hello'),
-      throwsA(isA<TranslationException>()
-          .having((e) => e.message, 'message', contains('设置'))),
+      throwsA(
+        isA<TranslationException>().having(
+          (e) => e.message,
+          'message',
+          contains('设置'),
+        ),
+      ),
     );
   });
 }

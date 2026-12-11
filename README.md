@@ -1,97 +1,66 @@
 # RetroEngine
 
-基于 Flutter 的 **RetroEngine 游戏库管理 + ScreenScraper 自动搜刮 + 模拟器启动工具**，仅面向 Android。
+基于 Flutter 的 **RetroEngine 游戏库管理 + ScreenScraper 自动搜刮工具**，仅面向 Android。
 
-[GitHub 仓库](https://github.com/BanBrick-zhang/RetroEngine) · [问题反馈](https://github.com/BanBrick-zhang/RetroEngine/issues) · 当前版本：`0.2.2`
+[GitHub 仓库](https://github.com/BanBrick-zhang/RetroEngine) · [问题反馈](https://github.com/BanBrick-zhang/RetroEngine/issues) · 当前版本：`0.2.3`
 
-RetroEngine（pubspec 包名 `retroengine`）直接读写设备共享存储中的游戏库目录，识别各平台 ROM 与 `savedeck.toml`，并从 ScreenScraper.fr 拉取封面（box-2D）、视频、简介、开发商、发售日期及 wheel、box-texture、box-3D、support-2D、fanart、mixrbv 等资源，写回配置与 `media/` 目录；同时可以按平台或单个游戏指定模拟器并直接拉起游戏，配套云存档与游玩统计。
+RetroEngine（pubspec 包名 `retroengine`）直接读写设备共享存储中的游戏库目录，识别各平台 ROM 与 `savedeck.toml`，并从 ScreenScraper.fr 拉取封面（box-2D）、视频、简介、开发商、发售日期及 wheel、box-texture、box-3D、support-2D、fanart、mixrbv 等资源，写回配置与 `media/` 目录。
+
+应用只有**单屏**，分展示与编辑两种模式；不启动模拟器、不做云同步、不统计游玩时长，所有能力都围绕「把库整理干净、把封面看爽」。
 
 ## 一、功能
 
-- **游戏库**：绑定游戏库总目录后自动扫描各平台子目录，识别 ROM；无 `savedeck.toml`
-  时按扩展名自动生成条目，搜刮或保存时自动创建配置文件。「游戏库」标题与平台标签
-  合并为顶部同一行，平台可横向滚动切换；右上角可在**轮播图**与**网格**两种视图间
-  切换，选择会被记住。
-  - 轮播视图横屏时按可用宽度计算卡片宽高与卡片间距，中心卡片左右紧贴着前后两张，
-    同屏可见多张封面（居中卡 + 左右各一张），不再「一页只显示一张」；竖屏卡片
-    上下排列封面与简介，保证首屏完整可见。
-  - 网格卡片改为一整张正方形封面：游戏名、开发商与发售日期叠在封面内侧底部（带渐变
-    遮罩保证可读），不再额外占用封面下方的文字区，同一行更矮、一屏能放下两行以上；
-    平台列表内还会显示当前卡片的位置序号。
-  - 卡片统一带阴影、按压缩放反馈与翻页缩放淡入动画；手柄 / 键盘选中时叠加深阴影与
-    强调色光晕，深色背景上也能一眼看出当前位置。底部按键提示条两端对称展示，
-    显示时机由设置页的「手柄按键提示」统一控制（自动 / 始终 / 关闭），
-    提示条本身不再提供关闭按钮。
-  - 轮播视图的卡片大小可在设置里调整（占可用区域的 60%–100%），调小后卡片四周留白，
-    手柄切换时的缩放手感更轻。
-- **次级菜单**：默认从左上角菜单按钮滑出侧栏（横屏约占 1/4 屏宽），依次为账号、
-  游戏生涯、云存档、游戏库与任务中心，「设置 / 关于」固定在底部。设置里可把它改为
-  **常驻左侧图标栏**（只显示图标，点击直接进入对应页面，也可用 START 把焦点送进去）；
-  账号页展示 ScreenScraper 账号状态并可跳转设置。
-- **游戏详情**：只读展示，所有修改都通过右上角「编辑」弹窗完成。左侧显示 box2D
-  封面、名称、元信息与简介，右侧依次轮播全家福（mixrbv）、游戏视频、wheel、
-  box-texture、support-2D、fanart、box-3D；有同人图时整页以虚化同人图铺底。
-  按**可用宽度**分档布局：`< 600` 为封面 +「信息 / 媒体」两个 Tab，
-  `600 ~ 900` 左右分栏，`>= 900` 分栏加宽。横屏高度紧张时信息栏进一步收窄、留白压到最小，把横向空间
-  让给媒体轮播。信息栏底部固定为「开始游戏」+「收藏」+「云存档同步」一行：三个按钮
-  等宽等高铺满整行，主次只靠颜色区分（开始游戏为强调色实心底 + 反色图标），共用同一套
-  焦点描边与光晕；双屏右栏里三个按钮带文字。进页面默认焦点就停在「开始游戏」上，
-  手柄按一次 A 即可启动。长按同步按钮可看到云端与本地存档时间；通关标记位于标题行右侧、
-  紧挨游玩统计，存档映射与编辑收在右上角溢出菜单里。
-- **双屏异显**：把第二块屏幕（折叠屏外屏 / 外接显示器）变成第二画面——主界面投放焦点
-  游戏的简介与视频（没有锁定卡片时显示 logo + 应用名品牌页），详情页投放右侧媒体资源
-  轮播，设置页投放当前选中项的说明与当前值。副屏使用独立 Flutter 引擎渲染，外观
-  （明暗 / 主题色 / 字号）由主屏下发且不写回偏好；主屏真正退到后台或拉起模拟器时收起
-  副屏（那块屏回到系统桌面），回到前台再自动恢复，只是暂时失焦（例如副屏拿到输入焦点）
-  不会误收。副屏窗口可聚焦，系统把输入焦点交给它之后，按键与手柄轴会转投回主屏引擎，
-  不会出现「拉起副屏后手柄失灵」。无副屏或窗口被拒绝时自动降级为单屏，设置页会显示
-  副屏接入状态。双屏下详情页横屏改为「封面 + 信息」双栏铺满。
-- **编辑游戏**：详情页右上角「编辑」弹窗内统一完成——名称、ROM 路径、排序、开发商、
-  发售日期、封面、视频、各类附加资源路径、启动指令、UUID、简介均可编辑。
-  弹窗内按「基本信息 / 媒体资源 / 其它媒体资源」等**折叠分组**组织：折叠时一屏看全所有
-  分组，A 展开后焦点自动落进该组第一个输入框，B 折回标题行；横屏/宽屏下基本信息与
-  媒体资源分两列并排显示，减少纵向滚动。「手动搜刮」按钮置于弹窗顶部，可随时点击；
-  可单独删除封面图片、视频、附加图片资源或简介；保存时可开启按游戏名同步重命名 ROM
-  （保留扩展名）与 media 媒体目录。
-- **启动设置（编辑弹窗内）**：原先散落在详情页左侧的模拟器信息与 ROM 路径已全部
-  收敛到这里——顶部显示所属平台与 ROM 绝对路径（随输入即时更新），下面可修改
-  **平台默认模拟器**，以及单独设置**本游戏启动模拟器**（可选择跟随平台默认，
-  或单独指定模拟器 / 核心 / 启动参数）。游戏的独立设置按稳定 ID 保存，改名或
-  换 ROM 后自动迁移，删除游戏时一并清理；弹窗内改动点「保存」才写盘，取消不影响配置。
-- **手动搜刮**：按名称搜索并选择候选，可勾选全部 11 类内容（默认开发商、发行日期、
-  box2D、简介、视频）；任务提交后在后台下载，编辑弹窗与详情页均可查看进度条，
-  不阻塞其他操作。
-- **设置**：入口在左上角次级菜单的「设置选项」，左侧分组导航依次为游戏库、
-  外观与动效、搜刮与翻译、高级，包含游戏库目录与扫描状态、存储分析、游玩统计、
-  ScreenScraper 账号（开发者凭据仅构建期注入，应用内不可填写）、翻译 KEY、
-  搜刮选项、详情页展示内容、主题与字号、动效强度、双屏异显、声音、手柄按键提示
-  策略与按键映射、启动诊断、配置备份与「恢复默认设置」等。内容区在宽度足够（≥640）时
-  改为**双列**：矮卡片并排，只有带路径、长列表或多按钮的卡片独占整行，纵向空间不再被
-  大量留白占满。设置项为重手柄操作做了改造：所有条目收进**可折叠卡片**（`GlassExpansionCard`）
-  ——折叠时每张卡只占一行标题，一屏看全；A 展开后焦点自动跳进该组第一项，B 收起并回到
-  标题行。开关整行是一个焦点单位（← 关 / → 开 / A 切换），多档选项用整行左右就地切换
-  代替下拉框，按键重绑对话框也能直接识别被报成轴的方向键。焦点行左侧另有一条强调色
-  指示条，密集列表里能立刻看出光标停在哪一行。
-- **添加 ROM**：源文件若已在目标平台目录内则直接引用，不再重复复制；添加后自动打开
-  编辑弹窗便于立即搜刮。
-- **掌机面板**：新增掌机 / 主机风格的交互骨架（`ConsolePanel` + `GamepadHintBar` +
-  `ConsoleActionButton`）：大尺寸面板外壳（标题栏 + 内容 + 底部操作区）替代居中的小
-  Material 对话框，按键提示直接印在界面上并只在使用手柄时出现，操作按钮内部嵌按键
-  字形、触屏点与手柄按都行；编辑游戏、选择模拟器、启动设置、信息 / 权限 / 翻译等弹窗
-  均已迁移。弹窗统一走 `GamepadDialogScope`：打开即把焦点交给弹窗内最靠前的控件
-  （内容异步加载时逐帧重试），方向键在弹窗内按几何关系移动并首尾回绕，不会跑到背景页。
-- **操作适配**：以横屏为主要使用场景，竖屏为次要场景，各页面横屏均做了
-  分栏/多列适配；无底部导航栏，默认进入游戏库，支持手柄/键盘方向键焦点导航。
-  主界面键位为 A 确认、B 返回、X 把焦点送到右上角工具栏（搜索 / 筛选 / 视图切换，
-  再按 A 才执行）、← / → 切换游戏、L / R 按顶部标签顺序切换、START 打开选项菜单，
-  连按两次 B 退出应用（第一次仅提示）。「选项菜单」可设为常驻左侧图标栏：START 把
-  焦点送进去，栏内 ↑ / ↓ 移动且焦点不会外溢，B 原样回到之前那张卡片；关闭后回到
-  左上角的菜单按钮。全局返回遵守页面的 `PopScope`，没有焦点时按 A 会先聚焦第一个可操作
-  控件。详情页可在信息栏、媒体区与顶栏之间移动，媒体区左右翻页、A 全屏查看；设置页在
-  内容区按 B 会先退回左侧分组栏，再按一次才离开，分组内方向键上下首尾回绕。
-  十字键被手柄报成 `AXIS_HAT_X/Y` 或混在左摇杆上时（部分 XInput / 掌机内置手柄）也能
-  正常导航，与键盘方向键同语义；同一次操作同时报成按键与轴时只按一次处理；双屏下副屏
-  收到的手柄按键与轴会转投回主屏。
+- **双模式**：顶栏胶囊在「展示 / 编辑」间切换，选择持久化，默认进入展示模式。
+  - **展示模式**：全幅封面轮播，只读浏览；滑到平台首 / 尾继续越界即切到相邻平台，
+    形成跨平台的连续翻阅；带可随时开关的自动轮播。
+  - **编辑模式**：三列工作区（游戏卡片 / 媒体资源 / 基本信息），逐项搜刮与改
+    `savedeck.toml`；宽屏下媒体与信息并排，窄屏纵向堆叠。
+  - 离开哪个平台、选中哪款游戏、是否停在详情页都会被记住，冷启动回到原处继续。
+    顶栏搜索框对两种模式同时生效，按游戏名与 ROM 文件名过滤。
+- **主界面**：左侧常驻平台栏（品牌字标 + 各平台图标 / 名称 / 数量 + 任务中心 + 设置），
+  顶栏为平台名与游戏数、`savedeck.toml` 缺失警告、搜刮进度胶囊、搜索框与模式开关。
+  进度胶囊在搜刮开始 / 成功 / 失败时短暂展开 1.5 秒后收成小点，点按进入任务中心；
+  可在设置里整体关闭。
+- **编辑模式 · 游戏卡片列**：表头为「平台名 + 拼音排序 + 新增游戏」，下方竖排**正方形**
+  卡片，非正方形封面居中裁剪，游戏名浮在封面底部（渐变遮罩保证可读），点击选中；
+  选中态带强调色描边与光晕。新增游戏会复制 ROM 进平台目录并登记到 `savedeck.toml`。
+- **编辑模式 · 媒体列**：封面、视频、box-3D、box-texture、support-2D、wheel、fanart
+  每种资源一张卡片——图片直接预览，视频内嵌 `VideoPreview` 小窗自动播放；点击卡片弹出
+  放大浮层（图片可双指缩放拖动，视频全屏播放）；行尾是「搜刮 / 删除」，表头右侧为
+  「全部删除」。搜刮写回后按 ROM 路径重新解析选中项，界面即时显示最新资源。
+- **编辑模式 · 信息列**：名称、ROM 文件、开发商、发售日期、平台排序、简介各一张卡片，
+  点击即编辑并**立即写回** TOML；简介在编辑弹窗内可翻译，结果回填后仍可修改。
+  改名时会询问是否同步重命名 ROM 文件、`media/` 媒体目录并把资源路径改到新位置，
+  重命名可单步撤销（每个平台保留一条撤销记录）。
+- **搜刮暂存**：搜索 ScreenScraper 候选并暂存一条，之后单独搜刮任一资源直接按该条目
+  下载，不再按游戏名重新搜索；暂存后会自动补拉开发商 / 发售日期 / 简介并写回。
+  暂存按钮显示候选名，长按清除；默认保存到本地（设置里可关，关闭即清空），
+  设置页提供「一键删除全部暂存」。
+- **TOML 实时编辑**：工具列「Toml」按钮打开浮层，支持整文件与当前游戏区块两种视图，
+  带行号、语法校验与错误定位；文件被外部修改时提示重载，保存前再次校验。
+- **游戏详情**：只读展示。左侧 box2D 封面、名称、元信息与简介，右侧依次轮播全家福
+  （mixrbv）、视频、wheel、box-texture、support-2D、fanart、box-3D；有同人图时整页以
+  虚化同人图铺底。按**可用宽度**分档：`< 600` 为封面 +「信息 / 媒体」两个 Tab，
+  `600 ~ 900` 左右分栏，`>= 900` 分栏加宽。编辑、重命名 ROM 收在右上角溢出菜单。
+- **设置**：左侧分组导航为游戏库 / 外观与动效 / 搜刮与翻译 / 高级，右侧卡片内容常驻
+  （不折叠），宽度足够时双列排布。包含目录与扫描状态、存储分析、平台与排序（含导入
+  ROM）、主题与字号、手柄按键提示策略、后台任务胶囊、轮播背景与卡片大小、主界面 /
+  详情页背景图、动效强度、声音、ScreenScraper 凭据、翻译 KEY、搜刮选项（语言 / 视频 /
+  UUID / 暂存持久化）、配置备份（导出 / 导入 / 自定义目录）与恢复默认设置。
+- **弹窗与手柄输入**：掌机风格面板骨架（`ConsolePanel` + `GamepadHintBar` +
+  `ConsoleActionButton`）——按键提示直接印在界面上且只在使用手柄时出现，按钮内嵌按键
+  字形，触屏点与手柄按都行。弹窗统一走 `GamepadDialogScope`：打开即聚焦弹窗内最靠前的
+  控件（内容异步加载时逐帧重试），方向键在弹窗内按几何关系移动并首尾回绕，不会跑到
+  背景页面。
+- **操作适配**：以横屏为主、竖屏为辅，工作区在横屏下按列展开、窄屏下自动纵向堆叠。
+  主界面键位为 A 确认、B 返回、← / → 切换游戏、L / R 切换平台；B 从详情页回到列表，
+  在主界面再按 B 交给系统返回（退出应用）。方向键在平台栏、顶栏（搜索 / 模式开关）
+  与三列之间移动，
+  没有焦点时按 A 会先聚焦第一个可操作控件。详情页可在信息栏、媒体区与顶栏之间移动，
+  媒体区左右翻页、A 全屏查看；设置页在内容区按 B 先退回左侧分组栏，再按一次才离开，
+  分组内方向键上下首尾回绕。十字键被手柄报成 `AXIS_HAT_X/Y` 或混在左摇杆上时
+  （部分 XInput / 掌机内置手柄）也能正常导航，与键盘方向键同语义；同一次操作同时报成
+  按键与轴时只按一次处理。
 - **权限引导**：绑定目录后检测真实读写权限，可直达系统「所有文件访问权限」页面；
   授权返回应用后自动重新读取，无需重新选择目录。
 
@@ -100,7 +69,7 @@ RetroEngine（pubspec 包名 `retroengine`）直接读写设备共享存储中�
 ```bash
 git clone https://github.com/BanBrick-zhang/RetroEngine.git
 cd RetroEngine
-git checkout 0.2.2
+git checkout 0.2.3
 flutter pub get
 flutter build apk
 ```
@@ -162,51 +131,60 @@ flutter test
 .
 ├── android/                          Android 平台工程（唯一构建目标）
 │   └── app/src/main/kotlin/com/retroengine/app/
-│       ├── MainActivity.kt           权限 / 启动 / 时钟 / 双屏 MethodChannel
-│       ├── DualScreenBridge.kt       双屏异显桥接（副屏引擎与窗口管理）
-│       ├── GamepadAxisBridge.kt      手柄轴（hat / 左摇杆）→ 方向事件
-│       └── SecondaryDisplayActivity.kt  副屏 Activity（复用缓存引擎）
+│       ├── MainActivity.kt           存储权限 / 网络 / 通知 MethodChannel
+│       └── GamepadAxisBridge.kt      手柄轴（hat / 左摇杆）→ 方向事件
 ├── assets
 │   └── screenscraper_systems.json    平台 systemeid 映射表
 ├── lib
-│   ├── main.dart                     入口：游戏库单页 + 侧边菜单，全局后台进度面板，副屏入口
-│   ├── secondary_main.dart           副屏 Flutter 引擎的启动体与面板渲染
+│   ├── main.dart                     入口：初始化、会话恢复、启动引导
+│   ├── app_mode.dart                 展示 / 编辑双模式枚举与持久化
 │   ├── theme.dart / theme_controller.dart   毛玻璃设计系统与主题切换
-│   ├── models                         游戏库、模拟器、云存档、游玩统计、设置等数据模型
+│   ├── models                         游戏库、手柄映射、搜刮选项等数据模型
 │   ├── data
 │   │   ├── platform_extensions.dart  ES-DE 平台扩展名表
-│   │   ├── emulator_catalog.dart     内置模拟器目录
 │   │   ├── pinyin_initials.dart      拼音首字母检索表
 │   │   └── screenscraper_systems.dart  平台映射表加载器
+│   ├── screens
+│   │   ├── app_shell.dart            主界面外壳：平台栏 / 顶栏 / 双模式切换
+│   │   ├── showcase_workspace.dart   展示模式：全幅封面轮播
+│   │   ├── edit_workspace.dart       编辑模式：卡片 / 媒体 / 信息三列工作区
+│   │   ├── game_detail_screen.dart   详情页（只读展示）
+│   │   ├── settings_screen.dart      设置页
+│   │   ├── library_edit_screen.dart  平台与游戏库管理
+│   │   ├── onboarding_screen.dart    首次启动引导
+│   │   ├── file_browser_screen.dart  目录与文件选择
+│   │   ├── storage_analysis_screen.dart  存储分析
+│   │   └── task_center_screen.dart   后台搜刮任务中心
 │   ├── services
 │   │   ├── toml_service.dart         savedeck.toml 解析与序列化
 │   │   ├── library_service.dart      文件系统、权限、ROM 扫描、哈希、下载
 │   │   ├── library_controller.dart   游戏库内存快照与全局刷新通知
+│   │   ├── library_index.dart        平台分组的派生索引与缓存
+│   │   ├── game_query.dart           搜索、筛选与排序
 │   │   ├── screenscraper_service.dart  ScreenScraper API v2 客户端
-│   │   ├── emulator_service.dart     平台默认模拟器配置与启动
-│   │   ├── game_emulator_service.dart 单个游戏的模拟器 / 核心 / 启动参数覆盖
-│   │   ├── emulator_preflight.dart   启动前依赖检查（ROM / 核心 / BIOS / 权限）
-│   │   ├── playtime_service.dart / playtime_meter.dart  游玩时长统计
-│   │   ├── cloud_save_service.dart / webdav_service.dart  云存档与 WebDAV
-│   │   ├── dual_screen_service.dart / audio_preferences.dart  双屏内容派发与声音开关
-│   │   ├── gamepad_axis_service.dart  手柄轴方向事件分发
-│   │   ├── play_clock.dart / usage_access_service.dart  单调时钟与前台应用探测
-│   │   ├── preferences_service.dart   设置持久化（密码走加密存储）
-│   │   ├── secure_store.dart          Keystore/Keychain 加密存储与明文迁移
 │   │   ├── background_scrape_service.dart  后台搜刮队列与进度
+│   │   ├── staging_store.dart        搜刮候选暂存持久化
+│   │   ├── rom_rename_service.dart   重命名 ROM / 媒体目录与撤销
+│   │   ├── translation_service.dart  简介翻译
+│   │   ├── storage_analysis_service.dart  库占用分析
+│   │   ├── audio_preferences.dart    声音开关与前台状态
+│   │   ├── gamepad_axis_service.dart / gamepad_binding_service.dart  手柄轴桥接与键位
+│   │   ├── system_service.dart       权限与网络状态查询
+│   │   ├── preferences_service.dart   设置持久化（凭据走加密存储）
+│   │   ├── secure_store.dart          Keystore 加密存储与明文迁移
+│   │   ├── settings_backup_service.dart  配置导出导入与恢复默认
+│   │   ├── thumbnail_cache.dart / cover_aspect.dart  缩略图缓存与封面比例
+│   │   ├── app_log.dart               环形日志（启动诊断与问题排查）
 │   │   └── version_service.dart       读取 pubspec 版本号
-│   ├── screens                       游戏库 / 详情 / 设置 / 账号 / 云存档 / 生涯 / 任务中心等
 │   └── widgets
-│       ├── game_edit_dialog.dart     游戏编辑弹窗（含资源路径、启动设置与搜刮）
-│       ├── game_emulator_override_dialog.dart  单游戏启动设置弹窗
+│       ├── game_edit_dialog.dart     游戏编辑弹窗（含资源路径与手动搜刮）
+│       ├── toml_live_panel.dart      TOML 实时编辑浮层
+│       ├── scrape_progress_chip.dart 顶栏搜刮进度胶囊
 │       ├── console_panel.dart        掌机风格面板 / 按键提示条 / 操作按钮
 │       ├── gamepad_dialog.dart       弹窗的手柄焦点作用域
-│       ├── library_carousel.dart     游戏库轮播图视图
-│       ├── library/game_card.dart    游戏库网格卡片
-│       ├── library/grid_focus_policy.dart  网格几何方向遍历策略
 │       ├── gamepad_navigation.dart   全局手柄返回 / 确认 / 方向兜底
-│       ├── settings/settings_nav.dart  设置页分组导航
-│       ├── secondary/secondary_display_view.dart  副屏界面
+│       ├── library_carousel.dart     封面轮播视图
+│       ├── settings/settings_nav.dart  设置页分组导航与卡片
 │       ├── video_preview.dart        内嵌视频播放
 │       └── permission_dialog.dart    权限引导
 ├── test                              单元测试与组件测试（含横屏 / 小屏 / 大字号溢出）
@@ -264,8 +242,8 @@ mixrbv = "media/示例游戏/mixrbv-7ca294ab-8018-45cd-9fc7-481d6b504bb3.png"
 [screenscraper.fr](https://www.screenscraper.fr/membreinscription.php) 注册开发者账号
 （免费）后即可获得。
 
-- 首次使用请到「设置 → ScreenScraper 账号」填写**开发者 ID** 与**开发者密码**，
-  保存后即可搜刮与「测试连接」；
+- 首次使用请到「设置 → 搜刮与翻译 → ScreenScraper 账号」填写**开发者 ID** 与
+  **开发者密码**，保存后即可搜刮与「测试连接」；
 - 开发者密码保存在加密存储（Android Keystore / iOS Keychain）中，不写入普通
   SharedPreferences，也不进入系统备份；
 - 未填写时搜刮入口会提示引导，而不是回落到任何内置账号——这样每个使用者消耗的是
@@ -304,12 +282,79 @@ mixrbv = "media/示例游戏/mixrbv-7ca294ab-8018-45cd-9fc7-481d6b504bb3.png"
   弹窗授予，只能跳转系统设置页开启。
 - 绑定目录后应用会引导跳转「特殊应用权限 → 所有文件访问权限」；开启后返回应用，
   目录已自动保存，会自动重新扫描，无需重新选择。
-- 可选开启「使用情况访问」（`PACKAGE_USAGE_STATS`）：授权后能在模拟器退到后台时立即
-  结算游玩时长；未授权则回到应用后再结算，不影响其它功能。
-- 双屏异显依赖系统支持「在副屏启动 Activity」（`activities_on_secondary_displays`，
-  声明为非必需）；不支持的设备会自动降级为单屏。
 
 ## 八、版本记录
+
+### 0.2.3
+
+本版本把产品定位收敛回**游戏库管理 + 搜刮 + 封面展示**：移除模拟器启动、云存档、
+游玩统计与双屏异显，应用改为单屏双模式（展示 / 编辑），并重做编辑工作区。
+共改动 156 个文件，净删除约 3.5 万行（`lib/` −27942、`test/` −4401、`android/` −2503）。
+
+**移除的能力**
+
+- **模拟器启动**：删除内置模拟器目录（`emulator_catalog.dart`）、`emulator_service` /
+  `game_emulator_service` / `emulator_preflight`、模拟器设置页与单游戏启动设置弹窗，
+  以及详情页的「开始游戏」按钮和启动相关菜单项。
+  - 原生侧删除 `launcher` MethodChannel（枚举应用、包信息、图标落盘、RetroArch /
+    aethersx2 / armsx2 / citra 的 Intent 构造与核心解析），`MainActivity.kt` 从
+    1384 行降到 389 行。
+  - 清单移除 `QUERY_ALL_PACKAGES`、`PACKAGE_USAGE_STATS`、`<queries>` 段与 FileProvider
+    （`res/xml/file_paths.xml` 删除）——不再查询或启动任何第三方应用。
+- **游玩统计与游戏生涯**：删除 `play_stats` / `playtime_service` / `play_clock` /
+  `usage_access_service` / `device_ident`、生涯页与设置页的「游玩统计」分区；原生侧删除
+  `time` 与 `usage` 两个 MethodChannel。详情页不再展示累计时长 / 启动次数 / 最近游玩。
+- **云存档与账号同步**：删除 `cloud_save_service` / `webdav_service` /
+  `cloud_sync_planner` / `conflict_center` / `save_snapshot` / `profile_sync` /
+  `account_service`，以及账号页、云存档页与存档绑定页；配置备份的 `credentials` 段
+  收敛为 ScreenScraper 凭据与翻译 Key。随调用方一起删除 `atomic_file` / `backup_crypto` /
+  `info_dialog`。
+- **双屏异显**：删除 `dual_screen_service.dart` / `secondary_main.dart` /
+  `media_slideshow.dart`、原生 `DualScreenBridge.kt` 与 `SecondaryDisplayActivity.kt`、
+  副屏主题与 `activities_on_secondary_displays` 声明；设置页去掉双屏开关与诊断框。
+  应用统一为单屏，所有功能在主屏完整可用。
+- **收藏与「已安装应用」分类**：顶部标签条、收藏入口与收藏分类一并移除，平台栏改为
+  左侧常驻。依赖移除 `archive`。
+
+**新的界面骨架**
+
+- 新增 `app_mode.dart` 与 `app_shell.dart`：主界面外壳负责平台栏、顶栏与双模式切换，
+  两个工作区各自独立（`showcase_workspace` / `edit_workspace`），切换为 220ms 交叉淡入，
+  模式、平台、选中游戏与「是否停在详情页」都会持久化，冷启动原处恢复。
+- 顶栏信息密度重排：平台名 + 游戏数、`savedeck.toml` 缺失警告、搜刮进度胶囊
+  （开始 / 成功 / 失败时展开 1.5 秒后收起，点按进入任务中心，可在设置里关闭）、
+  搜索框、模式开关。
+- 移除次级菜单与网格视图：平台栏直接常驻左侧，`side_menu` / 网格遍历策略仅留文件不再
+  接入。`GridTraversalPolicy` 的相关测试一并移除。
+
+**编辑工作区**
+
+- 三列布局（游戏卡片 / 媒体资源 / 基本信息），三区表头统一高度与按钮规格，
+  首张卡片顶部对齐；横屏按列展开，竖屏收成可切换分栏。
+- 游戏卡片列：正方形封面卡片 + 居中等比裁剪，游戏名浮底；表头提供拼音排序与新增游戏
+  （复制 ROM 进平台目录并登记 TOML）。
+- 媒体列：7 种资源（封面、视频、box-3D、box-texture、support-2D、wheel、fanart）
+  每种一张卡片，图片直接预览、视频内嵌小窗自动播放，点击弹出放大浮层（图片缩放拖动、
+  视频全屏），行尾「搜刮 / 删除」+ 表头「全部删除」。
+- 基本信息列：名称 / ROM / 开发商 / 发售日期 / 平台排序 / 简介逐条卡片，点击编辑后
+  立即写回 TOML；简介支持翻译，结果回填可再修改。
+- 搜刮候选暂存（`staging_store.dart`）：搜索并选定候选后记住，之后单点任一资源按暂存
+  条目下载，不再重新搜索；暂存后自动补拉开发商 / 发售日期 / 简介；按钮显示候选名，
+  长按清除，默认持久化到本地，设置页可关闭与一键清空。
+- TOML 实时编辑（`toml_live_panel.dart`）：整文件 / 当前游戏区块两种视图，行号、
+  语法校验与错误定位，外部改动提示重载。
+- 重命名 ROM（`rom_rename_service.dart`）：详情页溢出菜单触发，完成后可同步重命名
+  `media/` 目录与资源路径，单步可撤销。
+
+**其它**
+
+- 设置页卡片改为常驻内容（`SettingsCard`），不再需要逐张展开；四组分组与双列布局保留。
+- 详情页收敛为只读展示：删除「收藏 / 搜刮」操作行，编辑与重命名收进溢出菜单；
+  媒体轮播与虚化同人图铺底保留。
+- 清理移除功能后遗留的死代码、过期注释与 import；文案统一为「切到其它应用 / 退到后台」。
+- 全量测试按新结构重写并全绿（195 项），覆盖双模式切换、会话恢复、编辑工作区、
+  候选暂存与 TOML 校验等。
+- 版本号升至 `0.2.3+23`。
 
 ### 0.2.2
 

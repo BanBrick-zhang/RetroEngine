@@ -40,7 +40,8 @@ class AppIconButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final enabled = onPressed != null;
-    final tint = color ??
+    final tint =
+        color ??
         (selected
             ? AppTheme.accent
             : (enabled ? AppTheme.textSecondary : AppTheme.textSecondary));
@@ -79,12 +80,17 @@ Future<bool> confirmDestructive(
     context: context,
     builder: (dialogContext) => AlertDialog(
       backgroundColor: AppTheme.surface,
-      title: Text(title,
-          style: TextStyle(color: AppTheme.textPrimary, fontSize: 16)),
+      title: Text(
+        title,
+        style: TextStyle(color: AppTheme.textPrimary, fontSize: 16),
+      ),
       content: Text(
         message,
         style: TextStyle(
-            color: AppTheme.textSecondary, fontSize: 13, height: 1.6),
+          color: AppTheme.textSecondary,
+          fontSize: 13,
+          height: 1.6,
+        ),
       ),
       actions: [
         TextButton(
@@ -102,6 +108,63 @@ Future<bool> confirmDestructive(
   return result ?? false;
 }
 
+/// 输入弹窗的键盘暗色遮罩。
+///
+/// 用法：`Stack(children: [const Positioned.fill(child: KeyboardScrim()), 弹窗])`。
+/// 键盘收起时完全透明；键盘弹出后在弹窗背后叠加一层更深的暗色遮罩，
+/// 让画面只剩「顶部的输入框 + 底部的键盘」是亮的，避免其余内容干扰输入。
+class KeyboardScrim extends StatelessWidget {
+  const KeyboardScrim({super.key, this.maxAlpha = 0.6});
+
+  /// 键盘弹出后遮罩的最大不透明度。
+  final double maxAlpha;
+
+  /// 软键盘的最小判定高度（逻辑像素）。
+  ///
+  /// 掌机 / 全面屏设备的半透明系统导航栏也会贡献 viewInsets.bottom（通常
+  /// ≤48），按「>0」判定会让弹窗一打开就套上暗色遮罩、内容被压暗到看不清。
+  /// 真正的软键盘远高过这个值，用阈值把两者区分开。
+  static const double keyboardMinHeight = 120;
+
+  /// 当前键盘是否弹出（遮罩与压暗共用同一判定）。
+  static bool isVisible(BuildContext context) =>
+      (MediaQuery.maybeViewInsetsOf(context)?.bottom ?? 0) > keyboardMinHeight;
+
+  @override
+  Widget build(BuildContext context) {
+    return IgnorePointer(
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        color: Colors.black.withValues(
+          alpha: isVisible(context) ? maxAlpha : 0.0,
+        ),
+      ),
+    );
+  }
+}
+
+/// 键盘弹出时压暗非输入内容（标题、说明、按钮等），聚焦输入区。
+///
+/// 仅降低视觉亮度，按钮依然可点，收起键盘后自动恢复。
+class KeyboardDimmed extends StatelessWidget {
+  const KeyboardDimmed({super.key, required this.child, this.dimOpacity = 0.7});
+
+  final Widget child;
+
+  /// 键盘弹出时的透明度。不能压得太狠：标题 / 按钮文字是用户输入时
+  /// 对照语义用的，压到看不清反而没法正常填写。
+  final double dimOpacity;
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedOpacity(
+      duration: const Duration(milliseconds: 160),
+      opacity: KeyboardScrim.isVisible(context) ? dimOpacity : 1.0,
+      child: child,
+    );
+  }
+}
+
 /// 在底部弹出一条可撤销提示。
 ///
 /// 只在能够真正还原的操作上使用（例如移除同步目录、恢复备份前的快照）。
@@ -117,8 +180,10 @@ void showUndoBar(
   messenger.clearSnackBars();
   messenger.showSnackBar(
     SnackBar(
-      content: Text(message,
-          style: TextStyle(color: AppTheme.textPrimary, fontSize: 13)),
+      content: Text(
+        message,
+        style: TextStyle(color: AppTheme.textPrimary, fontSize: 13),
+      ),
       backgroundColor: AppTheme.surface,
       behavior: SnackBarBehavior.floating,
       duration: duration,

@@ -6,20 +6,18 @@ import '../services/library_service.dart';
 import '../services/preferences_service.dart';
 import '../theme.dart';
 import '../widgets/app_toast.dart';
-import 'cloud_save_screen.dart';
-import 'emulator_settings_screen.dart';
 import 'file_browser_screen.dart';
+import 'settings_screen.dart';
 
 /// 首次启动向导的步骤。
 ///
 /// 顺序即依赖顺序：没有权限就读不到目录，没有目录就无从扫描，
-/// 扫描完才有平台可供配置模拟器，最后才是可选的云存档。
+/// 扫描出游戏之后才谈得上配置搜刮来源。
 enum _Step {
   permission('权限', '授予“所有文件访问权限”，游戏库才能读写共享存储'),
-  library('选择库目录', '选择存放各平台 ROM 与 retroengine.toml 的根目录'),
+  library('选择库目录', '选择存放各平台 ROM 与 savedeck.toml 的根目录'),
   scan('扫描游戏库', '扫描平台目录与 ROM，建立索引'),
-  emulator('配置模拟器', '为常用平台指定模拟器与启动参数'),
-  cloud('云存档（可选）', '配置 WebDAV 后可在设备之间同步存档');
+  scrape('配置搜刮', '填写 ScreenScraper 开发者凭据，才能下载封面与视频');
 
   const _Step(this.title, this.subtitle);
 
@@ -27,7 +25,7 @@ enum _Step {
   final String subtitle;
 }
 
-/// 首次启动向导：权限 → 库目录 → 扫描 → 模拟器 → 云存档（可选）。
+/// 首次启动向导：权限 → 库目录 → 扫描 → 配置搜刮。
 ///
 /// 每一步都可以「跳过」，跳过后向导记完成标记，之后可在设置页重新配置。
 class OnboardingScreen extends StatefulWidget {
@@ -264,10 +262,8 @@ class _OnboardingScreenState extends State<OnboardingScreen>
         return _libraryStep();
       case _Step.scan:
         return _scanStep();
-      case _Step.emulator:
-        return _emulatorStep();
-      case _Step.cloud:
-        return _cloudStep();
+      case _Step.scrape:
+        return _scrapeStep();
     }
   }
 
@@ -308,7 +304,8 @@ class _OnboardingScreenState extends State<OnboardingScreen>
         _statusTile(
           icon: Icons.folder_outlined,
           title: _path == null || _path!.isEmpty ? '尚未选择库目录' : '已选择库目录',
-          description: _path ?? '建议选在共享存储根目录，例如 /storage/emulated/0/RetroEngine',
+          description:
+              _path ?? '建议选在共享存储根目录，例如 /storage/emulated/0/RetroEngine',
           color: _path == null || _path!.isEmpty
               ? AppTheme.warning
               : AppTheme.success,
@@ -345,14 +342,13 @@ class _OnboardingScreenState extends State<OnboardingScreen>
           icon: _scanError != null
               ? Icons.error_outline
               : (_scanning
-                  ? Icons.hourglass_top
-                  : (_platforms.isEmpty
-                      ? Icons.search_off
-                      : Icons.check_circle_outline)),
-          title: _scanError != null
-              ? '扫描失败'
-              : (_scanning ? '正在扫描…' : '扫描完成'),
-          description: _scanError ??
+                    ? Icons.hourglass_top
+                    : (_platforms.isEmpty
+                          ? Icons.search_off
+                          : Icons.check_circle_outline)),
+          title: _scanError != null ? '扫描失败' : (_scanning ? '正在扫描…' : '扫描完成'),
+          description:
+              _scanError ??
               (_platforms.isEmpty
                   ? '未发现平台目录。可以先跳过，之后在设置页重新扫描。'
                   : '发现 ${_platforms.length} 个平台、$games 款游戏'),
@@ -408,53 +404,30 @@ class _OnboardingScreenState extends State<OnboardingScreen>
     );
   }
 
-  Widget _emulatorStep() {
+  Widget _scrapeStep() {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _statusTile(
-          icon: Icons.sports_esports_outlined,
-          title: '为平台指定模拟器',
-          description: '在模拟器设置中为每个平台选择已安装的模拟器与应用核心；'
-              '未配置时启动游戏会提示先完成配置。',
+          icon: Icons.image_search_outlined,
+          title: '搜刮需要 ScreenScraper 凭据',
+          description:
+              '在 screenscraper.fr 免费注册开发者账号，取得开发者 ID 与密码后'
+              '填入「设置 → ScreenScraper」，即可为游戏下载封面、视频与元数据。',
           color: AppTheme.accent,
         ),
         const SizedBox(height: 16),
         FilledButton.tonal(
           onPressed: () => Navigator.of(context).push(
-            AppPageRoute(builder: (_) => const EmulatorSettingsScreen()),
+            AppPageRoute(
+              builder: (_) => SettingsScreen(onLibraryChanged: (_) {}),
+            ),
           ),
           style: FilledButton.styleFrom(
             foregroundColor: AppTheme.textPrimary,
             backgroundColor: AppTheme.subtleFill,
           ),
-          child: const Text('打开模拟器设置'),
-        ),
-      ],
-    );
-  }
-
-  Widget _cloudStep() {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        _statusTile(
-          icon: Icons.cloud_outlined,
-          title: '云存档是可选功能',
-          description: '配置 WebDAV 后可按游戏绑定存档目录，并在设备之间同步；'
-              '不配置也能正常游玩与本地存档。',
-          color: AppTheme.accent,
-        ),
-        const SizedBox(height: 16),
-        FilledButton.tonal(
-          onPressed: () => Navigator.of(context).push(
-            AppPageRoute(builder: (_) => const CloudSaveScreen()),
-          ),
-          style: FilledButton.styleFrom(
-            foregroundColor: AppTheme.textPrimary,
-            backgroundColor: AppTheme.subtleFill,
-          ),
-          child: const Text('配置云存档'),
+          child: const Text('打开设置中的搜刮配置'),
         ),
       ],
     );
@@ -509,17 +482,14 @@ class _OnboardingScreenState extends State<OnboardingScreen>
       _Step.permission => _hasAccess,
       _Step.library => _path != null && _path!.isNotEmpty,
       _Step.scan => !_scanning,
-      _Step.emulator || _Step.cloud => true,
+      _Step.scrape => true,
     };
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
       child: Row(
         children: [
           if (index > 0)
-            TextButton(
-              onPressed: _previous,
-              child: const Text('上一步'),
-            ),
+            TextButton(onPressed: _previous, child: const Text('上一步')),
           const Spacer(),
           TextButton(
             onPressed: () async {

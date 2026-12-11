@@ -146,12 +146,12 @@ class ScreenscraperService {
   /// 匿名访问时携带空 ssid/sspassword 会被服务端判为无效用户。
   /// 已实测 softname 为可选参数，这里不发送。
   Map<String, String> get _auth => <String, String>{
-        'devid': devId,
-        'devpassword': devPassword,
-        'output': 'json',
-        if (hasUserAccount) 'ssid': username,
-        if (hasUserAccount) 'sspassword': password,
-      };
+    'devid': devId,
+    'devpassword': devPassword,
+    'output': 'json',
+    if (hasUserAccount) 'ssid': username,
+    if (hasUserAccount) 'sspassword': password,
+  };
 
   /// 用 Uri.encodeComponent 逐项编码参数。
   ///
@@ -160,8 +160,10 @@ class ScreenscraperService {
   /// 当作字面字符导致凭据校验失败。逐项编码可保证特殊字符完整传递。
   static Uri buildApiUrl(String endpoint, Map<String, String> params) {
     final query = params.entries
-        .map((e) =>
-            '${Uri.encodeComponent(e.key)}=${Uri.encodeComponent(e.value)}')
+        .map(
+          (e) =>
+              '${Uri.encodeComponent(e.key)}=${Uri.encodeComponent(e.value)}',
+        )
         .join('&');
     return Uri.parse('https://$host/api2/$endpoint?$query');
   }
@@ -182,13 +184,17 @@ class ScreenscraperService {
             .timeout(const Duration(seconds: 40));
         // 5xx 服务端错误时重试；403/430 等直接返回由上层解析错误信息。
         if (response.statusCode >= 500 && attempt < maxRetries - 1) {
-          await Future<void>.delayed(Duration(milliseconds: 500 * (attempt + 1)));
+          await Future<void>.delayed(
+            Duration(milliseconds: 500 * (attempt + 1)),
+          );
           continue;
         }
         return response;
       } on TimeoutException {
         if (attempt < maxRetries - 1) {
-          await Future<void>.delayed(Duration(milliseconds: 500 * (attempt + 1)));
+          await Future<void>.delayed(
+            Duration(milliseconds: 500 * (attempt + 1)),
+          );
           continue;
         }
         rethrow;
@@ -243,9 +249,7 @@ class ScreenscraperService {
       }
       if (raw.contains('identifiants utilisateurs') ||
           raw.contains('identifiants utilisateur')) {
-        throw SsException(
-          'ScreenScraper 用户账号无效：$raw\n请在设置中检查用户名与密码。',
-        );
+        throw SsException('ScreenScraper 用户账号无效：$raw\n请在设置中检查用户名与密码。');
       }
       throw SsException(raw);
     }
@@ -257,7 +261,9 @@ class ScreenscraperService {
     try {
       decoded = jsonDecode(body);
     } catch (_) {
-      throw SsException('接口返回格式异常：${body.substring(0, body.length.clamp(0, 80))}');
+      throw SsException(
+        '接口返回格式异常：${body.substring(0, body.length.clamp(0, 80))}',
+      );
     }
     if (decoded is! Map<String, dynamic>) {
       throw const SsException('接口返回格式异常');
@@ -342,10 +348,14 @@ class ScreenscraperService {
     final response = await _getWithRetry(uri);
     final safeUrl = uri
         .toString()
-        .replaceAll('devpassword=${Uri.encodeComponent(devPassword)}',
-            'devpassword=***')
-        .replaceAll('sspassword=${Uri.encodeComponent(password)}',
-            'sspassword=***');
+        .replaceAll(
+          'devpassword=${Uri.encodeComponent(devPassword)}',
+          'devpassword=***',
+        )
+        .replaceAll(
+          'sspassword=${Uri.encodeComponent(password)}',
+          'sspassword=***',
+        );
     return <String, String>{
       'url': safeUrl,
       'status': response.statusCode.toString(),
@@ -359,7 +369,10 @@ class ScreenscraperService {
   ///
   /// `jeuRecherche.php` 的返回项已包含 `medias` 与 `synopsis`，
   /// 因此直接解析为完整候选，选中后无需再次请求详情。
-  Future<List<ScrapeCandidate>> searchByName(String query, int? systemId) async {
+  Future<List<ScrapeCandidate>> searchByName(
+    String query,
+    int? systemId,
+  ) async {
     if (query.trim().isEmpty) return <ScrapeCandidate>[];
     final params = <String, String>{'recherche': query.trim()};
     if (systemId != null) params['systemeid'] = systemId.toString();
@@ -371,11 +384,9 @@ class ScreenscraperService {
       if (item is! Map) continue;
       final map = Map<String, dynamic>.from(item);
       if ((map['id']?.toString() ?? '').isEmpty) continue;
-      results.add(_candidateFromDetail(
-        map,
-        fallbackName: query.trim(),
-        detailed: false,
-      ));
+      results.add(
+        _candidateFromDetail(map, fallbackName: query.trim(), detailed: false),
+      );
     }
     return results;
   }
@@ -444,13 +455,13 @@ class ScreenscraperService {
   /// 附加媒体资源：TOML 标签 -> 候选 ScreenScraper 媒体类型（按优先级）。
   static const Map<String, List<String>> resourceMediaTypes =
       <String, List<String>>{
-    'wheel': <String>['wheel', 'wheel-hd'],
-    'box-texture': <String>['box-texture', 'box-2D-texture'],
-    'box-3D': <String>['box-3D'],
-    'support-2D': <String>['support-2D'],
-    'fanart': <String>['fanart'],
-    'mixrbv': <String>['mixrbv', 'mixrbv2', 'mixrbv1'],
-  };
+        'wheel': <String>['wheel', 'wheel-hd'],
+        'box-texture': <String>['box-texture', 'box-2D-texture'],
+        'box-3D': <String>['box-3D'],
+        'support-2D': <String>['support-2D'],
+        'fanart': <String>['fanart'],
+        'mixrbv': <String>['mixrbv', 'mixrbv2', 'mixrbv1'],
+      };
 
   /// 资源下载时展示给用户的中文名称。
   static const Map<String, String> resourceLabels = <String, String>{
@@ -469,6 +480,30 @@ class ScreenscraperService {
     'webp',
     'gif',
   ];
+
+  /// 取库中该游戏的最新条目。
+  ///
+  /// 同一游戏连续提交多个搜刮任务（如先下载封面、再下载 Logo）时，队列
+  /// 串行执行，后一个任务携带的仍是**提交时刻**的快照；若直接基于过期快照
+  /// 写回，会把前一个任务刚写入的媒体引用连同 id 一起覆盖清空，表现为
+  /// 「先下载好的资源在后一个下载完成后消失，只能重新下载」。因此写回前
+  /// 先按 id / 文件名 / 名称重新定位库中最新条目（id 最稳；改名导致 ROM
+  /// 文件变化时按名称兜底）。
+  GameEntry _latestEntry(PlatformLibrary platform, GameEntry game) {
+    final id = game.id?.trim() ?? '';
+    if (id.isNotEmpty) {
+      for (final g in platform.games) {
+        if (g.id == id) return g;
+      }
+    }
+    for (final g in platform.games) {
+      if (g.file == game.file) return g;
+    }
+    for (final g in platform.games) {
+      if (g.name == game.name) return g;
+    }
+    return game;
+  }
 
   /// 执行搜刮并把媒体写入 SaveDeck 游戏库，更新 [[games]] 条目。
   ///
@@ -489,8 +524,11 @@ class ScreenscraperService {
     void Function(int received, int? total)? onDownloadProgress,
   }) async {
     final fillOnly = options.fillMissingOnly;
+    // 以库中最新条目为准，避免过期快照覆盖前序任务已下载的媒体引用。
+    game = _latestEntry(platform, game);
     var detail = candidate;
-    final lacksAllMedia = candidate.coverUrl == null &&
+    final lacksAllMedia =
+        candidate.coverUrl == null &&
         candidate.videoUrl == null &&
         candidate.description == null;
     // 搜索接口只返回部分字段；开发商、发售日期和附加资源来自完整详情。
@@ -572,7 +610,12 @@ class ScreenscraperService {
           onProgress: onDownloadProgress,
         );
         video = LibraryService.mediaRelativePath(newName, fileName);
-        await _removePreviousMedia(mediaDir, 'video', fileName, _videoExtensions);
+        await _removePreviousMedia(
+          mediaDir,
+          'video',
+          fileName,
+          _videoExtensions,
+        );
       } catch (_) {
         onProgress?.call('视频下载失败，已跳过');
       }
@@ -598,8 +641,10 @@ class ScreenscraperService {
           file.path,
           onProgress: onDownloadProgress,
         );
-        resourcePaths[tag] =
-            LibraryService.mediaRelativePath(newName, fileName);
+        resourcePaths[tag] = LibraryService.mediaRelativePath(
+          newName,
+          fileName,
+        );
         await _removePreviousMedia(mediaDir, tag, fileName, _imageExtensions);
       } catch (_) {
         onProgress?.call('$label下载失败，已跳过');
@@ -613,12 +658,14 @@ class ScreenscraperService {
       description = detail.description;
     }
 
-    final developer = options.includeDeveloper &&
+    final developer =
+        options.includeDeveloper &&
             (detail.developer?.trim().isNotEmpty ?? false) &&
             !(fillOnly && (game.developer ?? '').trim().isNotEmpty)
         ? detail.developer!.trim()
         : game.developer;
-    final releaseDate = options.includeReleaseDate &&
+    final releaseDate =
+        options.includeReleaseDate &&
             (detail.releaseDate?.trim().isNotEmpty ?? false) &&
             !(fillOnly && (game.releaseDate ?? '').trim().isNotEmpty)
         ? detail.releaseDate!.trim()
@@ -693,7 +740,9 @@ class ScreenscraperService {
     }
     final candidates = await findCandidates(
       romPath: romPath,
-      gameName: game.name.isNotEmpty ? game.name : LibraryService.gameNameFromRom(romPath),
+      gameName: game.name.isNotEmpty
+          ? game.name
+          : LibraryService.gameNameFromRom(romPath),
       systemId: systemId,
     );
     if (candidates.isEmpty) return null;
@@ -708,11 +757,7 @@ class ScreenscraperService {
     );
   }
 
-  static const List<String> _videoExtensions = <String>[
-    'mp4',
-    'webm',
-    'avi',
-  ];
+  static const List<String> _videoExtensions = <String>['mp4', 'webm', 'avi'];
 
   /// 删除同一资源此前下载的文件（旧命名 `cover.png` 或其它 id/扩展名），
   /// 避免媒体目录里堆积过期文件。
@@ -734,7 +779,9 @@ class ScreenscraperService {
       final name = p.basename(entity.path).toLowerCase();
       if (name == keepFileName.toLowerCase()) continue;
       final isTarget = extensions.any(
-        (ext) => name == '$base.$ext' || (name.startsWith('$base-') && name.endsWith('.$ext')),
+        (ext) =>
+            name == '$base.$ext' ||
+            (name.startsWith('$base-') && name.endsWith('.$ext')),
       );
       if (!isTarget) continue;
       try {
@@ -788,7 +835,8 @@ class ScreenscraperService {
     String fallbackName = '',
     bool detailed = true,
   }) {
-    final name = _pickName(jeu['noms'], preferredLanguage) ??
+    final name =
+        _pickName(jeu['noms'], preferredLanguage) ??
         _mapValue(jeu['name'], 'text') ??
         fallbackName;
     final medias = (jeu['medias'] as List?) ?? const <dynamic>[];
@@ -797,7 +845,8 @@ class ScreenscraperService {
     final gameId = jeu['id']?.toString() ?? '';
     final systemId = _mapValue(jeu['systeme'], 'id');
     // 搜索接口偶尔不给 medias，用 image.php 兜底一张 box-2D 图。
-    final coverUrl = normalizeMediaUrl(cover?['url']) ??
+    final coverUrl =
+        normalizeMediaUrl(cover?['url']) ??
         boxArtUrl(gameId: gameId, systemId: systemId);
 
     final resources = <String, ScrapeMedia>{};
@@ -885,13 +934,21 @@ class ScreenscraperService {
   /// ScreenScraper 同时提供 `box-2D`（正面）、`box-2D-back`（背面）和
   /// `box-2D-side`（书脊/侧边），若用模糊匹配会把侧边图误当作正面封面。
   /// 非正面类型（side/spine/back）一律排除；同类型内按区域优先级挑选。
-  static Map<String, dynamic>? pickMedia(
-    List medias,
-    List<String> types,
-  ) {
+  static Map<String, dynamic>? pickMedia(List medias, List<String> types) {
     // 借鉴 neostation-frontend 的区域优先级表。
     const regionOrder = <String>[
-      'wor', 'us', 'eu', 'jp', 'sp', 'fr', 'de', 'it', 'kr', 'cn', 'zh', 'ko',
+      'wor',
+      'us',
+      'eu',
+      'jp',
+      'sp',
+      'fr',
+      'de',
+      'it',
+      'kr',
+      'cn',
+      'zh',
+      'ko',
     ];
     final all = medias
         .whereType<Map>()
@@ -926,7 +983,9 @@ class ScreenscraperService {
   /// 背面、侧边（书脊）不是游戏正面封面，必须排除。
   static bool _isNonFrontCoverType(String rawType) {
     final type = _normalizeMediaType(rawType);
-    return type.contains('side') || type.contains('spine') || type.contains('back');
+    return type.contains('side') ||
+        type.contains('spine') ||
+        type.contains('back');
   }
 
   /// 从多语言名称数组中挑选显示名。
@@ -963,9 +1022,10 @@ class ScreenscraperService {
       // 2. 按首选语言/区域匹配。
       final target = preferred.toLowerCase();
       for (final item in items) {
-        final lang = (item['langue'] ?? item['language'] ?? item['region'] ?? '')
-            .toString()
-            .toLowerCase();
+        final lang =
+            (item['langue'] ?? item['language'] ?? item['region'] ?? '')
+                .toString()
+                .toLowerCase();
         if (lang == target) {
           final text = textOf(item);
           if (text != null) return text;
@@ -992,16 +1052,25 @@ class ScreenscraperService {
     if (value is List) {
       final items = value.whereType<Map>().toList();
       if (items.isEmpty) return null;
-      final match = items.where((m) {
-        final lang = (m['langue'] ?? m['language'] ?? m['region'] ?? '').toString().toLowerCase();
-        return lang == preferred.toLowerCase();
-      }).firstWhere((m) => (m['text']?.toString().isNotEmpty ?? false), orElse: () => <String, dynamic>{});
+      final match = items
+          .where((m) {
+            final lang = (m['langue'] ?? m['language'] ?? m['region'] ?? '')
+                .toString()
+                .toLowerCase();
+            return lang == preferred.toLowerCase();
+          })
+          .firstWhere(
+            (m) => (m['text']?.toString().isNotEmpty ?? false),
+            orElse: () => <String, dynamic>{},
+          );
       if (match['text'] != null && match['text'].toString().isNotEmpty) {
         return match['text'].toString();
       }
       for (final lang in <String>['en', 'zh', 'fr', 'jp']) {
         final alt = items.firstWhere(
-          (m) => (m['langue'] ?? m['language'] ?? '').toString().toLowerCase() == lang &&
+          (m) =>
+              (m['langue'] ?? m['language'] ?? '').toString().toLowerCase() ==
+                  lang &&
               (m['text']?.toString().isNotEmpty ?? false),
           orElse: () => <String, dynamic>{},
         );
@@ -1019,7 +1088,8 @@ class ScreenscraperService {
   static String? _firstRegion(dynamic value) {
     if (value is List) {
       for (final item in value) {
-        if (item is Map && item['region'] != null) return item['region'].toString();
+        if (item is Map && item['region'] != null)
+          return item['region'].toString();
       }
     }
     return null;
@@ -1030,7 +1100,10 @@ class ScreenscraperService {
     return null;
   }
 
-  static List<dynamic> _locateList(Map<String, dynamic> data, List<String> keys) {
+  static List<dynamic> _locateList(
+    Map<String, dynamic> data,
+    List<String> keys,
+  ) {
     final candidates = <dynamic>[
       (data['response'] as Map?)?['jeux'],
       (data['response'] as Map?)?['jeu'],
@@ -1048,7 +1121,10 @@ class ScreenscraperService {
     return const <dynamic>[];
   }
 
-  static Map<dynamic, dynamic>? _locateMap(Map<String, dynamic> data, List<String> keys) {
+  static Map<dynamic, dynamic>? _locateMap(
+    Map<String, dynamic> data,
+    List<String> keys,
+  ) {
     final candidates = <dynamic>[
       (data['response'] as Map?)?['jeu'],
       data['jeu'],

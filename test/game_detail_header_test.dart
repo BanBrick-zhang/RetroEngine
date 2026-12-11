@@ -1,19 +1,14 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:retroengine/models/library.dart';
-import 'package:retroengine/models/play_stats.dart';
 import 'package:retroengine/screens/game_detail_screen.dart';
-import 'package:retroengine/services/dual_screen_service.dart';
-import 'package:retroengine/services/playtime_service.dart';
 import 'package:retroengine/theme.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// 详情页顶栏：累计时长 / 启动次数 / 最近游玩 / 通关标记必须等高，
-/// 且通关标记要直接反映该游戏已保存的通关状态。
+/// 详情页顶栏与操作行：溢出菜单等高；收藏 / 搜刮入口已移除，各尺寸下不溢出。
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -32,27 +27,10 @@ void main() {
       ],
     );
 
-    // 预置一条「已通关」的统计记录，验证首帧就能读到状态。
-    final stats = PlayStats(
-      playMs: 3900000,
-      playCount: 3,
-      lastPlayed: DateTime.now().toIso8601String(),
-      gameName: 'Super Mario Advance',
-      platform: 'GBA',
-      completed: true,
-      completedAt: DateTime.now().toIso8601String(),
-    );
-    SharedPreferences.setMockInitialValues(<String, Object>{
-      'play_stats': jsonEncode(<String, dynamic>{
-        PlaytimeService.gameKeyOf(platform, platform.games.first): stats
-            .toJson(),
-      }),
-    });
-    await PlaytimeService.instance.load();
+    SharedPreferences.setMockInitialValues(<String, Object>{});
   });
 
   tearDown(() {
-    DualScreenService.instance.active.value = false;
     if (root.existsSync()) root.deleteSync(recursive: true);
   });
 
@@ -74,36 +52,25 @@ void main() {
     }
   }
 
-  Size sizeOfTooltip(WidgetTester tester, String prefix) {
-    final finder = find.byWidgetPredicate(
-      (widget) =>
-          widget is Tooltip && (widget.message?.startsWith(prefix) ?? false),
-    );
-    expect(finder, findsOneWidget, reason: '应能找到「$prefix」统计项');
-    return tester.getSize(finder);
-  }
-
-  testWidgets('顶栏统计项与通关标记等高', (tester) async {
+  testWidgets('顶栏溢出菜单与标题行等高', (tester) async {
     await pumpDetail(tester);
 
-    for (final prefix in <String>['累计时长', '启动次数', '最近游玩']) {
-      expect(
-        sizeOfTooltip(tester, prefix).height,
-        kDetailHeaderChipHeight,
-        reason: '「$prefix」应与通关标记同高',
-      );
-    }
-
-    // 已通关：图标为实心，并且按钮同样是统一高度。
-    final icon = find.byIcon(Icons.emoji_events);
-    expect(icon, findsOneWidget, reason: '已通关时应显示实心奖杯');
-    final badge = find.ancestor(of: icon, matching: find.byType(Container));
-    expect(tester.getSize(badge.first).height, kDetailHeaderChipHeight);
+    final icon = find.byIcon(Icons.more_vert_rounded);
+    expect(icon, findsOneWidget, reason: '低频操作应收进溢出菜单');
+    final chip = find.ancestor(of: icon, matching: find.byType(InkWell));
+    expect(
+      tester.getSize(chip.first).height,
+      kDetailHeaderChipHeight,
+      reason: '溢出菜单应与标题行等高',
+    );
+    // 启动 / 云同步 / 通关标记都已移除。
+    expect(find.text('开始游戏'), findsNothing);
+    expect(find.byIcon(Icons.emoji_events), findsNothing);
   });
 
-  testWidgets('单屏窄信息栏里启动 / 收藏 / 同步三个图标不溢出', (tester) async {
-    // 640×360 这类掌机横屏会把左侧信息栏压到约 170dp：三个按钮必须保持
-    // 40×40 的图标方块，而不能按文字宽度撑开（否则横向溢出 20dp 以上）。
+  testWidgets('收藏 / 搜刮按钮已从详情页移除，各尺寸下都不溢出', (tester) async {
+    // 640×360 这类掌机横屏会把左侧信息栏压到约 170dp：删掉整行操作按钮后
+    // 信息栏只剩展示内容，任何尺寸都不应溢出。
     for (final size in <Size>[
       const Size(640, 360),
       const Size(800, 480),
@@ -112,59 +79,35 @@ void main() {
     ]) {
       await pumpDetail(tester, size: size);
       expect(tester.takeException(), isNull, reason: '单屏 $size 不应溢出');
-      // 图标态不显示文字，但仍要能通过 tooltip 找到三个操作。
-      final sizes = <Size>[];
-      for (final tip in <String>['开始游戏', '收藏', '同步本游戏存档']) {
-        final finder = find.byWidgetPredicate(
-          (widget) =>
-              widget is Tooltip && (widget.message?.startsWith(tip) ?? false),
-        );
-        expect(finder, findsOneWidget, reason: '$size 应能找到「$tip」按钮');
-        sizes.add(tester.getSize(finder));
-      }
-      // 图标态：三个按钮统一规格（等高、等宽），主次只靠颜色区分——
-      // 开始游戏是强调色实心底，收藏 / 同步是次要底色。
-      for (final size in sizes) {
-        expect(size.height, kDetailActionHeight, reason: '三个操作按钮应等高：$sizes');
-      }
+      // 需求：详情页只做展示，收藏与搜刮入口整行移除
+      // （改动统一走右上角「更多 → 编辑游戏」）。
       expect(
-        sizes[0].width,
-        closeTo(sizes[1].width, 1),
-        reason: '开始游戏与收藏应等宽：$sizes',
-      );
-      expect(
-        sizes[1].width,
-        closeTo(sizes[2].width, 1),
-        reason: '收藏与同步应等宽：$sizes',
-      );
-      expect(find.text('开始游戏'), findsNothing, reason: '$size 窄信息栏里按钮只显示图标');
-    }
-  });
-
-  testWidgets('双屏异显时上屏为封面 + 信息，且不再提示媒体在副屏', (tester) async {
-    DualScreenService.instance.active.value = true;
-    for (final size in <Size>[
-      const Size(1000, 700),
-      const Size(700, 1000),
-      // 掌机横屏：最窄仍然走双栏，用来防止「三按钮 + 封面」挤爆。
-      const Size(640, 360),
-    ]) {
-      await pumpDetail(tester, size: size);
-      // 提醒文案已删除：媒体归属由布局本身体现，不再写一行提示占用高度。
-      expect(
-        find.text('媒体资源正在副屏播放'),
+        find.byIcon(Icons.favorite_border_rounded),
         findsNothing,
-        reason: '主屏不应再显示副屏播放提醒（$size）',
+        reason: '$size 不应再有收藏按钮',
       );
-      // 右侧信息栏三个按钮等宽且都带文字。
-      for (final label in <String>['开始游戏', '收藏', '同步存档']) {
-        expect(find.text(label), findsOneWidget, reason: '右栏应有「$label」按钮');
-      }
+      expect(
+        find.byIcon(Icons.favorite_rounded),
+        findsNothing,
+        reason: '$size 不应再有已收藏按钮',
+      );
+      expect(
+        find.byIcon(Icons.image_search_outlined),
+        findsNothing,
+        reason: '$size 不应再有搜刮按钮',
+      );
+      expect(
+        find.byWidgetPredicate(
+          (widget) =>
+              widget is Tooltip &&
+              (widget.message == '收藏' ||
+                  widget.message == '取消收藏' ||
+                  (widget.message?.contains('编辑并搜刮') ?? false)),
+        ),
+        findsNothing,
+        reason: '$size 不应再有收藏 / 搜刮的提示气泡',
+      );
+      expect(find.text('同步存档'), findsNothing, reason: '$size 不应再有云同步按钮');
     }
-
-    // 窄屏走 Tab 布局：媒体页照常展示，标签不再标注「副屏」。
-    await pumpDetail(tester, size: const Size(520, 900));
-    expect(find.textContaining('媒体（'), findsOneWidget);
-    expect(find.text('媒体（副屏）'), findsNothing);
   });
 }

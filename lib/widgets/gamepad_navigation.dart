@@ -111,8 +111,8 @@ bool moveFocusWithin(
   // 上下键走「阅读顺序」而不是几何就近：双栏表单里按几何找「最近的下方项」
   // 会跨列乱跳——右栏最后一项直接落到按钮栏，左栏整列永远选不到，
   // 表现为「焦点只在取消和顶部来回跳」。按顺序一格一格走才能保证每项可达。
-  final target = direction == TraversalDirection.up ||
-          direction == TraversalDirection.down
+  final target =
+      direction == TraversalDirection.up || direction == TraversalDirection.down
       ? nextInReadingOrder(all, start, direction, wrap: wrap)
       : _nextByGeometry(all, start, direction, wrap: wrap);
   if (target == null || identical(target, start)) return false;
@@ -149,8 +149,10 @@ void revealInViewport(BuildContext? context) {
   } else {
     return;
   }
-  final clamped =
-      target.clamp(position.minScrollExtent, position.maxScrollExtent);
+  final clamped = target.clamp(
+    position.minScrollExtent,
+    position.maxScrollExtent,
+  );
   if ((clamped - current).abs() < 0.5) return;
   position.jumpTo(clamped);
 }
@@ -546,7 +548,7 @@ class GamepadPageScope extends StatefulWidget {
   /// 进入页面是否自动把焦点交给页面内容。
   final bool autofocus;
 
-  /// 进页面后的默认落点（例如详情页的「开始游戏」按钮）。
+  /// 进页面后的默认落点（例如详情页的「搜刮」按钮）。
   ///
   /// 传了这个节点时，帧尾优先把焦点交给它，而不是把焦点留在作用域上；
   /// 节点还没挂上（首帧骨架 / 内容仍在加载）时会自动重试几帧。
@@ -682,7 +684,7 @@ class _GamepadPageScopeState extends State<GamepadPageScope>
 
   /// 回到前台后把焦点收回页面内容。
   ///
-  /// 从模拟器 / 系统设置等其它应用返回时，路由作用域常常重新变成「唯一焦点」，
+  /// 从系统设置等其它应用返回时，路由作用域常常重新变成「唯一焦点」，
   /// 页面的 [_onKey] 收不到任何按键，用户看到的就是「手柄失灵，得先点一下
   /// 屏幕」。这里在 resumed 后补一次焦点，冷启动与返回前台都能覆盖。
   @override
@@ -708,8 +710,8 @@ class _GamepadPageScopeState extends State<GamepadPageScope>
     final vertical = key == LogicalKeyboardKey.arrowUp
         ? TraversalDirection.up
         : key == LogicalKeyboardKey.arrowDown
-            ? TraversalDirection.down
-            : null;
+        ? TraversalDirection.down
+        : null;
     if (vertical != null && widget.sequentialVertical) {
       return _moveSequential(vertical)
           ? KeyEventResult.handled
@@ -722,9 +724,7 @@ class _GamepadPageScopeState extends State<GamepadPageScope>
           primary.focusInDirection(TraversalDirection.up)) {
         return KeyEventResult.handled;
       }
-      return _focusChrome()
-          ? KeyEventResult.handled
-          : KeyEventResult.ignored;
+      return _focusChrome() ? KeyEventResult.handled : KeyEventResult.ignored;
     }
 
     final isOpen =

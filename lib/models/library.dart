@@ -280,6 +280,18 @@ class ScrapeMedia {
   final String type;
 
   const ScrapeMedia({required this.url, this.format = '', this.type = ''});
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'url': url,
+    'format': format,
+    'type': type,
+  };
+
+  factory ScrapeMedia.fromJson(Map<dynamic, dynamic> map) => ScrapeMedia(
+    url: (map['url'] ?? '').toString(),
+    format: (map['format'] ?? '').toString(),
+    type: (map['type'] ?? '').toString(),
+  );
 }
 
 /// 一个平台目录及其 retroengine.toml 配置。
@@ -423,6 +435,48 @@ class ScrapeCandidate {
       detailed: detailed,
     );
   }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'gameId': gameId,
+    'name': name,
+    'description': description,
+    'coverUrl': coverUrl,
+    'coverFormat': coverFormat,
+    'videoUrl': videoUrl,
+    'videoFormat': videoFormat,
+    'videoType': videoType,
+    'region': region,
+    'systemName': systemName,
+    'developer': developer,
+    'releaseDate': releaseDate,
+    'detailed': detailed,
+    'resources': <String, dynamic>{
+      for (final e in resources.entries) e.key: e.value.toJson(),
+    },
+  };
+
+  factory ScrapeCandidate.fromJson(Map<dynamic, dynamic> map) =>
+      ScrapeCandidate(
+        gameId: (map['gameId'] ?? '').toString(),
+        name: (map['name'] ?? '').toString(),
+        description: map['description']?.toString(),
+        coverUrl: map['coverUrl']?.toString(),
+        coverFormat: map['coverFormat']?.toString(),
+        videoUrl: map['videoUrl']?.toString(),
+        videoFormat: map['videoFormat']?.toString(),
+        videoType: map['videoType']?.toString(),
+        region: map['region']?.toString(),
+        systemName: map['systemName']?.toString(),
+        developer: map['developer']?.toString(),
+        releaseDate: map['releaseDate']?.toString(),
+        detailed: map['detailed'] == true,
+        resources: <String, ScrapeMedia>{
+          if (map['resources'] is Map)
+            for (final e in (map['resources'] as Map).entries)
+              if (e.value is Map)
+                e.key.toString(): ScrapeMedia.fromJson(e.value as Map),
+        },
+      );
 }
 
 /// 平台信息：显示名、别名、ScreenScraper 系统 ID 与常见 ROM 扩展名。

@@ -1,78 +1,39 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
-import 'package:retroengine/screens/library_screen.dart';
+import 'package:retroengine/app_mode.dart';
+import 'package:retroengine/screens/app_shell.dart';
+import 'package:retroengine/services/gamepad_binding_service.dart';
 import 'package:retroengine/services/library_controller.dart';
 import 'package:retroengine/theme.dart';
+import 'package:retroengine/theme_controller.dart';
 import 'package:retroengine/widgets/gamepad_navigation.dart';
-import 'package:retroengine/widgets/library/game_card.dart';
-import 'package:retroengine/widgets/library_carousel.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// 复刻 main.dart 的主界面外壳：方向键 → 焦点遍历、页面外再套一层手柄兜底。
-///
-/// 关键点是「存储权限检查」这一层——真实的库页要等权限检查结束才挂载，
-/// 那时路由作用域已经拿走了焦点，`autofocus` 不会再生效。
-class _Shell extends StatefulWidget {
-  const _Shell({required this.child});
-
-  final Widget child;
-
-  @override
-  State<_Shell> createState() => _ShellState();
-}
-
-class _ShellState extends State<_Shell> {
-  bool _checking = true;
-
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) setState(() => _checking = false);
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return MaterialApp(
-      theme: AppTheme.darkTheme,
-      builder: (context, child) => GamepadNavigationHandler(
-        navigatorKey: GlobalKey<NavigatorState>(),
-        child: child ?? const SizedBox.shrink(),
-      ),
-      // 与 main.dart 的 home 保持一致：方向键只由 GamepadNavigationHandler
-      // 统一处理，这里不再挂 Shortcuts / Actions。
-      home: FocusTraversalGroup(
-        child: Scaffold(
-          extendBody: true,
-          backgroundColor: AppTheme.background,
-          body: _checking ? const Center(child: Text('checking')) : widget.child,
-        ),
-      ),
-    );
-  }
-}
-
-void _noop() {}
-
+/// AppShell 启动焦点与模式切换后的焦点恢复：
+/// 展示模式启动即聚焦轮播，切到编辑再切回展示，焦点应重新落回轮播。
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   late Directory root;
+  final GlobalKey<NavigatorState> navKey = GlobalKey<NavigatorState>();
 
-  setUp(() {
+  setUp(() async {
     SharedPreferences.setMockInitialValues(<String, Object>{});
-    root = Directory.systemTemp.createTempSync('retro_startup_focus_');
-    final dir = Directory(p.join(root.path, 'GBA'))
+    await SharedPreferences.getInstance();
+    await ThemeController.instance.load();
+    await GamepadBindingService.instance.load();
+    await AppModeController.instance.load();
+    root = Directory.systemTemp.createTempSync('retro_startup_');
+    final gba = Directory(p.join(root.path, 'GBA'))
       ..createSync(recursive: true);
     for (var i = 0; i < 8; i++) {
-      File(p.join(dir.path, 'Game$i.gba')).writeAsStringSync('rom');
+      File(p.join(gba.path, 'Game$i.gba')).writeAsStringSync('rom');
     }
     LibraryController.instance.clear();
+    AppModeController.instance.setMode(AppMode.showcase);
   });
 
   tearDown(() {
@@ -80,116 +41,51 @@ void main() {
     if (root.existsSync()) root.deleteSync(recursive: true);
   });
 
-  /// 当前焦点落在哪张卡片上；不在卡片上时返回 null。
-  String? focusedCard() {
-    final node = FocusManager.instance.primaryFocus;
-    final card = node?.context?.findAncestorWidgetOfExactType<GameGridCard>();
-    return card?.game.file;
-  }
-
-  Future<void> pumpUntilReady(WidgetTester tester) async {
+  Future<void> warmUp(WidgetTester tester) async {
     for (var i = 0; i < 10; i++) {
       await tester.pump(const Duration(milliseconds: 120));
     }
+  }
+
+  String? focusLabel() => FocusManager.instance.primaryFocus?.debugLabel;
+
+  Future<void> pumpShell(WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.darkTheme,
+        navigatorKey: navKey,
+        builder: (context, child) => GamepadNavigationHandler(
+          navigatorKey: navKey,
+          child: child ?? const SizedBox.shrink(),
+        ),
+        home: const Scaffold(body: AppShell()),
+      ),
+    );
+    await warmUp(tester);
     await tester.runAsync(() async {
       await Future<void>.delayed(const Duration(milliseconds: 200));
       await LibraryController.instance.load(path: root.path);
     });
-    for (var i = 0; i < 10; i++) {
-      await tester.pump(const Duration(milliseconds: 120));
-    }
+    await warmUp(tester);
   }
 
-  testWidgets('切到轮播视图后焦点回到内容区，不卡在切换按钮上', (tester) async {
-    tester.view.physicalSize = const Size(900, 1000);
-    tester.view.devicePixelRatio = 1.0;
-    addTearDown(tester.view.reset);
-
-    await tester.pumpWidget(
-      _Shell(child: LibraryScreen(libraryPath: root.path, onReload: () {})),
-    );
-    await pumpUntilReady(tester);
-    expect(focusedCard(), isNotNull, reason: '启动即选中第一款');
-
-    // X 把焦点送进顶栏（落在搜索上），再按 → 一路走到「切换视图」。
-    await tester.sendKeyEvent(LogicalKeyboardKey.gameButtonX);
-    await tester.pump();
-    var reached = FocusManager.instance.primaryFocus?.debugLabel == 'view-mode';
-    for (var i = 0; i < 3 && !reached; i++) {
-      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
-      await tester.pump();
-      reached = FocusManager.instance.primaryFocus?.debugLabel == 'view-mode';
-    }
-    expect(reached, isTrue, reason: '方向键应能走到切换视图按钮');
-
-    // 一次按键切换布局。
-    await tester.sendKeyEvent(LogicalKeyboardKey.gameButtonA);
-    await pumpUntilReady(tester);
-    expect(find.byType(LibraryCarousel), findsOneWidget, reason: '应切到轮播视图');
-
-    // 切完焦点要交回内容区：否则手柄用户在切换按钮上原地打转。
-    final FocusNode? node = FocusManager.instance.primaryFocus;
-    expect(node, isNotNull);
-    expect(node!.debugLabel, isNot('view-mode'), reason: '焦点不应留在切换按钮上');
-    expect(node, isNot(isA<FocusScopeNode>()), reason: '焦点应落到具体控件上');
+  testWidgets('启动后焦点落在轮播', (tester) async {
+    await pumpShell(tester);
+    expect(focusLabel(), 'carousel', reason: '展示模式启动后焦点应落在轮播节点');
   });
 
-  testWidgets('启动后焦点落在游戏卡片上，方向键可移动选择', (tester) async {
-    tester.view.physicalSize = const Size(900, 1000);
-    tester.view.devicePixelRatio = 1.0;
-    addTearDown(tester.view.reset);
+  testWidgets('切到编辑再切回展示，焦点回到轮播', (tester) async {
+    await pumpShell(tester);
+    expect(focusLabel(), 'carousel');
 
-    await tester.pumpWidget(
-      _Shell(child: LibraryScreen(libraryPath: root.path, onReload: () {})),
-    );
-    await pumpUntilReady(tester);
+    AppModeController.instance.setMode(AppMode.edit);
+    await warmUp(tester);
+    AppModeController.instance.setMode(AppMode.showcase);
+    await warmUp(tester);
 
-    expect(find.byType(GameGridCard), findsWidgets);
-    // 启动即选中第一款：此前焦点停在路由作用域上，要摸一下屏幕才生效。
-    expect(focusedCard(), isNotNull);
-
-    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
-    await tester.pump();
-    expect(focusedCard(), isNot('Game0.gba'));
-
-    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
-    await tester.pump();
-    expect(focusedCard(), isNotNull);
-  });
-
-  testWidgets('焦点停在路由作用域时，第一下方向键就能选中控件', (tester) async {
-    tester.view.physicalSize = const Size(900, 1000);
-    tester.view.devicePixelRatio = 1.0;
-    addTearDown(tester.view.reset);
-
-    // 复刻冷启动现场：页面已经挂载，但没有任何控件 autofocus，
-    // 焦点留在路由作用域上（库里真机上就是存储权限检查结束后这一帧）。
-    await tester.pumpWidget(
-      _Shell(
-        child: Column(
-          children: const <Widget>[
-            ElevatedButton(onPressed: _noop, child: Text('第一个')),
-            ElevatedButton(onPressed: _noop, child: Text('第二个')),
-          ],
-        ),
-      ),
-    );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 120));
-    expect(FocusManager.instance.primaryFocus, isA<FocusScopeNode>());
-
-    // 方向键不能被作用域白白吃掉，必须把焦点落到具体控件上。
-    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
-    await tester.pump();
-    final afterFirst = FocusManager.instance.primaryFocus;
-    expect(afterFirst, isNotNull);
-    expect(afterFirst, isNot(isA<FocusScopeNode>()));
-
-    // 选中之后继续按方向键仍然可以遍历到下一个控件。
-    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
-    await tester.pump();
-    final afterSecond = FocusManager.instance.primaryFocus;
-    expect(afterSecond, isNot(isA<FocusScopeNode>()));
-    expect(identical(afterFirst, afterSecond), isFalse);
+    expect(focusLabel(), 'carousel', reason: '切回展示模式后新轮播应重新取得焦点');
   });
 }

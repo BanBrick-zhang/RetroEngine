@@ -96,7 +96,10 @@ description = """第一行
       games: doc.games.map(GameEntry.fromMap).toList(),
     );
     final reparsed = TomlService.parse(TomlService.serialize(library));
-    expect((reparsed.games.first['description'] as String).contains('第二行'), true);
+    expect(
+      (reparsed.games.first['description'] as String).contains('第二行'),
+      true,
+    );
   });
 
   test('容错读取 GBK 编码的 TOML', () async {
@@ -154,7 +157,9 @@ games = [{ name = "游戏A", file = "a.gba" }, { name = "游戏B", file = "b.gba
     expect(text.contains('box-texture = "media/最终幻想/box-texture.png"'), true);
     expect(text.contains('support-2D = "media/最终幻想/support-2D.png"'), true);
 
-    final reparsed = TomlService.parse(text).games.map(GameEntry.fromMap).single;
+    final reparsed = TomlService.parse(text).games
+        .map(GameEntry.fromMap)
+        .single;
     expect(reparsed.developer, 'Square');
     expect(reparsed.releaseDate, '1994-04-02');
     expect(reparsed.wheel, 'media/最终幻想/wheel.png');

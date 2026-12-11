@@ -7,7 +7,7 @@ import 'gamepad_navigation.dart';
 /// 直接用 `showDialog` 弹出的对话框在手柄下往往是「看得见、点不动」的：
 ///
 /// 1. 弹窗刚打开时焦点停在路由自己的 `FocusScope` 上，没有任何一行被选中；
-/// 2. 内容是异步加载的（模拟器列表要问原生），首帧根本没有可聚焦控件；
+/// 2. 内容可能是异步加载的，首帧根本没有可聚焦控件；
 /// 3. 底层页面注册的方向钩子还在链表里，触屏设备上高亮模式又一直是 touch，
 ///    页面里「不是 traditional 就不聚焦」的判断永远不成立——方向事件被页面
 ///    吞掉，焦点留在背景，看起来就是「焦点进不去弹窗」。
@@ -42,7 +42,7 @@ class GamepadDialogScope extends StatefulWidget {
 class _GamepadDialogScopeState extends State<GamepadDialogScope> {
   final FocusScopeNode _scope = FocusScopeNode(debugLabel: 'gamepad-dialog');
 
-  /// 弹窗内容是异步加载的（模拟器列表要问原生），首帧可能一个控件都没有，
+  /// 弹窗内容要几帧之后才稳定（焦点策略等改动都排在帧末），首帧可能一个控件都没有，
   /// 因此分几帧重试；一旦用户或内容自己把焦点挪走就不再干预。
   static const int _maxClaimAttempts = 24;
   int _claimAttempts = 0;
@@ -104,7 +104,9 @@ class _GamepadDialogScopeState extends State<GamepadDialogScope> {
     if (!mounted || _claimed) return;
     final primary = FocusManager.instance.primaryFocus;
     // 用户已经自己选中了某个控件（例如列表加载完自己抢焦点），别抢回来。
-    if (primary != null && primary != _scope && _scope.descendants.contains(primary)) {
+    if (primary != null &&
+        primary != _scope &&
+        _scope.descendants.contains(primary)) {
       _claimed = true;
       return;
     }
@@ -122,11 +124,7 @@ class _GamepadDialogScopeState extends State<GamepadDialogScope> {
 
   @override
   Widget build(BuildContext context) {
-    return FocusScope(
-      node: _scope,
-      autofocus: true,
-      child: widget.child,
-    );
+    return FocusScope(node: _scope, autofocus: true, child: widget.child);
   }
 }
 

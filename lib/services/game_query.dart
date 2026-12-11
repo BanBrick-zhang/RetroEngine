@@ -2,19 +2,7 @@ import '../data/pinyin_initials.dart';
 import '../models/library.dart';
 
 /// 游戏列表排序方式。
-enum GameSortMode {
-  platform,
-  name,
-  year,
-  genre,
-  favorite,
-  completed,
-  unplayed,
-  lastPlayed,
-  size,
-  developer,
-  playTime,
-}
+enum GameSortMode { platform, name, year, genre, favorite, size, developer }
 
 extension GameSortModeLabel on GameSortMode {
   String get label => switch (this) {
@@ -23,29 +11,20 @@ extension GameSortModeLabel on GameSortMode {
     GameSortMode.year => '年份',
     GameSortMode.genre => '类型',
     GameSortMode.favorite => '收藏',
-    GameSortMode.completed => '已通关',
-    GameSortMode.unplayed => '未游玩',
-    GameSortMode.lastPlayed => '最近游玩',
     GameSortMode.size => '文件大小',
     GameSortMode.developer => '开发商',
-    GameSortMode.playTime => '累计时长',
   };
 
-  /// 该排序的默认方向：名称/开发商/类型/平台升序，其余（时间、大小、
-  /// 收藏/通关标记）降序更符合直觉。
+  /// 该排序的默认方向：名称/开发商/类型/平台升序，其余（大小、收藏标记）
+  /// 降序更符合直觉。
   bool get defaultAscending => switch (this) {
     GameSortMode.name => true,
     GameSortMode.developer => true,
     GameSortMode.genre => true,
     GameSortMode.platform => true,
-    // 「未游玩」优先展示没有游玩记录的游戏，因此默认升序。
-    GameSortMode.unplayed => true,
     _ => false,
   };
 }
-
-/// 游玩状态筛选。
-enum GamePlayedFilter { all, played, unplayed, recent }
 
 /// 游戏列表筛选条件集合（与界面无关，便于单元测试）。
 class GameQueryFilter {
@@ -59,26 +38,16 @@ class GameQueryFilter {
   final Set<String> genres;
 
   final bool favoriteOnly;
-  final bool completedOnly;
-  final bool uncompletedOnly;
-  final GamePlayedFilter played;
 
   /// 是否只看已搜刮（有封面）。
   final bool? scraped;
-
-  /// 「最近游玩」的时间窗口。
-  final int recentDays;
 
   const GameQueryFilter({
     this.platforms = const <String>{},
     this.years = const <int>{},
     this.genres = const <String>{},
     this.favoriteOnly = false,
-    this.completedOnly = false,
-    this.uncompletedOnly = false,
-    this.played = GamePlayedFilter.all,
     this.scraped,
-    this.recentDays = 7,
   });
 
   /// 生效中的筛选组数量，用于在筛选按钮上显示角标。
@@ -87,8 +56,6 @@ class GameQueryFilter {
       (years.isEmpty ? 0 : 1) +
       (genres.isEmpty ? 0 : 1) +
       (favoriteOnly ? 1 : 0) +
-      (completedOnly || uncompletedOnly ? 1 : 0) +
-      (played != GamePlayedFilter.all ? 1 : 0) +
       (scraped == null ? 0 : 1);
 
   bool get isActive => activeCount > 0;
@@ -98,29 +65,15 @@ class GameQueryFilter {
     Set<int>? years,
     Set<String>? genres,
     bool? favoriteOnly,
-    bool? completedOnly,
-    bool? uncompletedOnly,
-    GamePlayedFilter? played,
     bool? scraped,
     bool clearScraped = false,
-    int? recentDays,
   }) {
-    // 「已通关 / 未通关」互斥，设置其中一个时清掉另一个。
-    var nextCompleted = completedOnly ?? this.completedOnly;
-    var nextUncompleted = uncompletedOnly ?? this.uncompletedOnly;
-    if (completedOnly == true) nextUncompleted = false;
-    if (uncompletedOnly == true) nextCompleted = false;
-
     return GameQueryFilter(
       platforms: platforms ?? this.platforms,
       years: years ?? this.years,
       genres: genres ?? this.genres,
       favoriteOnly: favoriteOnly ?? this.favoriteOnly,
-      completedOnly: nextCompleted,
-      uncompletedOnly: nextUncompleted,
-      played: played ?? this.played,
       scraped: clearScraped ? null : (scraped ?? this.scraped),
-      recentDays: recentDays ?? this.recentDays,
     );
   }
 }
@@ -131,20 +84,12 @@ class GameQueryItem {
   final String platformName;
   final String key;
   final bool favorite;
-  final bool completed;
-  final int playCount;
-  final int playSeconds;
-  final DateTime? lastPlayedAt;
 
   const GameQueryItem({
     required this.game,
     required this.platformName,
     required this.key,
     this.favorite = false,
-    this.completed = false,
-    this.playCount = 0,
-    this.playSeconds = 0,
-    this.lastPlayedAt,
   });
 
   /// 展示名称：名称缺失时回退到文件名。
@@ -191,11 +136,7 @@ bool matchesQuery(GameEntry game, String platformName, List<String> terms) {
 }
 
 /// 按筛选条件判断单条记录是否命中。
-bool matchesFilter(
-  GameQueryItem item,
-  GameQueryFilter filter, {
-  DateTime? now,
-}) {
+bool matchesFilter(GameQueryItem item, GameQueryFilter filter) {
   if (filter.platforms.isNotEmpty &&
       !filter.platforms.contains(item.platformName)) {
     return false;
@@ -216,29 +157,8 @@ bool matchesFilter(
 
   if (filter.favoriteOnly && !item.favorite) return false;
 
-  if (filter.completedOnly && !item.completed) return false;
-  if (filter.uncompletedOnly && item.completed) return false;
-
   final scraped = item.game.cover != null && item.game.cover!.isNotEmpty;
   if (filter.scraped != null && filter.scraped != scraped) return false;
-
-  switch (filter.played) {
-    case GamePlayedFilter.all:
-      break;
-    case GamePlayedFilter.played:
-      if (item.playCount <= 0) return false;
-      break;
-    case GamePlayedFilter.unplayed:
-      if (item.playCount > 0) return false;
-      break;
-    case GamePlayedFilter.recent:
-      final last = item.lastPlayedAt;
-      if (last == null) return false;
-      final current = now ?? DateTime.now();
-      final days = filter.recentDays <= 0 ? 7 : filter.recentDays;
-      if (current.difference(last) > Duration(days: days)) return false;
-      break;
-  }
 
   return true;
 }
@@ -270,25 +190,11 @@ int compareGameItems(
     case GameSortMode.favorite:
       base = (a.favorite ? 1 : 0).compareTo(b.favorite ? 1 : 0);
       break;
-    case GameSortMode.completed:
-      base = (a.completed ? 1 : 0).compareTo(b.completed ? 1 : 0);
-      break;
-    case GameSortMode.unplayed:
-      base = (a.playCount > 0 ? 1 : 0).compareTo(b.playCount > 0 ? 1 : 0);
-      break;
-    case GameSortMode.lastPlayed:
-      base = (a.lastPlayedAt?.millisecondsSinceEpoch ?? 0).compareTo(
-        b.lastPlayedAt?.millisecondsSinceEpoch ?? 0,
-      );
-      break;
     case GameSortMode.size:
       base = a.sizeBytes.compareTo(b.sizeBytes);
       break;
     case GameSortMode.developer:
       base = _compareText(a.game.developer ?? '', b.game.developer ?? '');
-      break;
-    case GameSortMode.playTime:
-      base = a.playSeconds.compareTo(b.playSeconds);
       break;
   }
 

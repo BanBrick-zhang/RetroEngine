@@ -4,16 +4,20 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
-import 'package:retroengine/screens/library_screen.dart';
+import 'package:retroengine/app_mode.dart';
+import 'package:retroengine/screens/app_shell.dart';
+import 'package:retroengine/services/gamepad_binding_service.dart';
 import 'package:retroengine/services/library_controller.dart';
 import 'package:retroengine/theme.dart';
+import 'package:retroengine/theme_controller.dart';
 import 'package:retroengine/widgets/gamepad_navigation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// 轮播视图下按 R 切换到另一个平台后，左右方向键必须仍能翻页。
+/// 展示模式封面轮播：方向键 / 轴事件翻页，L1/R1 切平台后焦点仍留在轮播上、
+/// 能继续翻页。
 ///
-/// 父级给轮播的 key 里带着平台标识，换平台等于重建轮播；重建后若焦点没
-/// 落回轮播节点，左右键会被当成 chrome 上的焦点遍历，表现为「没反应」。
+/// 复刻 main.dart 的主界面外壳（GamepadNavigationHandler 兜底方向键），
+/// 数据经 LibraryController 单例喂给 AppShell，与真机一致。
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -23,21 +27,25 @@ void main() {
   late Directory root;
   final GlobalKey<NavigatorState> navKey = GlobalKey<NavigatorState>();
 
-  setUp(() {
-    root = Directory.systemTemp.createTempSync('retro_switch_');
-    for (final spec in const <List<Object>>[
-      <Object>['GBA', 8],
-      <Object>['NES', 6],
-    ]) {
-      final name = spec[0] as String;
-      final count = spec[1] as int;
-      final dir = Directory(p.join(root.path, name))
-        ..createSync(recursive: true);
-      for (var i = 0; i < count; i++) {
-        File(p.join(dir.path, '$name$i.gba')).writeAsStringSync('rom');
-      }
+  setUp(() async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    await SharedPreferences.getInstance();
+    await ThemeController.instance.load();
+    await GamepadBindingService.instance.load();
+    await AppModeController.instance.load();
+    root = Directory.systemTemp.createTempSync('retro_carousel_');
+    final gba = Directory(p.join(root.path, 'GBA'))
+      ..createSync(recursive: true);
+    for (var i = 0; i < 8; i++) {
+      File(p.join(gba.path, 'Game$i.gba')).writeAsStringSync('rom');
+    }
+    final nes = Directory(p.join(root.path, 'NES'))
+      ..createSync(recursive: true);
+    for (var i = 0; i < 6; i++) {
+      File(p.join(nes.path, 'Title$i.nes')).writeAsStringSync('rom');
     }
     LibraryController.instance.clear();
+    AppModeController.instance.setMode(AppMode.showcase);
   });
 
   tearDown(() {
@@ -51,13 +59,14 @@ void main() {
     }
   }
 
+  /// 模拟原生 `GamepadAxisBridge` 送上来的一次方向事件（无 KeyEvent）。
   Future<void> sendAxis(WidgetTester tester, String direction) async {
     await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .handlePlatformMessage(
-      axisChannel,
-      codec.encodeMethodCall(MethodCall('direction', direction)),
-      (_) {},
-    );
+          axisChannel,
+          codec.encodeMethodCall(MethodCall('direction', direction)),
+          (_) {},
+        );
     await warmUp(tester);
   }
 
@@ -67,13 +76,9 @@ void main() {
     return tester.widget<PageView>(pages.first).controller?.page;
   }
 
-  String focusLabel() =>
-      FocusManager.instance.primaryFocus?.debugLabel ?? '<scope/none>';
+  String? focusLabel() => FocusManager.instance.primaryFocus?.debugLabel;
 
-  Future<void> pumpLibrary(WidgetTester tester) async {
-    SharedPreferences.setMockInitialValues(<String, Object>{
-      'library_view_mode': 'carousel',
-    });
+  Future<void> pumpShell(WidgetTester tester) async {
     tester.view.physicalSize = const Size(1280, 800);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -85,11 +90,7 @@ void main() {
           navigatorKey: navKey,
           child: child ?? const SizedBox.shrink(),
         ),
-        home: FocusTraversalGroup(
-          child: Scaffold(
-            body: LibraryScreen(libraryPath: root.path, onReload: () {}),
-          ),
-        ),
+        home: const Scaffold(body: AppShell()),
       ),
     );
     await warmUp(tester);
@@ -100,37 +101,48 @@ void main() {
     await warmUp(tester);
   }
 
-  testWidgets('R 换平台后左右键仍能翻页', (tester) async {
-    await pumpLibrary(tester);
+  testWidgets('展示模式启动即渲染封面轮播，焦点落在轮播', (tester) async {
+    await pumpShell(tester);
+    expect(find.byType(PageView), findsOneWidget, reason: '展示模式应渲染封面轮播');
+    expect(focusLabel(), 'carousel', reason: '启动后焦点应落在轮播节点上');
+  });
+
+  testWidgets('轴事件左右翻页', (tester) async {
+    await pumpShell(tester);
     final start = carouselPage(tester);
     expect(start, isNotNull);
 
     await sendAxis(tester, 'right');
-    expect(carouselPage(tester), start! + 1, reason: '换平台前应能翻页');
-
-    await tester.sendKeyEvent(LogicalKeyboardKey.gameButtonRight1);
-    await warmUp(tester);
-    final switched = carouselPage(tester);
-    expect(switched, isNotNull);
-    expect(focusLabel(), 'carousel', reason: '换平台后焦点应仍在轮播节点上');
-
-    await sendAxis(tester, 'right');
-    expect(carouselPage(tester), switched! + 1,
-        reason: '换平台（焦点=${focusLabel()}）后左右键应仍能翻页');
+    expect(carouselPage(tester), start! + 1, reason: '轴 → 应翻到下一款');
+    await sendAxis(tester, 'left');
+    expect(carouselPage(tester), start, reason: '轴 ← 应翻回上一款');
   });
 
-  testWidgets('换平台后键盘左右键同样能翻页', (tester) async {
-    await pumpLibrary(tester);
+  testWidgets('键盘方向键经手柄映射翻页', (tester) async {
+    await pumpShell(tester);
+    final start = carouselPage(tester);
+    expect(start, isNotNull);
 
-    await tester.sendKeyEvent(LogicalKeyboardKey.gameButtonRight1);
-    await warmUp(tester);
-    final switched = carouselPage(tester);
-    expect(switched, 0.0, reason: '换平台后应停在新平台第一页');
-
-    // 与轴事件并行的另一条入口：手柄 / 键盘按键。
+    // nextGame 默认映射 arrowRight，轮播按 bindings 解析后翻页。
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
     await warmUp(tester);
-    expect(carouselPage(tester), switched! + 1);
+    expect(carouselPage(tester), start! + 1, reason: '键盘 → 应翻到下一款');
+  });
+
+  testWidgets('R1 切平台后焦点回到轮播，仍可继续翻页', (tester) async {
+    await pumpShell(tester);
     expect(focusLabel(), 'carousel');
+
+    await sendAxis(tester, 'right');
+    expect(carouselPage(tester), 1.0);
+
+    // R1 = nextPlatform：切到下一个平台，轮播以新 key 重建，焦点应重新落回轮播。
+    await tester.sendKeyEvent(LogicalKeyboardKey.gameButtonRight1);
+    await warmUp(tester);
+    expect(focusLabel(), 'carousel', reason: '切平台后焦点应回到轮播');
+    expect(carouselPage(tester), 0.0, reason: '新平台轮播应从第一页开始');
+
+    await sendAxis(tester, 'right');
+    expect(carouselPage(tester), 1.0, reason: '切平台后左右键仍应能翻页');
   });
 }

@@ -7,22 +7,20 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../theme.dart';
 import '../theme_controller.dart';
-import 'dual_screen_service.dart';
 import 'gamepad_binding_service.dart';
-import 'playtime_service.dart';
 import 'preferences_service.dart';
 import 'version_service.dart';
 
 /// 设置导入 / 导出 / 恢复默认。
 ///
 /// `settings` 部分是 [PreferencesService.exportableKeys] 里的「外观与行为」
-/// 偏好；`credentials` 部分单独打包 ScreenScraper 账号、翻译 Key 与 WebDAV
-/// 服务器信息（密码存放在安全存储中，需要专门读写）。库路径、游戏库内容、
-/// 收藏与游玩统计等设备相关数据仍然不导出。
+/// 偏好；`credentials` 部分单独打包 ScreenScraper 账号与翻译 Key
+/// （存放在安全存储中，需要专门读写）。库路径、游戏库内容与收藏等
+/// 设备相关数据仍然不导出。
 class SettingsBackupService {
   SettingsBackupService._();
 
-  /// 2：新增 `credentials` 段（账号 / 翻译 Key / WebDAV）。
+  /// 2：新增 `credentials` 段（ScreenScraper 账号 / 翻译 Key）。
   /// 导入向下兼容，1 格式的备份缺少该段时照常可用。
   static const int formatVersion = 2;
 
@@ -158,10 +156,6 @@ class SettingsBackupService {
     // 轮播背景跟随开关同样是全局状态，导入 / 恢复默认后立即生效。
     AppTheme.carouselBackdropFollow.value =
         await PreferencesService.carouselFollowBackdrop;
-    // 游玩统计阈值（最短计入 / 单次上限）也随配置导入变化。
-    await PlaytimeService.instance.reloadLimits();
-    // 双屏异显开关同样属于外观设置，导入 / 恢复默认后立即生效。
-    await DualScreenService.instance.reload();
   }
 
   /// 应用私有文档目录：Android 上形如

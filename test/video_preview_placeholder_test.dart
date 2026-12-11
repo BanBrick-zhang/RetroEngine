@@ -39,9 +39,7 @@ void main() {
     await tester.pumpWidget(
       const MaterialApp(
         home: Scaffold(
-          body: Center(
-            child: VideoPreview(path: null, placeholderHeight: 100),
-          ),
+          body: Center(child: VideoPreview(path: null, placeholderHeight: 100)),
         ),
       ),
     );

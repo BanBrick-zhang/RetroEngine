@@ -6,6 +6,7 @@
 ///
 /// 资源缺失或加载失败时，[PlatformCatalog.ssIdFor] 会回退到内置平台表。
 library;
+
 import 'dart:convert';
 
 import 'package:flutter/services.dart';
@@ -44,7 +45,8 @@ class ScreenscraperSystemInfo {
 class ScreenscraperSystems {
   static const String assetPath = 'assets/screenscraper_systems.json';
 
-  static List<ScreenscraperSystemInfo> _systems = const <ScreenscraperSystemInfo>[];
+  static List<ScreenscraperSystemInfo> _systems =
+      const <ScreenscraperSystemInfo>[];
   static final Map<String, int> _nameIndex = <String, int>{};
   static final Map<String, int?> _resolveCache = <String, int?>{};
   static Future<void>? _loading;
@@ -66,7 +68,10 @@ class ScreenscraperSystems {
 
       final systems = list
           .whereType<Map>()
-          .map((e) => ScreenscraperSystemInfo.fromMap(Map<String, dynamic>.from(e)))
+          .map(
+            (e) =>
+                ScreenscraperSystemInfo.fromMap(Map<String, dynamic>.from(e)),
+          )
           .where((e) => e.id > 0)
           .toList();
       if (systems.isEmpty) return;
@@ -83,8 +88,10 @@ class ScreenscraperSystems {
             id: system.id,
             code: existing.code.isEmpty ? system.code : existing.code,
             names: <String>{...existing.names, ...system.names}.toList(),
-            extensions:
-                <String>{...existing.extensions, ...system.extensions}.toList(),
+            extensions: <String>{
+              ...existing.extensions,
+              ...system.extensions,
+            }.toList(),
           );
         }
       }

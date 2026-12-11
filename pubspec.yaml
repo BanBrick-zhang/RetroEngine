@@ -1,8 +1,8 @@
 name: retroengine
-description: "RetroEngine 游戏库管理与模拟器启动工具"
+description: "RetroEngine 游戏库管理、ScreenScraper 搜刮与封面展示工具"
 publish_to: "none"
 
-version: 0.2.2+22
+version: 0.2.3+23
 
 environment:
   sdk: ^3.14.0
@@ -19,10 +19,10 @@ dependencies:
   shared_preferences: ^2.3.2
   permission_handler: ^11.3.1
   crypto: ^3.0.5
-  archive: ^3.6.1
   uuid: ^4.4.2
   flutter_secure_storage: ^9.2.2
   video_player: ^2.9.2
+  pinyin: ^3.3.0
 
 dev_dependencies:
   flutter_test:

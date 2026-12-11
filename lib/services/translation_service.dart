@@ -80,7 +80,8 @@ class TranslationService {
           .post(
             Uri.parse(endpoint),
             headers: const <String, String>{
-              'Content-Type': 'application/x-www-form-urlencoded; charset=utf-8',
+              'Content-Type':
+                  'application/x-www-form-urlencoded; charset=utf-8',
             },
             body: <String, String>{
               'id': developerId,
@@ -149,14 +150,14 @@ class TranslationService {
       final char = source[i];
       buffer.write(char);
 
-      final isSentenceEnd = char == '。' ||
+      final isSentenceEnd =
+          char == '。' ||
           char == '！' ||
           char == '？' ||
           char == '!' ||
           char == '?' ||
           char == '\n' ||
-          (char == '.' &&
-              (i + 1 >= source.length || source[i + 1] == ' '));
+          (char == '.' && (i + 1 >= source.length || source[i + 1] == ' '));
 
       if (buffer.length >= maxLength) {
         flush();

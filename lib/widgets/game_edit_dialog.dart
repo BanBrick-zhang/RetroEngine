@@ -4,25 +4,22 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 
-import '../models/emulator.dart';
 import '../models/gamepad_binding.dart';
 import '../models/library.dart';
 import '../models/resource_fields.dart';
 import '../models/scrape_options.dart';
 import '../services/background_scrape_service.dart';
-import '../services/emulator_service.dart';
-import '../services/game_emulator_service.dart';
-import 'emulator_picker.dart';
 import 'gamepad_dialog.dart';
 import '../services/library_service.dart';
+import '../services/rom_rename_service.dart';
 import '../services/preferences_service.dart';
 import '../services/screenscraper_service.dart';
 import '../services/toml_service.dart';
 import '../services/translation_service.dart';
 import '../theme.dart';
+import 'a11y.dart';
 import 'app_toast.dart';
 import 'console_panel.dart';
-import 'game_emulator_override_dialog.dart';
 import 'translation_dialog.dart';
 
 /// 编辑弹窗的关闭结果。
@@ -94,13 +91,6 @@ class _GameEditDialogState extends State<GameEditDialog> {
   bool _busy = false;
   String? _status;
 
-  /// 当前平台的默认启动模拟器（可在弹窗内修改）。
-  EmulatorConfig? _emulator;
-
-  /// 本游戏的模拟器覆盖；为空表示跟随平台默认。
-  GameEmulatorOverride? _override;
-  bool _overrideLoaded = false;
-
   String? _remoteStatus;
   double _remoteProgress = 0;
   String? _lastRemoteState;
@@ -126,8 +116,6 @@ class _GameEditDialogState extends State<GameEditDialog> {
     _fanart = TextEditingController(text: game.fanart ?? '');
     _mixrbv = TextEditingController(text: game.mixrbv ?? '');
     BackgroundScrapeService.instance.addListener(_onScrapeChanged);
-    _loadEmulator();
-    _loadOverride();
   }
 
   @override
@@ -154,51 +142,6 @@ class _GameEditDialogState extends State<GameEditDialog> {
       c.dispose();
     }
     super.dispose();
-  }
-
-  Future<void> _loadEmulator() async {
-    final config = await EmulatorService.instance.configFor(
-      widget.platform.platform,
-    );
-    if (!mounted) return;
-    setState(() => _emulator = config);
-  }
-
-  Future<void> _pickEmulator() async {
-    final result = await showEmulatorPicker(
-      context,
-      platformName: widget.platform.platform,
-      initial: _emulator,
-    );
-    if (!mounted || result == null) return;
-    await EmulatorService.instance.saveConfig(
-      widget.platform.platform,
-      result.removed ? null : result.config,
-    );
-    if (!mounted) return;
-    setState(() => _emulator = result.removed ? null : result.config);
-  }
-
-  Future<void> _loadOverride() async {
-    final override = await GameEmulatorService.instance.load(
-      GameEmulatorService.keyOf(widget.platform, widget.game),
-    );
-    if (!mounted) return;
-    setState(() {
-      _override = override;
-      _overrideLoaded = true;
-    });
-  }
-
-  /// 打开「本游戏启动设置」：只改动弹窗内的状态，点保存才写入。
-  Future<void> _pickGameEmulator() async {
-    final result = await showGameEmulatorOverrideDialog(
-      context,
-      platformName: widget.platform.platform,
-      initial: _override,
-    );
-    if (!mounted || result == null) return;
-    setState(() => _override = result.isEmpty ? null : result);
   }
 
   /// 监听当前游戏的后台下载进度，完成后把结果同步回输入框。
@@ -331,14 +274,6 @@ class _GameEditDialogState extends State<GameEditDialog> {
     await TomlService.save(widget.platform);
     // 本游戏的启动模拟器覆盖随条目一起保存：覆盖按稳定 ID 存放，
     // 改名 / 改 ROM 路径后 key 会变，需要把旧 key 上的覆盖清掉。
-    if (_overrideLoaded) {
-      final oldKey = GameEmulatorService.keyOf(widget.platform, widget.game);
-      final newKey = GameEmulatorService.keyOf(widget.platform, updated);
-      if (oldKey != newKey) {
-        await GameEmulatorService.instance.clear(oldKey);
-      }
-      await GameEmulatorService.instance.save(newKey, _override);
-    }
     if (mounted) Navigator.of(context).pop(GameEditOutcome.saved);
   }
 
@@ -372,10 +307,6 @@ class _GameEditDialogState extends State<GameEditDialog> {
       await LibraryService.removeMedia(widget.platform, removed.name);
     }
     await TomlService.save(widget.platform);
-    // 条目删除后本游戏的模拟器覆盖已无意义（且不会随条目的 UUID 复用）。
-    await GameEmulatorService.instance.clear(
-      GameEmulatorService.keyOf(widget.platform, widget.game),
-    );
     if (mounted) Navigator.of(context).pop(GameEditOutcome.deleted);
   }
 
@@ -499,6 +430,79 @@ class _GameEditDialogState extends State<GameEditDialog> {
     _showMessage('所选媒体内容已删除，点击保存写入 retroengine.toml');
   }
 
+  /// 重命名 ROM：真改磁盘文件名、迁移 media 目录并回写 TOML，可当场撤销。
+  Future<void> _renameRom() async {
+    final controller = TextEditingController(text: _name.text.trim());
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => Stack(
+        children: <Widget>[
+          const Positioned.fill(child: KeyboardScrim()),
+          AlertDialog(
+            backgroundColor: AppTheme.surface,
+            // 键盘不默认弹；弹出后背景加深遮罩并聚焦输入框。
+            title: KeyboardDimmed(
+              child: Text(
+                '重命名 ROM',
+                style: TextStyle(color: AppTheme.textPrimary),
+              ),
+            ),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '把 ROM 文件与 media/ 目录一起改成新名字，并更新 savedeck.toml。'
+                  '多碟镜像的同伴文件与索引引用会同步修正。',
+                  style: TextStyle(color: AppTheme.textSecondary, fontSize: 12),
+                ),
+                const SizedBox(height: 12),
+                FocusEditField(controller: controller, label: '新名字'),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, false),
+                child: const Text('取消'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, true),
+                child: const Text('重命名'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+    final target = controller.text.trim();
+    controller.dispose();
+    if (confirmed != true || target.isEmpty) return;
+
+    setState(() => _busy = true);
+    try {
+      final updated = await RomRenameService.instance.rename(
+        widget.platform,
+        widget.game,
+        newName: target,
+      );
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _name.text = updated.name;
+        _file.text = updated.file;
+      });
+      _showMessage('已重命名为 ${p.basename(updated.file)}，可在提示条撤销');
+    } on RomRenameException catch (e) {
+      if (!mounted) return;
+      setState(() => _busy = false);
+      _showMessage(e.message);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _busy = false);
+      _showMessage('重命名失败：$e');
+    }
+  }
+
   void _showMessage(String message) {
     if (!mounted) return;
     AppToast.show(context, message);
@@ -551,7 +555,7 @@ class _GameEditDialogState extends State<GameEditDialog> {
                                       CrossAxisAlignment.stretch,
                                   children: [
                                     _basicCard(),
-                                    _launchCard(),
+                                    _romCard(),
                                     _coverCard(),
                                   ],
                                 ),
@@ -568,7 +572,7 @@ class _GameEditDialogState extends State<GameEditDialog> {
                           )
                         else ...[
                           _basicCard(),
-                          _launchCard(),
+                          _romCard(),
                           _detailCard(),
                           _coverCard(),
                           _resourceCard(),
@@ -755,17 +759,22 @@ class _GameEditDialogState extends State<GameEditDialog> {
     );
   }
 
-  /// 启动设置：平台/ROM 位置与模拟器选择，改动立即生效。
-  Widget _launchCard() {
+  /// ROM 文件：展示 ROM 位置并提供重命名入口（真改磁盘文件名并回写 TOML）。
+  Widget _romCard() {
     return _card(
-      '启动设置',
-      icon: Icons.play_circle_outline,
-      summary: '模拟器 / 启动指令',
+      'ROM 文件',
+      icon: Icons.folder_outlined,
+      summary: '位置 / 重命名',
       children: [
         _romInfo(),
-        _emulatorTile(),
-        _gameEmulatorTile(),
-        _field('启动指令', _launch, icon: Icons.terminal_outlined),
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: OutlinedButton.icon(
+            onPressed: _busy ? null : _renameRom,
+            icon: const Icon(Icons.drive_file_rename_outline, size: 18),
+            label: const Text('重命名 ROM 文件'),
+          ),
+        ),
       ],
     );
   }
@@ -815,14 +824,10 @@ class _GameEditDialogState extends State<GameEditDialog> {
         const SizedBox(height: 2),
         Padding(
           padding: const EdgeInsets.only(bottom: 10),
-          child: _FieldFocusGlow(
-            builder: (node) => TextField(
-              focusNode: node,
-              controller: _description,
-              maxLines: 8,
-              style: TextStyle(color: AppTheme.textPrimary, fontSize: 14),
-              decoration: const InputDecoration(hintText: '搜刮或手动填写游戏简介…'),
-            ),
+          child: FocusEditField(
+            controller: _description,
+            hint: '搜刮或手动填写游戏简介…',
+            maxLines: 8,
           ),
         ),
       ],
@@ -904,66 +909,6 @@ class _GameEditDialogState extends State<GameEditDialog> {
               },
             ),
           ],
-        ),
-      ),
-    );
-  }
-
-  /// 平台默认模拟器（改动会写入平台配置，影响该平台的其它游戏）。
-  Widget _emulatorTile() {
-    final label = _emulator == null
-        ? '未设置，启动时提示选择'
-        : '${_emulator!.label}${_emulator!.core == null ? '' : ' · ${_emulator!.core}'}';
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: OutlinedButton.icon(
-        onPressed: _busy ? null : _pickEmulator,
-        icon: const Icon(Icons.dns_outlined, size: 18),
-        label: Text(
-          '平台默认：$label',
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
-      ),
-    );
-  }
-
-  /// 本游戏的启动模拟器：跟随平台默认，或单独指定模拟器 / 核心 / 启动参数。
-  Widget _gameEmulatorTile() {
-    final override = _override;
-    final following = override == null || override.isEmpty;
-    final parts = <String>[
-      if (!following && (override.emulator?.label ?? '').isNotEmpty)
-        override.emulator!.label,
-      if (!following && (override.core ?? '').isNotEmpty) '核心 ${override.core}',
-      if (!following && (override.args ?? '').isNotEmpty) '含启动参数',
-    ];
-    final label = following ? '跟随平台默认' : parts.join(' · ');
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: OutlinedButton.icon(
-        onPressed: _busy ? null : _pickGameEmulator,
-        style:
-            OutlinedButton.styleFrom(
-              foregroundColor: following ? null : AppTheme.accent,
-            ).copyWith(
-              // 自定义了 idle 描边后，主题里的焦点描边会被覆盖掉；
-              // 这里按状态返回，焦点态仍然用加粗的强调色框出来。
-              side: WidgetStateProperty.resolveWith((states) {
-                final focused = states.contains(WidgetState.focused);
-                return BorderSide(
-                  color: focused
-                      ? AppTheme.accent
-                      : (following ? AppTheme.border : AppTheme.accent),
-                  width: focused ? 2 : 1,
-                );
-              }),
-            ),
-        icon: const Icon(Icons.tune, size: 18),
-        label: Text(
-          '本游戏启动：${label.isEmpty ? "自定义" : label}',
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
         ),
       ),
     );
@@ -1054,22 +999,13 @@ class _GameEditDialogState extends State<GameEditDialog> {
   }) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
-      // 输入框自己只有一圈 2px 的强调色描边，深色毛玻璃上还是不够显眼；
-      // 外层再罩一层焦点光晕，并且回车 / A 键进入编辑后能一眼看出在哪一格。
-      child: _FieldFocusGlow(
-        builder: (node) => TextField(
-          focusNode: node,
-          controller: controller,
-          style: TextStyle(color: AppTheme.textPrimary, fontSize: 14),
-          decoration: InputDecoration(
-            labelText: label,
-            labelStyle: TextStyle(color: AppTheme.textSecondary, fontSize: 12),
-            prefixIcon: icon == null
-                ? null
-                : Icon(icon, size: 18, color: AppTheme.textSecondary),
-            suffixIcon: trailing,
-          ),
-        ),
+      // 方向键经过时只亮边框不弹输入法，A / Enter / 点击后才进入编辑，
+      // 免得在卡片里挪个焦点键盘就一路跟着弹。
+      child: FocusEditField(
+        controller: controller,
+        label: label,
+        icon: icon,
+        trailing: trailing,
       ),
     );
   }
@@ -1645,11 +1581,7 @@ class _GameEditDialogState extends State<GameEditDialog> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                TextField(
-                  controller: controller,
-                  style: TextStyle(color: AppTheme.textPrimary),
-                  decoration: const InputDecoration(hintText: '输入游戏名称'),
-                ),
+                FocusEditField(controller: controller, hint: '输入游戏名称'),
                 const SizedBox(height: 6),
                 Row(
                   children: [
@@ -1798,61 +1730,6 @@ class _GameEditDialogState extends State<GameEditDialog> {
       manualQuery: result.query,
       options: result.options,
       translatedName: result.translatedName,
-    );
-  }
-}
-
-/// 输入框焦点光晕。
-///
-/// [TextField] 的焦点反馈只有描边变色（[InputDecorationTheme] 里那 2px），
-/// 在深色毛玻璃 + 密集表单里很容易看丢。这里在输入框外面再罩一层强调色发光，
-/// 焦点位置一眼可见；内部节点由调用方通过 builder 拿到，便于把焦点送进来。
-class _FieldFocusGlow extends StatefulWidget {
-  const _FieldFocusGlow({required this.builder});
-
-  /// 用传入的焦点节点构建输入框。
-  final Widget Function(FocusNode focusNode) builder;
-
-  @override
-  State<_FieldFocusGlow> createState() => _FieldFocusGlowState();
-}
-
-class _FieldFocusGlowState extends State<_FieldFocusGlow> {
-  final FocusNode _node = FocusNode(debugLabel: 'edit-field');
-  bool _focused = false;
-
-  @override
-  void dispose() {
-    _node.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AnimatedContainer(
-      duration: AppFocusRing.duration,
-      curve: Curves.easeOutCubic,
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(12),
-        boxShadow: _focused
-            ? <BoxShadow>[
-                BoxShadow(
-                  color: AppTheme.accent.withValues(alpha: 0.38),
-                  blurRadius: 14,
-                  spreadRadius: 1,
-                ),
-              ]
-            : null,
-      ),
-      child: Focus(
-        canRequestFocus: false,
-        skipTraversal: true,
-        onFocusChange: (focused) {
-          if (focused == _focused) return;
-          setState(() => _focused = focused);
-        },
-        child: widget.builder(_node),
-      ),
     );
   }
 }

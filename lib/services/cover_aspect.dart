@@ -35,11 +35,7 @@ class CoverAspect {
       aspect = null;
     }
     if (aspect != null && (!aspect.isFinite || aspect <= 0)) aspect = null;
-    _cache[path] = (
-      stat.size,
-      stat.modified.millisecondsSinceEpoch,
-      aspect,
-    );
+    _cache[path] = (stat.size, stat.modified.millisecondsSinceEpoch, aspect);
     return aspect;
   }
 
@@ -104,8 +100,8 @@ class CoverAspect {
           return _ratio(_le16(head, 26) & 0x3FFF, _le16(head, 28) & 0x3FFF);
         }
         if (kind == 'VP8L') {
-          final bits = head[21] | (head[22] << 8) | (head[23] << 16) |
-              (head[24] << 24);
+          final bits =
+              head[21] | (head[22] << 8) | (head[23] << 16) | (head[24] << 24);
           return _ratio((bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1);
         }
         if (kind == 'VP8X') {
@@ -136,14 +132,17 @@ class CoverAspect {
         continue;
       }
       final marker = data[index + 1];
-      if (marker == 0xD8 || marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7)) {
+      if (marker == 0xD8 ||
+          marker == 0x01 ||
+          (marker >= 0xD0 && marker <= 0xD7)) {
         index += 2;
         continue;
       }
       final length = _be16(data, index + 2);
       if (length < 2) return null;
       // SOF0 ~ SOF15（排除 DHT/JPG/DAC）里带有宽高。
-      final isSof = marker >= 0xC0 &&
+      final isSof =
+          marker >= 0xC0 &&
           marker <= 0xCF &&
           marker != 0xC4 &&
           marker != 0xC8 &&

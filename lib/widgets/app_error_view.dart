@@ -103,8 +103,7 @@ class AppErrorView extends StatelessWidget {
                         onPressed: onRetry,
                         style: FilledButton.styleFrom(
                           minimumSize: const Size(0, 48),
-                          padding:
-                              const EdgeInsets.symmetric(horizontal: 18),
+                          padding: const EdgeInsets.symmetric(horizontal: 18),
                         ),
                         icon: const Icon(Icons.refresh_rounded, size: 18),
                         label: Text(retryLabel),
@@ -114,8 +113,7 @@ class AppErrorView extends StatelessWidget {
                         onPressed: onViewLogs,
                         style: OutlinedButton.styleFrom(
                           minimumSize: const Size(0, 48),
-                          padding:
-                              const EdgeInsets.symmetric(horizontal: 18),
+                          padding: const EdgeInsets.symmetric(horizontal: 18),
                           foregroundColor: AppTheme.textPrimary,
                           side: BorderSide(color: AppTheme.border),
                         ),

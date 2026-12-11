@@ -4,30 +4,21 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart'
     show HardwareKeyboard, KeyDownEvent, KeyEvent, LogicalKeyboardKey;
 
+import 'app_mode.dart';
 import 'data/screenscraper_systems.dart';
-import 'screens/library_screen.dart';
+import 'screens/app_shell.dart';
 import 'screens/onboarding_screen.dart';
-import 'screens/task_center_screen.dart';
-// 副屏引擎的实现。入口函数 `secondaryMain` 必须定义在本文件（root library），
-// 见下方说明；这里引入实现体，同时让这个库进入编译图，否则 AOT 会裁掉它。
-import 'secondary_main.dart';
 import 'services/audio_preferences.dart';
 import 'services/background_scrape_service.dart';
-import 'services/cloud_save_service.dart';
-import 'services/dual_screen_service.dart';
 import 'services/favorites_service.dart';
 import 'services/library_controller.dart';
 import 'services/library_service.dart';
-import 'services/playtime_service.dart';
 import 'services/preferences_service.dart';
-import 'services/profile_sync_service.dart';
 import 'services/system_service.dart';
 import 'theme.dart';
 import 'theme_controller.dart';
-import 'widgets/app_toast.dart';
 import 'widgets/gamepad_navigation.dart';
 import 'widgets/keyboard_echo.dart';
-import 'widgets/scrape_progress_rail.dart';
 
 /// 全局 Navigator 引用：手柄 B 键退回到上一级需要它。
 ///
@@ -40,14 +31,8 @@ final GlobalKey<NavigatorState> appNavigatorKey = GlobalKey<NavigatorState>(
 /// 生命周期状态是否应视为「应用仍在前台（可播放媒体）」。
 ///
 /// `resumed` 与 `inactive` 都算前台：`inactive` 表示应用仍然可见、只是暂时
-/// 失去窗口焦点（典型场景：双屏掌机拉起副屏 Activity 后主屏变为 inactive）。
-/// 此时主 / 副屏视频都应继续播放。只有真正退到后台（`paused` / `hidden` /
-/// `detached`，例如拉起模拟器）才需要停。
-///
-/// 副屏在另一块屏的 Activity 里、不会随主屏失焦收到 pause，只能靠主屏把这一
-/// 判定通过原生 `hostForeground` 消息转发过去；旧实现只认 `resumed`，导致副屏
-/// 一获得焦点主屏就被判成「不在前台」，副屏视频永远停在黑屏，非得摸一下主屏把
-/// 焦点抢回来才播。
+/// 失去窗口焦点（例如系统弹窗、下拉通知栏）。此时视频应继续播放，只有真正
+/// 退到后台（`paused` / `hidden` / `detached`，例如切到其它应用）才需要停。
 bool hostForegroundForState(AppLifecycleState state) =>
     state == AppLifecycleState.resumed || state == AppLifecycleState.inactive;
 
@@ -84,24 +69,6 @@ final Set<LogicalKeyboardKey> _navigationSoundKeys = <LogicalKeyboardKey>{
   LogicalKeyboardKey.gameButtonB,
 };
 
-// ---------------------------------------------------------------------------
-// 副屏引擎入口
-// ---------------------------------------------------------------------------
-
-/// 副屏（下屏）Flutter 引擎的入口，由原生 `DualScreenBridge` 按名字启动：
-/// `DartExecutor.DartEntrypoint(bundlePath, "secondaryMain")`。
-///
-/// **必须定义在本文件（root library）里**，不能只放在 `secondary_main.dart`。
-/// 原生构造 `DartEntrypoint(pathToBundle, name)` 时 `dartEntrypointLibrary`
-/// 为 null，引擎侧只会在 `Dart_RootLibrary()`（即本文件编译出的库）里按名字取
-/// 字段；定义在其它库里会取到 error 对象，`InvokeMainEntrypoint` 直接失败，
-/// 于是「引擎建好了、Activity 显示了、却一行 Dart 都没跑」——现象正是
-/// 「副屏界面已显示，但几秒内一直没有画面」。
-///
-/// `@pragma('vm:entry-point')` 保证 AOT 编译不会把该函数当死代码删除。
-@pragma('vm:entry-point')
-void secondaryMain() => runSecondaryApp();
-
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   HardwareKeyboard.instance.addHandler(_playNavigationKeySound);
@@ -128,7 +95,6 @@ void main() async {
   final carouselCardScale = PreferencesService.carouselCardScale;
   final scrapeRail = PreferencesService.scrapeRailVisible;
   final favorites = FavoritesService.instance.load();
-  final playtime = PlaytimeService.instance.load();
   final theme = ThemeController.instance.load(
     systemBrightness:
         WidgetsBinding.instance.platformDispatcher.platformBrightness,
@@ -143,18 +109,14 @@ void main() async {
   AppTheme.carouselBackdropFollow.value = await carouselBackdropFollow;
   AppTheme.carouselCardScale.value = await carouselCardScale;
   AppTheme.scrapeRail.value = await scrapeRail;
+  final appMode = AppModeController.instance.load();
   await favorites;
-  await playtime;
   await theme;
-  // 按键音 / 媒体资源声音开关；同时把当前值同步给副屏引擎。
+  await appMode;
+  // 按键音 / 媒体资源声音开关。
   await AudioPreferences.instance.load();
 
   runApp(const RetroEngineApp());
-
-  // 双屏异显不在首帧前启动：拉起副屏要在主线程上创建第二个 Flutter 引擎，
-  // 挡在首帧前面会让窗口迟迟画不出来，此时按手柄会被系统判成「应用无响应」。
-  // 等主界面出帧、输入通路就绪后再按需展示（无副屏时自动降级）。
-  unawaited(DualScreenService.instance.loadAfterFirstFrame());
 
   // 首帧之后再做不影响呈现的预热：解析平台表、补登上次被系统杀死的会话。
   unawaited(_warmUp());
@@ -163,19 +125,6 @@ void main() async {
 Future<void> _warmUp() async {
   // ScreenScraper 平台表只在搜刮时用到，解析完不必阻塞启动。
   await ScreenscraperSystems.load();
-  // 恢复未结算的游玩会话（会写统计并通知界面刷新，此时首帧已经渲染）。
-  await PlaytimeService.instance.recoverInterruptedSession();
-  // 账号设置自动同步：挂上本机变更监听，并补上一次没推成功的改动。
-  ProfileSyncService.instance.startAutoSync();
-  unawaited(_syncWithCloud());
-}
-
-/// 启动 / 回到前台时的两级同步：先补推本机未上传改动，再拉取云端比对差异。
-///
-/// 串行执行是必要的——两步共用同一个「同步中」互斥标记，并发会让后者直接退出。
-Future<void> _syncWithCloud() async {
-  await ProfileSyncService.instance.flush(reason: 'resume');
-  await ProfileSyncService.instance.autoSyncIfNeeded(reason: 'resume_check');
 }
 
 class RetroEngineApp extends StatefulWidget {
@@ -188,16 +137,13 @@ class RetroEngineApp extends StatefulWidget {
 class _RetroEngineAppState extends State<RetroEngineApp>
     with WidgetsBindingObserver {
   int _revision = 0;
-  String? _libraryPath;
   bool _checkingPermission = true;
 
   /// 首次启动向导是否仍需展示；null 表示尚未读取完成。
   bool? _needsOnboarding;
   String? _permissionMessage;
 
-  /// 后台搜刮完成后，顶部提示条在 1 秒后自动隐藏。
-  Timer? _bannerTimer;
-  bool _hideCompletedBanner = false;
+  /// 后台搜刮是否在上一帧还在运行（用来判断「刚结束」这个瞬间）。
   bool _wasScrapeRunning = false;
 
   @override
@@ -206,56 +152,26 @@ class _RetroEngineAppState extends State<RetroEngineApp>
     WidgetsBinding.instance.addObserver(this);
     BackgroundScrapeService.instance.addListener(_onBackgroundChanged);
     BackgroundScrapeService.instance.loadInterval();
-    // 副屏是独立引擎，外观不会自己跟着变：主题一改就把快照推过去。
-    ThemeController.instance.addListener(_syncThemeToSecondary);
-    _syncThemeToSecondary();
     _initialize();
   }
 
   @override
   void dispose() {
-    _bannerTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     BackgroundScrapeService.instance.removeListener(_onBackgroundChanged);
-    ThemeController.instance.removeListener(_syncThemeToSecondary);
     super.dispose();
-  }
-
-  /// 把当前外观（明暗 / 主题色 / 字号 / 动效）同步给副屏。
-  ///
-  /// 双屏服务会把快照塞进每次内容推送里；副屏据此重算自己的调色板，
-  /// 所以切换主题后副屏不需要重启就能跟上。
-  void _syncThemeToSecondary() {
-    final controller = ThemeController.instance;
-    DualScreenService.instance.syncTheme(<String, Object?>{
-      'dark': AppTheme.isDark,
-      'accent': controller.accent.toARGB32(),
-      'fontScale': controller.fontScale,
-      'motion': controller.motionLevel.name,
-    });
   }
 
   void _onBackgroundChanged() {
     if (!mounted) return;
     final running = BackgroundScrapeService.instance.status.running;
-    if (running) {
-      // 新一轮搜刮开始：取消隐藏计时并重新显示提示条。
-      _bannerTimer?.cancel();
-      _bannerTimer = null;
-      _hideCompletedBanner = false;
-    } else if (_wasScrapeRunning) {
-      // 队列刚结束：完成提示只保留 1 秒。
-      _bannerTimer?.cancel();
-      _bannerTimer = Timer(const Duration(seconds: 1), () {
-        if (!mounted) return;
-        setState(() => _hideCompletedBanner = true);
-      });
+    if (!running && _wasScrapeRunning) {
       // 搜刮会把封面 / 同人图 / 简介写回磁盘，全部结束后重扫一次，
       // 主界面与详情页立刻显示新资源，不用手动刷新。
+      // 进度反馈由顶栏的 ScrapeProgressChip 自己维护，这里只管数据。
       unawaited(_refreshLibraryAfterScrape());
     }
     _wasScrapeRunning = running;
-    setState(() {});
   }
 
   /// 后台搜刮全部完成后重扫游戏库（后台进行，失败不影响现有列表）。
@@ -287,47 +203,26 @@ class _RetroEngineAppState extends State<RetroEngineApp>
     // 后台启动的自动同步也会照常执行。
     SystemService.updateLifecycle(state);
     // 判定逻辑见 [hostForegroundForState]：resumed 与 inactive 都算前台，
-    // 这样副屏获得焦点、主屏变为 inactive 时副屏视频不会被误判停播。
-    final foreground = hostForegroundForState(state);
-    _setHostForeground(foreground);
-    switch (state) {
-      case AppLifecycleState.resumed:
-        // 从模拟器 / 系统设置页返回时，系统可能把状态栏和导航栏还原，重新全屏。
-        unawaited(SystemService.enterFullScreen());
-        // 从系统「所有文件访问权限」设置页返回时，系统权限状态可能有短暂延迟，
-        // 稍等再重新检测，避免刚返回时仍读到未授权而提示失败。
-        Future<void>.delayed(
-          const Duration(milliseconds: 300),
-          _recheckPermission,
-        );
-        // 回到前台：补推未同步的改动，并拉取云端差异（其它设备可能改过设置）。
-        unawaited(_syncWithCloud());
-      case AppLifecycleState.inactive:
-        // 只是暂时失去焦点（典型：副屏 Activity 刚获得焦点、主屏仍可见），
-        // 不算退到后台，绝不能收副屏——否则拉起副屏的瞬间就会把它关掉。
-        unawaited(ProfileSyncService.instance.flush(reason: 'resume'));
-      case AppLifecycleState.hidden:
-      case AppLifecycleState.paused:
-      case AppLifecycleState.detached:
-        // 退到后台 / 退出前把待同步改动推上去，避免改动只留在这台设备。
-        unawaited(ProfileSyncService.instance.flush(reason: 'resume'));
-        // 主屏真正退到后台（按 Home、切到其它 App、拉起模拟器等）：副屏 Activity
-        // 在另一块屏上不会自动 pause，会一直停在最后一帧的静止画面。这里主动收起
-        // 副屏，让那块屏回到安卓桌面 / 其它应用；主屏回到前台后由原生 onHostResume
-        // 自动恢复。判定与 [hostForegroundForState] 对齐，仅非前台时才收。
-        if (!foreground) {
-          unawaited(DualScreenService.instance.suspendForBackground());
-        }
+    // 暂时失焦（系统弹窗等）时本屏视频不会被误判停播。
+    _setHostForeground(hostForegroundForState(state));
+    if (state == AppLifecycleState.resumed) {
+      // 从系统设置等其它应用返回时，系统可能把状态栏和导航栏还原，重新全屏。
+      unawaited(SystemService.enterFullScreen());
+      // 从系统「所有文件访问权限」设置页返回时，系统权限状态可能有短暂延迟，
+      // 稍等再重新检测，避免刚返回时仍读到未授权而提示失败。
+      Future<void>.delayed(
+        const Duration(milliseconds: 300),
+        _recheckPermission,
+      );
     }
   }
 
-  /// 主屏前台状态变化：本屏视频直接由 [VideoPreview] 观察这里；副屏在
-  /// 另一块屏的 Activity 里，不会跟着收到 pause，必须通过原生转发。
+  /// 前台状态变化：本屏视频由 [VideoPreview] 观察 [AudioPreferences.hostForeground]
+  /// 决定暂停 / 恢复。
   void _setHostForeground(bool foreground) {
     final preferences = AudioPreferences.instance;
     if (preferences.hostForeground.value == foreground) return;
     preferences.hostForeground.value = foreground;
-    unawaited(DualScreenService.instance.setHostForeground(foreground));
   }
 
   Future<void> _recheckPermission() async {
@@ -361,11 +256,9 @@ class _RetroEngineAppState extends State<RetroEngineApp>
   }
 
   Future<void> _initialize() async {
-    final path = await PreferencesService.libraryPath;
     final onboarded = await PreferencesService.onboardingDone;
     if (mounted) {
       setState(() {
-        _libraryPath = path;
         _needsOnboarding = !onboarded;
       });
     }
@@ -373,42 +266,23 @@ class _RetroEngineAppState extends State<RetroEngineApp>
     await LibraryService.ensureStoragePermission();
     await _recheckPermission();
     if (mounted) setState(() => _checkingPermission = false);
-
-    // 启动后按设置自动进行云存档同步，后台执行不阻塞首屏。
-    unawaited(CloudSaveService.instance.autoSyncOnStart());
   }
 
-  /// 向导完成：回到游戏库并立刻按新目录扫描。
+  /// 向导完成：回到主界面并立刻按新目录扫描。
   Future<void> _finishOnboarding() async {
-    final path = await PreferencesService.libraryPath;
     if (!mounted) return;
     setState(() {
       _needsOnboarding = false;
-      _libraryPath = path;
       _revision++;
     });
     _recheckPermission();
   }
 
-  void _onLibraryChanged(String path) {
-    setState(() {
-      _libraryPath = path;
-      _revision++;
-    });
-    // 目录刚变更，立即重检一次，保证未授权时能及时显示提示条。
-    _recheckPermission();
-  }
-
-  void _bump() => setState(() => _revision++);
-
-  /// 游戏库主体：目录变更时靠 key 重建，顶部提示条的插入不会影响它。
+  /// 应用主体：双模式外壳（编辑 / 展示）。
+  ///
+  /// 目录变更时靠 key 重建，顶部提示条的插入不会影响它。
   Widget _libraryBody() {
-    return LibraryScreen(
-      key: ValueKey('library-$_revision'),
-      libraryPath: _libraryPath,
-      onReload: _bump,
-      onLibraryChanged: _onLibraryChanged,
-    );
+    return AppShell(key: ValueKey('shell-$_revision'));
   }
 
   @override
@@ -460,29 +334,18 @@ class _RetroEngineAppState extends State<RetroEngineApp>
           child: Scaffold(
             extendBody: true,
             backgroundColor: AppTheme.background,
-            body: AppTheme.mainBackdrop(
-              child: ValueListenableBuilder<bool>(
-                valueListenable: AppTheme.scrapeRail,
-                builder: (context, railEnabled, _) =>
-                    _buildHomeBody(context, railEnabled),
-              ),
-            ),
+            body: AppTheme.mainBackdrop(child: _buildHomeBody(context)),
           ),
         ),
       ),
     );
   }
 
-  /// 右侧悬浮进度条的宽度，以及内容层为它让出的通道宽度。
-  static const double _scrapeRailWidth = 46;
-  static const double _scrapeRailGutter = _scrapeRailWidth + 10;
-
-  /// 主界面外壳：内容层 + 右侧悬浮的后台任务进度竖条。
+  /// 主界面外壳：权限提示条 + 游戏库。
   ///
-  /// 进度条不再占用顶部一整行，而是像常驻选项栏那样浮在布局之上；内容层
-  /// 右侧留出一条通道，避免竖条压住最右一列的卡片。权限提示仍然贴顶部，
-  /// 因为它是一整句文字，竖排列不下。
-  Widget _buildHomeBody(BuildContext context, bool railEnabled) {
+  /// 后台搜刮进度已经移进顶栏（见 `ScrapeProgressChip`），不再占用或遮挡
+  /// 内容层，因此这里不需要为它留出通道。
+  Widget _buildHomeBody(BuildContext context) {
     if (_needsOnboarding == true) {
       return OnboardingScreen(onCompleted: _finishOnboarding);
     }
@@ -491,43 +354,21 @@ class _RetroEngineAppState extends State<RetroEngineApp>
     }
 
     final permission = _permissionMessage;
-    final railVisible = railEnabled && _progressVisible;
-    return Stack(
+    return Column(
       children: [
-        Positioned.fill(
-          child: Padding(
-            padding: EdgeInsets.only(
-              right: railVisible ? _scrapeRailGutter : 0,
-            ),
-            child: Column(
-              children: [
-                if (permission != null)
-                  SafeArea(
-                    bottom: false,
-                    child: _buildPermissionBanner(permission),
-                  ),
-                Expanded(
-                  child: permission != null
-                      // 提示条已经占掉状态栏位置，子页面不再重复让出顶部
-                      // 安全区，避免多出一条空白。
-                      ? MediaQuery.removePadding(
-                          context: context,
-                          removeTop: true,
-                          child: _libraryBody(),
-                        )
-                      : _libraryBody(),
-                ),
-              ],
-            ),
-          ),
+        if (permission != null)
+          SafeArea(bottom: false, child: _buildPermissionBanner(permission)),
+        Expanded(
+          child: permission != null
+              // 提示条已经占掉状态栏位置，子页面不再重复让出顶部
+              // 安全区，避免多出一条空白。
+              ? MediaQuery.removePadding(
+                  context: context,
+                  removeTop: true,
+                  child: _libraryBody(),
+                )
+              : _libraryBody(),
         ),
-        if (railVisible)
-          Positioned(
-            top: 0,
-            bottom: 0,
-            right: 0,
-            child: Builder(builder: _buildScrapeRail),
-          ),
       ],
     );
   }
@@ -561,33 +402,6 @@ class _RetroEngineAppState extends State<RetroEngineApp>
           ),
         ],
       ),
-    );
-  }
-
-  /// 当前是否需要展示后台任务进度（运行中，或刚结束仍在 1 秒展示期内）。
-  bool get _progressVisible {
-    final status = BackgroundScrapeService.instance.status;
-    return status.total > 0 && (status.running || !_hideCompletedBanner);
-  }
-
-  /// 右侧悬浮的后台任务进度竖条。
-  ///
-  /// 必须使用调用处的 [context] 打开任务中心，用 State 自身的 context
-  /// 取不到 Navigator，点击后没有反应。
-  Widget _buildScrapeRail(BuildContext context) {
-    final service = BackgroundScrapeService.instance;
-    if (!_progressVisible) return const SizedBox.shrink();
-    return ScrapeProgressRail(
-      status: service.status,
-      onOpenTasks: () => TaskCenterScreen.open(context),
-      onCancel: () {
-        service.cancelAll();
-        AppToast.show(context, '已取消排队中的任务');
-      },
-      onRetry: () {
-        service.retryFailed();
-        AppToast.show(context, '已重新排队失败任务');
-      },
     );
   }
 }

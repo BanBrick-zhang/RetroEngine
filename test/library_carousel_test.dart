@@ -146,19 +146,19 @@ void main() {
 
     final controller = LibraryCarouselController();
     Widget build(String tag) => MaterialApp(
-          theme: AppTheme.theme,
-          home: Scaffold(
-            body: LibraryCarousel(
-              key: ValueKey<String>(tag),
-              entries: <CarouselEntry>[
-                CarouselEntry(platform: gba, game: gba.games.first),
-                CarouselEntry(platform: gbc, game: gbc.games.first),
-              ],
-              controller: controller,
-              onOpen: (_) {},
-            ),
-          ),
-        );
+      theme: AppTheme.theme,
+      home: Scaffold(
+        body: LibraryCarousel(
+          key: ValueKey<String>(tag),
+          entries: <CarouselEntry>[
+            CarouselEntry(platform: gba, game: gba.games.first),
+            CarouselEntry(platform: gbc, game: gbc.games.first),
+          ],
+          controller: controller,
+          onOpen: (_) {},
+        ),
+      ),
+    );
 
     await tester.pumpWidget(build('GBA'));
     await tester.pumpAndSettle();

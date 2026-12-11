@@ -133,12 +133,10 @@ class _TranslationResultDialogState extends State<_TranslationResultDialog> {
           style: TextStyle(color: AppTheme.textSecondary, fontSize: 12),
         ),
         const SizedBox(height: 6),
-        TextField(
+        FocusEditField(
           controller: _controller,
-          minLines: 1,
+          hint: '翻译结果',
           maxLines: widget.maxLines,
-          style: TextStyle(color: AppTheme.textPrimary, fontSize: 14),
-          decoration: const InputDecoration(hintText: '翻译结果', isDense: true),
         ),
       ],
     );

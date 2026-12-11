@@ -99,12 +99,19 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
       backgroundColor: AppTheme.background,
       appBar: AppBar(
         title: Text(widget.title),
+        // 返回按钮直接退出文件选择回到游戏主界面；
+        // 「上一级」目录按钮移到右侧操作区。
         leading: IconButton(
-          icon: const Icon(Icons.arrow_upward_rounded),
-          tooltip: '上一级',
-          onPressed: _goUp,
+          icon: const Icon(Icons.arrow_back_rounded),
+          tooltip: '返回游戏主界面',
+          onPressed: () => Navigator.of(context).pop(),
         ),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.arrow_upward_rounded),
+            tooltip: '上一级',
+            onPressed: _goUp,
+          ),
           IconButton(
             icon: const Icon(Icons.edit_location_alt_outlined),
             tooltip: '手动输入路径',
@@ -127,54 +134,66 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
       body: _loading
           ? Center(child: CircularProgressIndicator(color: AppTheme.accent))
           : _error != null
-              ? Center(
-                  child: Padding(
-                    padding: const EdgeInsets.all(32),
-                    child: Text(_error!, style: TextStyle(color: AppTheme.danger)),
+          ? Center(
+              child: Padding(
+                padding: const EdgeInsets.all(32),
+                child: Text(_error!, style: TextStyle(color: AppTheme.danger)),
+              ),
+            )
+          : _items.isEmpty
+          ? Center(
+              child: Text(
+                '这里没有可显示的内容',
+                style: TextStyle(color: AppTheme.textSecondary),
+              ),
+            )
+          : ListView.separated(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 100),
+              itemCount: _items.length,
+              separatorBuilder: (_, __) => const SizedBox(height: 6),
+              itemBuilder: (context, index) {
+                final entity = _items[index];
+                final isDir = entity is Directory;
+                final name = p.basename(entity.path);
+                return GlassCard(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 12,
                   ),
-                )
-              : _items.isEmpty
-                  ? Center(
-                      child: Text('这里没有可显示的内容',
-                          style: TextStyle(color: AppTheme.textSecondary)),
-                    )
-                  : ListView.separated(
-                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 100),
-                      itemCount: _items.length,
-                      separatorBuilder: (_, __) => const SizedBox(height: 6),
-                      itemBuilder: (context, index) {
-                        final entity = _items[index];
-                        final isDir = entity is Directory;
-                        final name = p.basename(entity.path);
-                        return GlassCard(
-                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                          radius: 12,
-                          onTap: () => _open(entity),
-                          child: Row(
-                            children: [
-                              Icon(
-                                isDir ? Icons.folder_outlined : Icons.insert_drive_file_outlined,
-                                color: isDir ? AppTheme.accent : AppTheme.textSecondary,
-                                size: 20,
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Text(
-                                  name,
-                                  style: TextStyle(
-                                      color: AppTheme.textPrimary, fontSize: 14),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                              if (isDir)
-                                Icon(Icons.chevron_right,
-                                    size: 18, color: AppTheme.textSecondary),
-                            ],
+                  radius: 12,
+                  onTap: () => _open(entity),
+                  child: Row(
+                    children: [
+                      Icon(
+                        isDir
+                            ? Icons.folder_outlined
+                            : Icons.insert_drive_file_outlined,
+                        color: isDir ? AppTheme.accent : AppTheme.textSecondary,
+                        size: 20,
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Text(
+                          name,
+                          style: TextStyle(
+                            color: AppTheme.textPrimary,
+                            fontSize: 14,
                           ),
-                        );
-                      },
-                    ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      if (isDir)
+                        Icon(
+                          Icons.chevron_right,
+                          size: 18,
+                          color: AppTheme.textSecondary,
+                        ),
+                    ],
+                  ),
+                );
+              },
+            ),
       bottomNavigationBar: widget.mode == FileBrowserMode.directory
           ? SafeArea(
               minimum: const EdgeInsets.fromLTRB(16, 0, 16, 16),
@@ -193,12 +212,13 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
       context: context,
       builder: (context) => AlertDialog(
         backgroundColor: AppTheme.surface,
-        title: Text('输入路径',
-            style: TextStyle(color: AppTheme.textPrimary, fontSize: 17)),
-        content: TextField(
+        title: Text(
+          '输入路径',
+          style: TextStyle(color: AppTheme.textPrimary, fontSize: 17),
+        ),
+        content: FocusEditField(
           controller: _pathController,
-          style: TextStyle(color: AppTheme.textPrimary),
-          decoration: const InputDecoration(hintText: '/storage/emulated/0/...'),
+          hint: '/storage/emulated/0/...',
         ),
         actions: [
           TextButton(
@@ -206,7 +226,8 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
             child: const Text('取消'),
           ),
           TextButton(
-            onPressed: () => Navigator.pop(context, _pathController.text.trim()),
+            onPressed: () =>
+                Navigator.pop(context, _pathController.text.trim()),
             child: const Text('确定'),
           ),
         ],

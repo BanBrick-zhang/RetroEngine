@@ -156,10 +156,8 @@ class _AccentColorPickerDialogState extends State<_AccentColorPickerDialog> {
   }
 
   /// 按钮本身已经收紧，外面再包一层小内边距，避免两个按钮贴在一起。
-  Widget _compactButton(Widget child) => Padding(
-    padding: const EdgeInsets.only(left: 6),
-    child: child,
-  );
+  Widget _compactButton(Widget child) =>
+      Padding(padding: const EdgeInsets.only(left: 6), child: child);
 
   Widget _previewDot() {
     return Container(
@@ -328,5 +326,4 @@ class _AccentColorPickerDialogState extends State<_AccentColorPickerDialog> {
       ),
     );
   }
-
-  }
+}

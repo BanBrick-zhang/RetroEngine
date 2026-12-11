@@ -26,20 +26,12 @@ GameQueryItem _item(
   GameEntry game, {
   String platform = 'FC',
   bool favorite = false,
-  bool completed = false,
-  int playCount = 0,
-  int playSeconds = 0,
-  DateTime? lastPlayedAt,
 }) {
   return GameQueryItem(
     game: game,
     platformName: platform,
     key: '$platform/${game.file}',
     favorite: favorite,
-    completed: completed,
-    playCount: playCount,
-    playSeconds: playSeconds,
-    lastPlayedAt: lastPlayedAt,
   );
 }
 
@@ -116,73 +108,16 @@ void main() {
       );
     });
 
-    test('通关状态与收藏', () {
-      final item = _item(_game('Mario'), favorite: true, completed: false);
+    test('收藏', () {
+      final item = _item(_game('Mario'), favorite: true);
       expect(
         matchesFilter(item, const GameQueryFilter(favoriteOnly: true)),
         isTrue,
       );
       expect(
-        matchesFilter(item, const GameQueryFilter(completedOnly: true)),
-        isFalse,
-      );
-      expect(
-        matchesFilter(item, const GameQueryFilter(uncompletedOnly: true)),
-        isTrue,
-      );
-    });
-
-    test('游玩状态与最近游玩窗口', () {
-      final now = DateTime(2026, 1, 20);
-      final played = _item(
-        _game('A'),
-        playCount: 3,
-        lastPlayedAt: DateTime(2026, 1, 18),
-      );
-      final old = _item(
-        _game('B'),
-        playCount: 1,
-        lastPlayedAt: DateTime(2025, 12, 1),
-      );
-      final never = _item(_game('C'));
-
-      expect(
         matchesFilter(
-          played,
-          const GameQueryFilter(played: GamePlayedFilter.played),
-          now: now,
-        ),
-        isTrue,
-      );
-      expect(
-        matchesFilter(
-          never,
-          const GameQueryFilter(played: GamePlayedFilter.played),
-          now: now,
-        ),
-        isFalse,
-      );
-      expect(
-        matchesFilter(
-          never,
-          const GameQueryFilter(played: GamePlayedFilter.unplayed),
-          now: now,
-        ),
-        isTrue,
-      );
-      expect(
-        matchesFilter(
-          played,
-          const GameQueryFilter(played: GamePlayedFilter.recent),
-          now: now,
-        ),
-        isTrue,
-      );
-      expect(
-        matchesFilter(
-          old,
-          const GameQueryFilter(played: GamePlayedFilter.recent),
-          now: now,
+          _item(_game('Zelda')),
+          const GameQueryFilter(favoriteOnly: true),
         ),
         isFalse,
       );
@@ -205,12 +140,9 @@ void main() {
       );
     });
 
-    test('copyWith 保证已通关 / 未通关互斥，并可清除搜刮条件', () {
-      const filter = GameQueryFilter(completedOnly: true, scraped: true);
-      final next = filter.copyWith(uncompletedOnly: true);
-      expect(next.uncompletedOnly, isTrue);
-      expect(next.completedOnly, isFalse);
-      expect(next.copyWith(clearScraped: true).scraped, isNull);
+    test('copyWith 可清除搜刮条件', () {
+      const filter = GameQueryFilter(scraped: true);
+      expect(filter.copyWith(clearScraped: true).scraped, isNull);
 
       expect(const GameQueryFilter().activeCount, 0);
       expect(
@@ -239,21 +171,6 @@ void main() {
           (x, y) => compareGameItems(GameSortMode.name, x, y, ascending: true),
         );
       expect(list.map((e) => e.game.name).toList(), ['apple', 'Banana']);
-    });
-
-    test('未游玩排序默认把没有记录的游戏排在前面', () {
-      final played = _item(_game('A'), playCount: 2);
-      final never = _item(_game('B'));
-      final list = [played, never]
-        ..sort(
-          (a, b) => compareGameItems(
-            GameSortMode.unplayed,
-            a,
-            b,
-            ascending: GameSortMode.unplayed.defaultAscending,
-          ),
-        );
-      expect(list.first.game.name, 'B');
     });
 
     test('主键相同时用名称兜底，保证顺序稳定', () {

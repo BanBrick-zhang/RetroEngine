@@ -19,7 +19,9 @@ class GamepadAxisService {
   static final GamepadAxisService instance = GamepadAxisService._();
 
   /// 与 `GamepadAxisBridge.kt` 里的通道名保持一致。
-  static const MethodChannel channel = MethodChannel('retroengine/gamepad_axis');
+  static const MethodChannel channel = MethodChannel(
+    'retroengine/gamepad_axis',
+  );
 
   final StreamController<TraversalDirection> _controller =
       StreamController<TraversalDirection>.broadcast();

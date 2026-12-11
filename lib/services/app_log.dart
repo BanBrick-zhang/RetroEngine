@@ -15,20 +15,21 @@ class AppLogEntry {
   final DateTime time;
   final AppLogLevel level;
 
-  /// 来源模块，例如「游戏库」「云存档」。
+  /// 来源模块，例如「游戏库」「搜刮」。
   final String scope;
   final String message;
 
   String get levelLabel => switch (level) {
-        AppLogLevel.info => '信息',
-        AppLogLevel.warning => '警告',
-        AppLogLevel.error => '错误',
-      };
+    AppLogLevel.info => '信息',
+    AppLogLevel.warning => '警告',
+    AppLogLevel.error => '错误',
+  };
 
   String format() {
     final t = time;
     String two(int v) => v.toString().padLeft(2, '0');
-    final stamp = '${t.year}-${two(t.month)}-${two(t.day)} '
+    final stamp =
+        '${t.year}-${two(t.month)}-${two(t.day)} '
         '${two(t.hour)}:${two(t.minute)}:${two(t.second)}';
     return '[$stamp][$levelLabel][$scope] $message';
   }
@@ -75,8 +76,7 @@ class AppLogService extends ChangeNotifier {
   }
 
   /// 导出全部日志（按时间正序，便于粘贴反馈）。
-  String exportText() =>
-      _entries.reversed.map((e) => e.format()).join('\n');
+  String exportText() => _entries.reversed.map((e) => e.format()).join('\n');
 
   void clear() {
     if (_entries.isEmpty) return;

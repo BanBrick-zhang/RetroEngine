@@ -245,7 +245,7 @@ class LibraryController extends ChangeNotifier {
     ThumbnailCache.instance.invalidateAll();
   }
 
-  /// 清空快照（切换账号 / 解除绑定时使用）。
+  /// 清空快照（主要供测试在用例之间隔离状态）。
   void clear() {
     _epoch++;
     _publish(const LibrarySnapshot());

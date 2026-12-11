@@ -1,9 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
-import '../../models/gamepad_binding.dart';
 import '../../theme.dart';
 import '../gamepad_navigation.dart';
 
@@ -13,9 +11,9 @@ import '../gamepad_navigation.dart';
 /// 切换分组不会丢弃已修改的设置。
 enum SettingsGroup {
   library('游戏库', Icons.folder_shared_outlined, '目录、扫描与游戏库状态'),
-  appearance('外观与动效', Icons.palette_outlined, '主题、字号、动效、主页面分类与选项菜单'),
-  scrape('搜刮与翻译', Icons.cloud_download_outlined, 'ScreenScraper 凭据与搜刮内容'),
-  advanced('高级', Icons.tune, '手柄按键映射、配置备份与恢复默认');
+  appearance('外观与动效', Icons.palette_outlined, '主题、字号与动效'),
+  scrape('搜刮与翻译', Icons.cloud_download_outlined, 'ScreenScraper 凭据与搜刮选项'),
+  advanced('高级', Icons.tune, '配置备份与恢复默认');
 
   const SettingsGroup(this.label, this.icon, this.description);
 
@@ -35,7 +33,22 @@ enum SettingsGroup {
 /// `directionalTraversalEdgeBehavior` 设成 [TraversalEdgeBehavior.stop]，
 /// 左右移动只会在内容区内部（双栏布局）生效，再也回不到左侧分组栏。
 class SettingsContentTraversalPolicy extends ReadingOrderTraversalPolicy {
-  SettingsContentTraversalPolicy();
+  /// 聚焦时不用默认的动画版 ensureVisible：同帧里列表若有 jumpTo / 重建，
+  /// 动画目标偏移会被顶掉，表现为「焦点跳到屏幕外、列表却没滚」。
+  /// 这里换成 revealInViewport 的直接 jumpTo，一次到位。
+  SettingsContentTraversalPolicy()
+    : super(requestFocusCallback: _revealAndFocus);
+
+  static void _revealAndFocus(
+    FocusNode node, {
+    ScrollPositionAlignmentPolicy? alignmentPolicy,
+    double? alignment,
+    Duration? duration,
+    Curve? curve,
+  }) {
+    node.requestFocus();
+    revealInViewport(node.context);
+  }
 
   /// 复用的实例：策略本身无状态，没必要每次 build 重新分配。
   static final SettingsContentTraversalPolicy instance =
@@ -344,6 +357,92 @@ class _RailItemState extends State<_RailItem> {
   }
 }
 
+/// 设置页的卡片式设置项：内容常驻展示，没有折叠 / 展开交互。
+///
+/// 手柄适配：
+/// - 卡内任一控件（chip / 开关 / 按钮 / 滑块 / 输入框）获得焦点时，
+///   整张卡描强调色边框并加辉光，一眼看出光标当前所在「卡片」；
+/// - 方向键在控件之间移动、A 激活当前焦点控件、B 由页面分层逻辑
+///   先退回左侧分组栏再退出设置页。
+class SettingsCard extends StatelessWidget {
+  const SettingsCard({
+    super.key,
+    required this.title,
+    required this.icon,
+    this.summary,
+    this.trailing,
+    this.children = const <Widget>[],
+  });
+
+  final String title;
+  final IconData icon;
+
+  /// 当前值摘要，跟在标题行右侧展示（如「深空蓝 · 跟随系统」）。
+  final String? summary;
+
+  /// 标题行最右侧的常驻控件（开关等），自身可聚焦、A 键切换。
+  final Widget? trailing;
+
+  /// 卡片内容，始终可见。
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    // GlassCard 自带「后代聚焦 → 整卡描边 + 辉光」的手柄选中反馈，
+    // 卡片自身不占用焦点，方向键直接落在卡内控件上。
+    return GlassCard(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(icon, size: 18, color: AppTheme.accent),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 14,
+                  ),
+                ),
+              ),
+              if (summary != null) ...[
+                const SizedBox(width: 8),
+                Flexible(
+                  child: Text(
+                    summary!,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.right,
+                    style: TextStyle(color: theme.hintColor, fontSize: 12),
+                  ),
+                ),
+              ],
+              if (trailing != null) ...[const SizedBox(width: 8), trailing!],
+            ],
+          ),
+          if (children.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Divider(height: 1, thickness: 1, color: AppTheme.border),
+            const SizedBox(height: 12),
+            Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: children,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
 /// 窄屏下的横向分组条，避免 360dp 宽度下侧栏挤占正文。
 class SettingsGroupStrip extends StatefulWidget {
   const SettingsGroupStrip({
@@ -430,121 +529,3 @@ class _SettingsGroupStripState extends State<SettingsGroupStrip> {
   }
 }
 
-/// 按键捕获对话框：按下任意键即返回该 [LogicalKeyboardKey]。
-///
-/// Esc / Backspace 视为取消；捕获期间不把按键继续传递给下层页面，
-/// 避免「重新绑定 A」时顺手触发了库页的打开动作。
-class GamepadRebindDialog extends StatefulWidget {
-  const GamepadRebindDialog({super.key, required this.action});
-
-  final GamepadAction action;
-
-  @override
-  State<GamepadRebindDialog> createState() => _GamepadRebindDialogState();
-}
-
-class _GamepadRebindDialogState extends State<GamepadRebindDialog> {
-  final FocusNode _focusNode = FocusNode();
-  String? _preview;
-
-  @override
-  void initState() {
-    super.initState();
-    // 十字键被手柄报成轴（`AXIS_HAT_X/Y`）时不会产生任何 KeyEvent，只监听
-    // 按键的对话框永远收不到方向键：用户按 ←/→ 想绑定「上一款 / 下一款」，
-    // 界面却一直停在「请按下目标按键」，看起来就是「方向键无法识别」。
-    // 这里把轴方向也接住，并映射回方向键本身（与键盘方向键等价）。
-    GamepadDirectionHooks.add(_handleAxisDirection);
-    // 对话框一出现就取得焦点，否则收不到手柄按键。
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _focusNode.requestFocus();
-    });
-  }
-
-  @override
-  void dispose() {
-    GamepadDirectionHooks.remove(_handleAxisDirection);
-    _focusNode.dispose();
-    super.dispose();
-  }
-
-  /// 轴方向 → 方向键。返回 true 表示已消费，轴事件不再落到下层页面
-  /// （否则对话框还在等待按键，背后的轮播就先翻页了）。
-  bool _handleAxisDirection(TraversalDirection direction) {
-    if (!mounted) return false;
-    _commit(switch (direction) {
-      TraversalDirection.up => LogicalKeyboardKey.arrowUp,
-      TraversalDirection.down => LogicalKeyboardKey.arrowDown,
-      TraversalDirection.left => LogicalKeyboardKey.arrowLeft,
-      TraversalDirection.right => LogicalKeyboardKey.arrowRight,
-    });
-    return true;
-  }
-
-  KeyEventResult _onKey(FocusNode node, KeyEvent event) {
-    if (event is! KeyDownEvent) return KeyEventResult.handled;
-    final key = event.logicalKey;
-    if (key == LogicalKeyboardKey.escape ||
-        key == LogicalKeyboardKey.backspace) {
-      Navigator.of(context).pop();
-      return KeyEventResult.handled;
-    }
-    _commit(key);
-    return KeyEventResult.handled;
-  }
-
-  /// 记下预览文案并把按键交回给设置页。
-  void _commit(LogicalKeyboardKey key) {
-    setState(() => _preview = GamepadBindings.labelOf(key));
-    Navigator.of(context).pop(key);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Focus(
-      focusNode: _focusNode,
-      autofocus: true,
-      // 捕获阶段就拦下按键：既保证一定能收到，也不会漏给下层库页。
-      onKeyEvent: _onKey,
-      child: AlertDialog(
-        backgroundColor: AppTheme.surface,
-        title: Text(
-          '重新绑定「${widget.action.label}」',
-          style: TextStyle(color: AppTheme.textPrimary, fontSize: 17),
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              Icons.sports_esports_outlined,
-              size: 44,
-              color: AppTheme.accent,
-            ),
-            const SizedBox(height: 12),
-            Text(
-              _preview == null ? '请按下手柄或键盘上的目标按键' : '已捕获：$_preview',
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                color: AppTheme.textSecondary,
-                fontSize: 13,
-                height: 1.5,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              '按 Esc 或返回键取消',
-              style: TextStyle(color: AppTheme.textSecondary, fontSize: 11),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('取消'),
-          ),
-        ],
-        actionsAlignment: MainAxisAlignment.center,
-      ),
-    );
-  }
-}

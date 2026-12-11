@@ -5,8 +5,10 @@ class VersionService {
   static Future<String> load() async {
     try {
       final content = await rootBundle.loadString('pubspec.yaml');
-      final match = RegExp(r'^version:\s*(.+)$', multiLine: true)
-          .firstMatch(content);
+      final match = RegExp(
+        r'^version:\s*(.+)$',
+        multiLine: true,
+      ).firstMatch(content);
       final version = match?.group(1)?.trim();
       return version == null || version.isEmpty ? '未知版本' : version;
     } catch (_) {

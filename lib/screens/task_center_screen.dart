@@ -15,9 +15,8 @@ class TaskCenterScreen extends StatelessWidget {
   const TaskCenterScreen({super.key});
 
   static Future<void> open(BuildContext context) {
-    return Navigator.of(context).push<void>(
-      AppPageRoute(builder: (_) => const TaskCenterScreen()),
-    );
+    return Navigator.of(context)
+        .push<void>(AppPageRoute(builder: (_) => const TaskCenterScreen()));
   }
 
   @override
@@ -71,19 +70,25 @@ class TaskCenterScreen extends StatelessWidget {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(Icons.task_alt_outlined,
-                  color: AppTheme.textSecondary, size: 36),
+              Icon(
+                Icons.task_alt_outlined,
+                color: AppTheme.textSecondary,
+                size: 36,
+              ),
               const SizedBox(height: 12),
-              Text('暂无搜索任务',
-                  style: TextStyle(color: AppTheme.textPrimary, fontSize: 14)),
+              Text(
+                '暂无搜索任务',
+                style: TextStyle(color: AppTheme.textPrimary, fontSize: 14),
+              ),
               const SizedBox(height: 6),
               Text(
                 '在游戏库中选择游戏搜刮后，进度、失败原因和重试入口都会出现在这里。',
                 textAlign: TextAlign.center,
                 style: TextStyle(
-                    color: AppTheme.textSecondary,
-                    fontSize: 12,
-                    height: 1.55),
+                  color: AppTheme.textSecondary,
+                  fontSize: 12,
+                  height: 1.55,
+                ),
               ),
             ],
           ),
@@ -105,7 +110,9 @@ class TaskCenterScreen extends StatelessWidget {
           Row(
             children: [
               Icon(
-                running ? Icons.downloading_rounded : Icons.check_circle_outline,
+                running
+                    ? Icons.downloading_rounded
+                    : Icons.check_circle_outline,
                 size: 16,
                 color: running ? AppTheme.accent : AppTheme.success,
               ),
@@ -115,8 +122,7 @@ class TaskCenterScreen extends StatelessWidget {
                   status.message.isEmpty
                       ? (running ? '正在执行…' : '队列空闲')
                       : status.message,
-                  style:
-                      TextStyle(color: AppTheme.textPrimary, fontSize: 12.5),
+                  style: TextStyle(color: AppTheme.textPrimary, fontSize: 12.5),
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                 ),
@@ -135,8 +141,7 @@ class TaskCenterScreen extends StatelessWidget {
             Text(
               '进度 ${status.completed}/${status.total} · 成功 ${status.success}'
               ' · 失败 $failed${canceled > 0 ? ' · 取消 $canceled' : ''}',
-              style:
-                  TextStyle(color: AppTheme.textSecondary, fontSize: 11.5),
+              style: TextStyle(color: AppTheme.textSecondary, fontSize: 11.5),
             ),
           ],
           const SizedBox(height: 10),
@@ -182,7 +187,8 @@ class TaskCenterScreen extends StatelessWidget {
                     minimumSize: const Size(0, kMinTouchTarget),
                     foregroundColor: AppTheme.danger,
                     side: BorderSide(
-                        color: AppTheme.danger.withValues(alpha: 0.5)),
+                      color: AppTheme.danger.withValues(alpha: 0.5),
+                    ),
                   ),
                   icon: const Icon(Icons.stop_circle_outlined, size: 18),
                   label: const Text('取消全部'),
@@ -241,19 +247,24 @@ class TaskCenterScreen extends StatelessWidget {
                   child: Text(
                     quota.maxRequestsPerDay > 0
                         ? '今日配额 ${quota.requestsToday}/${quota.maxRequestsPerDay}'
-                            '${quota.exhausted ? '（已用尽）' : '，剩余 ${quota.remaining}'}'
+                              '${quota.exhausted ? '（已用尽）' : '，剩余 ${quota.remaining}'}'
                         : '今日已用 ${quota.requestsToday} 次',
                     style: TextStyle(
-                        color: quota.exhausted
-                            ? AppTheme.danger
-                            : AppTheme.textSecondary,
-                        fontSize: 11.5),
+                      color: quota.exhausted
+                          ? AppTheme.danger
+                          : AppTheme.textSecondary,
+                      fontSize: 11.5,
+                    ),
                   ),
                 ),
                 if (quota.maxRequestsPerMin > 0)
-                  Text('${quota.maxRequestsPerMin}/分钟',
-                      style: TextStyle(
-                          color: AppTheme.textSecondary, fontSize: 11)),
+                  Text(
+                    '${quota.maxRequestsPerMin}/分钟',
+                    style: TextStyle(
+                      color: AppTheme.textSecondary,
+                      fontSize: 11,
+                    ),
+                  ),
               ],
             ),
             if (quota.maxRequestsPerDay > 0) ...[
@@ -278,8 +289,10 @@ class TaskCenterScreen extends StatelessWidget {
       children: [
         Icon(Icons.timer_outlined, size: 14, color: AppTheme.textSecondary),
         const SizedBox(width: 6),
-        Text('任务间隔',
-            style: TextStyle(color: AppTheme.textSecondary, fontSize: 11.5)),
+        Text(
+          '任务间隔',
+          style: TextStyle(color: AppTheme.textSecondary, fontSize: 11.5),
+        ),
         const SizedBox(width: 8),
         Expanded(
           child: Wrap(
@@ -287,15 +300,19 @@ class TaskCenterScreen extends StatelessWidget {
             children: options.map((ms) {
               final selected = service.intervalMs == ms;
               return ChoiceChip(
-                label: Text(ms == 0 ? '不限' : '${ms ~/ 1000}s',
-                    style: TextStyle(
-                        fontSize: 10.5,
-                        color: selected ? Colors.white : AppTheme.textPrimary)),
+                label: Text(
+                  ms == 0 ? '不限' : '${ms ~/ 1000}s',
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    color: selected ? Colors.white : AppTheme.textPrimary,
+                  ),
+                ),
                 selected: selected,
                 selectedColor: AppTheme.accent,
                 backgroundColor: AppTheme.subtleFill,
                 side: BorderSide(
-                    color: selected ? AppTheme.accent : AppTheme.border),
+                  color: selected ? AppTheme.accent : AppTheme.border,
+                ),
                 visualDensity: VisualDensity.compact,
                 onSelected: (_) => service.setInterval(ms),
               );
@@ -313,33 +330,30 @@ class TaskCenterScreen extends StatelessWidget {
   ) {
     final (icon, color, stateLabel) = switch (task.state) {
       ScrapeTaskState.queued => (
-          Icons.schedule_rounded,
-          AppTheme.textSecondary,
-          '排队中'
-        ),
+        Icons.schedule_rounded,
+        AppTheme.textSecondary,
+        '排队中',
+      ),
       ScrapeTaskState.running => (
-          Icons.downloading_rounded,
-          AppTheme.accent,
-          '进行中'
-        ),
+        Icons.downloading_rounded,
+        AppTheme.accent,
+        '进行中',
+      ),
       ScrapeTaskState.success => (
-          Icons.check_circle_rounded,
-          AppTheme.success,
-          '已完成'
-        ),
-      ScrapeTaskState.failed => (
-          Icons.error_rounded,
-          AppTheme.danger,
-          '失败'
-        ),
+        Icons.check_circle_rounded,
+        AppTheme.success,
+        '已完成',
+      ),
+      ScrapeTaskState.failed => (Icons.error_rounded, AppTheme.danger, '失败'),
       ScrapeTaskState.canceled => (
-          Icons.remove_circle_outline,
-          AppTheme.textSecondary,
-          '已取消'
-        ),
+        Icons.remove_circle_outline,
+        AppTheme.textSecondary,
+        '已取消',
+      ),
     };
 
-    final showProgress = task.isRunning && task.progress > 0 && task.progress < 1;
+    final showProgress =
+        task.isRunning && task.progress > 0 && task.progress < 1;
     return GlassCard(
       radius: 14,
       blur: 8,
@@ -361,9 +375,10 @@ class TaskCenterScreen extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                      color: AppTheme.textPrimary,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w500),
+                    color: AppTheme.textPrimary,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500,
+                  ),
                 ),
                 const SizedBox(height: 3),
                 Text(
@@ -395,8 +410,7 @@ class TaskCenterScreen extends StatelessWidget {
                 AppToast.show(context, '已重新排队：${task.name}');
               },
             ),
-          if (task.state == ScrapeTaskState.queued ||
-              task.isRunning)
+          if (task.state == ScrapeTaskState.queued || task.isRunning)
             AppIconButton(
               icon: Icons.close_rounded,
               label: '取消 ${task.name}',

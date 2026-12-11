@@ -5,7 +5,7 @@ import 'preferences_service.dart';
 
 /// 游戏收藏管理（单例）。
 ///
-/// 收藏以游戏稳定 ID（[PlaytimeService.gameKeyOf] 同款 gameKey）持久化到
+/// 收藏以游戏稳定 ID（[gameKeyOf]）持久化到
 /// SharedPreferences，跨平台、跨重启保持。界面通过 [addListener] 在收藏变化
 /// （如详情页点亮爱心）后即时刷新。
 class FavoritesService extends ChangeNotifier {
@@ -35,13 +35,6 @@ class FavoritesService extends ChangeNotifier {
 
   /// 预加载收藏，供界面在首帧前准备数据。
   Future<void> load() => _all();
-
-  /// 重新从存储读取收藏（账号同步覆盖本地数据后调用）。
-  Future<void> reload() async {
-    _loaded = false;
-    await _all();
-    notifyListeners();
-  }
 
   bool isFavorite(String gameKey) => _keys.contains(gameKey);
 

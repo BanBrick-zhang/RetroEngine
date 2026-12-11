@@ -1,15 +1,14 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
-import 'package:retroengine/models/library.dart';
-import 'package:retroengine/screens/library_screen.dart';
+import 'package:retroengine/app_mode.dart';
+import 'package:retroengine/screens/app_shell.dart';
 import 'package:retroengine/screens/settings_screen.dart';
+import 'package:retroengine/services/gamepad_binding_service.dart';
 import 'package:retroengine/services/library_controller.dart';
 import 'package:retroengine/theme.dart';
-import 'package:retroengine/widgets/library/game_card.dart';
 import 'package:retroengine/theme_controller.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -19,14 +18,19 @@ void main() {
 
   late Directory root;
 
-  setUp(() {
+  setUp(() async {
     SharedPreferences.setMockInitialValues(<String, Object>{});
+    await SharedPreferences.getInstance();
+    await ThemeController.instance.load();
+    await GamepadBindingService.instance.load();
+    await AppModeController.instance.load();
     root = Directory.systemTemp.createTempSync('retroengine_layout_test_');
     final dir = Directory(p.join(root.path, 'GBA'))
       ..createSync(recursive: true);
     File(p.join(dir.path, 'Mario.gba')).writeAsStringSync('rom');
     File(p.join(dir.path, 'Zelda.gba')).writeAsStringSync('rom');
     LibraryController.instance.clear();
+    AppModeController.instance.setMode(AppMode.showcase);
   });
 
   tearDown(() {
@@ -70,10 +74,10 @@ void main() {
     await warmUp(tester);
 
     expect(tester.takeException(), isNull);
-    // 竖屏用横向分组条，五个分组全部可滚动可达。
+    // 竖屏用横向分组条，分组全部可滚动可达。
     expect(find.text('游戏库'), findsWidgets);
     expect(find.text('外观与动效'), findsWidgets);
-    expect(find.text('高级'), findsOneWidget);
+    expect(find.text('搜刮与翻译'), findsWidgets);
   });
 
   testWidgets('设置页切换分组后展示对应卡片且不溢出', (tester) async {
@@ -83,40 +87,36 @@ void main() {
     );
     await warmUp(tester);
 
-    await tester.ensureVisible(find.text('高级'));
+    await tester.ensureVisible(find.text('搜刮与翻译'));
     await tester.pump();
-    await tester.tap(find.text('高级'));
+    await tester.tap(find.text('搜刮与翻译'));
     await warmUp(tester);
     expect(tester.takeException(), isNull);
-    expect(find.text('配置备份'), findsOneWidget);
-    // 手柄按键映射已从「外观与动效」移到「高级」。
-    expect(find.text('手柄按键映射'), findsOneWidget);
+    expect(find.text('搜刮选项'), findsWidgets);
 
     await tester.ensureVisible(find.text('外观与动效').last);
     await tester.pump();
     await tester.tap(find.text('外观与动效').last);
     await warmUp(tester);
     expect(tester.takeException(), isNull);
+    // 手柄按键映射功能已删除，任何分组都不应再出现。
     expect(find.text('手柄按键映射'), findsNothing);
+    expect(find.text('配置备份'), findsNothing);
   });
 
-  // 游戏库分组里的两张卡片都展开时一屏放不下，默认应为折叠状态。
-  testWidgets('游戏库分组下的卡片默认折叠', (tester) async {
+  // 游戏库分组里的卡片都展开时一屏放不下，默认应为折叠状态。
+  testWidgets('游戏库分组下的卡片内容常驻展示', (tester) async {
     await tester.pumpWidget(wrap(SettingsScreen(onLibraryChanged: (_) {})));
     await warmUp(tester);
     expect(tester.takeException(), isNull);
 
     expect(find.text('游戏库'), findsWidgets);
     expect(find.text('存储分析'), findsOneWidget);
-    expect(find.text('游玩统计'), findsOneWidget);
-    // 折叠态用箭头图标判定（AnimatedCrossFade 会保留隐藏子树，
-    // 不能靠 find.text 判断内容是否可见）：卡片默认都是「展开」箭头。
-    expect(find.byIcon(Icons.expand_more), findsNWidgets(3));
+    // 卡片式：没有折叠 / 展开箭头，内容直接摆出来。
+    expect(find.byIcon(Icons.expand_more), findsNothing);
     expect(find.byIcon(Icons.expand_less), findsNothing);
-
-    await tester.tap(find.text('存储分析'));
-    await warmUp(tester);
-    expect(find.byIcon(Icons.expand_less), findsOneWidget);
+    expect(find.text('选择目录'), findsOneWidget);
+    expect(find.text('重新扫描'), findsOneWidget);
   });
 
   testWidgets('设置页在宽屏（800）显示左侧分组栏', (tester) async {
@@ -143,11 +143,11 @@ void main() {
 
     expect(tester.takeException(), isNull);
     // 高度不足时仍用左侧分组栏，把纵向空间全部留给正文。
-    expect(find.text('高级'), findsOneWidget);
-    expect(find.text('外观与动效'), findsOneWidget);
+    expect(find.text('游戏库'), findsWidgets);
+    expect(find.text('外观与动效'), findsWidgets);
   });
 
-  testWidgets('库页在 360×640 下能渲染平台标签不溢出', (tester) async {
+  testWidgets('主屏展示模式在 360×640 + 1.6 倍字号下渲染平台名不溢出', (tester) async {
     await useNarrowScreen(tester);
 
     // 扫描依赖真实文件 IO 与真实计时器，必须在 runAsync 里先跑完；
@@ -157,128 +157,12 @@ void main() {
     });
 
     await tester.pumpWidget(
-      wrap(
-        LibraryScreen(libraryPath: root.path, onReload: () {}),
-        textScale: 1.6,
-      ),
+      wrap(const Scaffold(body: AppShell()), textScale: 1.6),
     );
     await warmUp(tester);
 
     expect(tester.takeException(), isNull);
     expect(find.textContaining('GBA'), findsWidgets);
-  });
-
-  testWidgets('手柄按键后底栏提示分列左右两侧且不溢出', (tester) async {
-    await useNarrowScreen(tester);
-    await tester.runAsync(() async {
-      await LibraryController.instance.load(path: root.path);
-    });
-
-    await tester.pumpWidget(
-      wrap(LibraryScreen(libraryPath: root.path, onReload: () {})),
-    );
-    await warmUp(tester);
-    expect(tester.takeException(), isNull);
-
-    // B 键即「返回」，在库页只清空临时状态，正好用来点亮底栏提示。
-    await tester.sendKeyEvent(LogicalKeyboardKey.gameButtonB);
-    await warmUp(tester);
-
-    expect(tester.takeException(), isNull);
-    // 左侧三项、右侧三项都应完整显示（换行可以，溢出不行）。
-    for (final label in const <String>[
-      '确认',
-      '返回',
-      '顶栏',
-      '切换游戏',
-      '切换标签',
-      '选项',
-    ]) {
-      expect(find.text(label), findsOneWidget, reason: '缺少手柄提示：$label');
-    }
-  });
-
-  testWidgets('游戏卡片在 360 宽 + 1.6 倍字号下不溢出', (tester) async {
-    await useNarrowScreen(tester);
-    final platform = PlatformLibrary(directory: root.path, platform: 'GBA');
-    final longNameGame = GameEntry(
-      name: 'Super Mario Advance 4: Super Mario Bros. 3 超级马里奥兄弟',
-      file: 'Mario.gba',
-      developer: 'Nintendo R&D2',
-      releaseDate: '2003-07-11',
-    );
-
-    await tester.pumpWidget(
-      wrap(
-        Scaffold(
-          body: GridView.count(
-            crossAxisCount: 2,
-            childAspectRatio: 0.7,
-            crossAxisSpacing: 8,
-            mainAxisSpacing: 8,
-            padding: const EdgeInsets.all(8),
-            children: <Widget>[
-              GameGridCard(
-                platform: platform,
-                game: longNameGame,
-                coverPath: null,
-                playSeconds: 7260,
-                onTap: () {},
-                onFocusChange: (_) {},
-              ),
-              GameGridCard(
-                platform: platform,
-                game: GameEntry(name: '', file: 'Zelda.gba'),
-                coverPath: null,
-                playSeconds: 0,
-                onTap: () {},
-                onFocusChange: (_) {},
-              ),
-            ],
-          ),
-        ),
-        textScale: 1.6,
-      ),
-    );
-    await warmUp(tester);
-
-    expect(tester.takeException(), isNull);
-    expect(find.textContaining('Super Mario Advance 4'), findsOneWidget);
-    expect(find.text('Zelda.gba'), findsOneWidget);
-  });
-
-  testWidgets('列表行在 360 宽 + 1.6 倍字号下不溢出', (tester) async {
-    await useNarrowScreen(tester);
-    final platform = PlatformLibrary(directory: root.path, platform: 'GBA');
-
-    await tester.pumpWidget(
-      wrap(
-        Scaffold(
-          body: ListView(
-            children: <Widget>[
-              GameListRow(
-                platform: platform,
-                game: GameEntry(
-                  name: 'Super Mario Advance 4: Super Mario Bros. 3',
-                  file: 'Mario.gba',
-                  developer: 'Nintendo R&D2',
-                  releaseDate: '2003-07-11',
-                ),
-                coverPath: null,
-                playSeconds: 3661,
-                onTap: () {},
-                onFocusChange: (_) {},
-              ),
-            ],
-          ),
-        ),
-        textScale: 1.6,
-      ),
-    );
-    await warmUp(tester);
-
-    expect(tester.takeException(), isNull);
-    expect(find.textContaining('Super Mario Advance 4'), findsOneWidget);
   });
 
   testWidgets('动效等级「关闭」时全局动画缩放为 0', (tester) async {

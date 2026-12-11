@@ -1,25 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 
-import '../data/emulator_catalog.dart';
-import '../models/emulator.dart';
 import '../models/library.dart';
-import '../services/emulator_service.dart';
 import '../services/library_service.dart';
 import '../services/preferences_service.dart';
 import '../services/toml_service.dart';
 import '../theme.dart';
 import '../widgets/app_toast.dart';
-import '../widgets/emulator_picker.dart';
 import '../widgets/permission_dialog.dart';
 import 'file_browser_screen.dart';
-
-/// 可导入的 ROM 扩展名（与主页面添加 ROM 保持一致）。
-const List<String> _romExtensions = <String>[
-  'nes', 'fc', 'sfc', 'snes', 'gb', 'gbc', 'gba', 'n64', 'nds', '3ds',
-  'zip', '7z', 'iso', 'bin', 'cue', 'chd', 'pbp', 'cso', 'md', 'gen',
-  'sms', 'gg', 'pce', 'gcm', 'rvz', 'a26', 'vpk', 'wbfs', 'gdi', 'fds',
-];
 
 /// 游戏库：对已扫描平台进行重命名、排序、新增平台与导入 ROM。
 class LibraryEditScreen extends StatefulWidget {
@@ -33,7 +22,6 @@ class LibraryEditScreen extends StatefulWidget {
 
 class _LibraryEditScreenState extends State<LibraryEditScreen> {
   List<PlatformLibrary> _platforms = <PlatformLibrary>[];
-  Map<String, EmulatorConfig> _emulators = <String, EmulatorConfig>{};
   String? _path;
   bool _loading = true;
   bool _busy = false;
@@ -64,12 +52,10 @@ class _LibraryEditScreenState extends State<LibraryEditScreen> {
     }
     try {
       final platforms = await LibraryService.loadLibrary(path);
-      final emulators = await EmulatorService.instance.loadConfigs();
       if (!mounted) return;
       setState(() {
         _path = path;
         _platforms = platforms;
-        _emulators = emulators;
         _loading = false;
       });
     } catch (e) {
@@ -78,35 +64,6 @@ class _LibraryEditScreenState extends State<LibraryEditScreen> {
         _error = e.toString();
         _loading = false;
       });
-    }
-  }
-
-  /// 平台当前的默认模拟器配置。
-  EmulatorConfig? _emulatorFor(PlatformLibrary platform) =>
-      _emulators[emulatorPlatformKey(platform.platform)];
-
-  /// 选择 / 清除平台的默认模拟器。
-  Future<void> _pickEmulator(PlatformLibrary platform) async {
-    final current = _emulatorFor(platform);
-    final result = await showEmulatorPicker(
-      context,
-      platformName: platform.platform,
-      initial: current,
-    );
-    if (result == null) return;
-    try {
-      await EmulatorService.instance.saveConfig(
-        platform.platform,
-        result.removed ? null : result.config,
-      );
-      final configs = await EmulatorService.instance.loadConfigs();
-      if (!mounted) return;
-      setState(() => _emulators = configs);
-      _showMessage(result.removed
-          ? '已清除 ${platform.platform} 的默认模拟器'
-          : '默认模拟器：${result.config?.label ?? ''}');
-    } catch (e) {
-      if (mounted) _showMessage('保存失败：$e');
     }
   }
 
@@ -139,69 +96,78 @@ class _LibraryEditScreenState extends State<LibraryEditScreen> {
           child: _loading
               ? const Center(child: GlassLoader(message: '正在读取平台列表…'))
               : _error != null
-                  ? _errorView()
-                  : _path == null
-                      ? _unboundView()
-                      : _contentView(),
+              ? _errorView()
+              : _path == null
+              ? _unboundView()
+              : _contentView(),
         ),
       ),
     );
   }
 
   Widget _errorView() => Center(
-        child: Padding(
-          padding: const EdgeInsets.all(28),
-          child: GlassCard(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(Icons.error_outline,
-                    color: AppTheme.danger, size: 40),
-                const SizedBox(height: 12),
-                Text(_error!,
-                    style: TextStyle(
-                        color: AppTheme.textPrimary, fontSize: 13)),
-                const SizedBox(height: 12),
-                FilledButton(onPressed: _load, child: const Text('重试')),
-              ],
+    child: Padding(
+      padding: const EdgeInsets.all(28),
+      child: GlassCard(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.error_outline, color: AppTheme.danger, size: 40),
+            const SizedBox(height: 12),
+            Text(
+              _error!,
+              style: TextStyle(color: AppTheme.textPrimary, fontSize: 13),
             ),
-          ),
+            const SizedBox(height: 12),
+            FilledButton(onPressed: _load, child: const Text('重试')),
+          ],
         ),
-      );
+      ),
+    ),
+  );
 
   Widget _unboundView() => Center(
-        child: Padding(
-          padding: const EdgeInsets.all(28),
-          child: GlassCard(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(Icons.folder_off_outlined,
-                    size: 44, color: AppTheme.textSecondary),
-                SizedBox(height: 14),
-                Text(
-                  '尚未绑定游戏库总目录',
-                  style: TextStyle(
-                      color: AppTheme.textPrimary,
-                      fontSize: 16,
-                      fontWeight: FontWeight.w600),
-                ),
-                SizedBox(height: 8),
-                Text(
-                  '请返回设置，在「游戏库」中选择目录后再进行平台管理。',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                      color: AppTheme.textSecondary, fontSize: 12, height: 1.6),
-                ),
-              ],
+    child: Padding(
+      padding: const EdgeInsets.all(28),
+      child: GlassCard(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.folder_off_outlined,
+              size: 44,
+              color: AppTheme.textSecondary,
             ),
-          ),
+            SizedBox(height: 14),
+            Text(
+              '尚未绑定游戏库总目录',
+              style: TextStyle(
+                color: AppTheme.textPrimary,
+                fontSize: 16,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            SizedBox(height: 8),
+            Text(
+              '请返回设置，在「游戏库」中选择目录后再进行平台管理。',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: AppTheme.textSecondary,
+                fontSize: 12,
+                height: 1.6,
+              ),
+            ),
+          ],
         ),
-      );
+      ),
+    ),
+  );
 
   Widget _contentView() {
-    final gameCount =
-        _platforms.fold<int>(0, (sum, platform) => sum + platform.games.length);
+    final gameCount = _platforms.fold<int>(
+      0,
+      (sum, platform) => sum + platform.games.length,
+    );
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
       children: [
@@ -213,8 +179,11 @@ class _LibraryEditScreenState extends State<LibraryEditScreen> {
             children: [
               Row(
                 children: [
-                  Icon(Icons.folder_shared_outlined,
-                      size: 16, color: AppTheme.accent),
+                  Icon(
+                    Icons.folder_shared_outlined,
+                    size: 16,
+                    color: AppTheme.accent,
+                  ),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
@@ -222,7 +191,9 @@ class _LibraryEditScreenState extends State<LibraryEditScreen> {
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                          color: AppTheme.textPrimary, fontSize: 12),
+                        color: AppTheme.textPrimary,
+                        fontSize: 12,
+                      ),
                     ),
                   ),
                 ],
@@ -230,8 +201,7 @@ class _LibraryEditScreenState extends State<LibraryEditScreen> {
               const SizedBox(height: 8),
               Text(
                 '共 ${_platforms.length} 个平台 · $gameCount 款游戏',
-                style: TextStyle(
-                    color: AppTheme.textSecondary, fontSize: 11),
+                style: TextStyle(color: AppTheme.textSecondary, fontSize: 11),
               ),
             ],
           ),
@@ -241,15 +211,21 @@ class _LibraryEditScreenState extends State<LibraryEditScreen> {
           '重命名仅修改 retroengine.toml 中的平台显示名，不会改动目录名；'
           '排序会写入各平台的 sort 字段，决定游戏库中的展示顺序。',
           style: TextStyle(
-              color: AppTheme.textSecondary, fontSize: 11, height: 1.6),
+            color: AppTheme.textSecondary,
+            fontSize: 11,
+            height: 1.6,
+          ),
         ),
         const SizedBox(height: 12),
         if (_platforms.isEmpty)
           GlassCard(
             child: Column(
               children: [
-                Icon(Icons.create_new_folder_outlined,
-                    size: 40, color: AppTheme.textSecondary),
+                Icon(
+                  Icons.create_new_folder_outlined,
+                  size: 40,
+                  color: AppTheme.textSecondary,
+                ),
                 const SizedBox(height: 12),
                 Text(
                   '还没有可管理的平台',
@@ -284,7 +260,9 @@ class _LibraryEditScreenState extends State<LibraryEditScreen> {
               width: 18,
               height: 18,
               child: CircularProgressIndicator(
-                  strokeWidth: 2, color: AppTheme.accent),
+                strokeWidth: 2,
+                color: AppTheme.accent,
+              ),
             ),
           ),
         ],
@@ -293,8 +271,9 @@ class _LibraryEditScreenState extends State<LibraryEditScreen> {
   }
 
   Widget _platformCard(PlatformLibrary platform, int index) {
-    final sortLabel =
-        platform.sort == null || platform.sort!.isEmpty ? '未设置排序' : '排序 ${platform.sort}';
+    final sortLabel = platform.sort == null || platform.sort!.isEmpty
+        ? '未设置排序'
+        : '排序 ${platform.sort}';
     return GlassCard(
       padding: const EdgeInsets.fromLTRB(12, 12, 12, 10),
       radius: 14,
@@ -314,9 +293,10 @@ class _LibraryEditScreenState extends State<LibraryEditScreen> {
                 child: Text(
                   '${index + 1}',
                   style: TextStyle(
-                      color: AppTheme.accent,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700),
+                    color: AppTheme.accent,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
               ),
               const SizedBox(width: 10),
@@ -333,16 +313,20 @@ class _LibraryEditScreenState extends State<LibraryEditScreen> {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                                color: AppTheme.textPrimary,
-                                fontSize: 14,
-                                fontWeight: FontWeight.w600),
+                              color: AppTheme.textPrimary,
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
                         ),
                         if (!platform.hasToml)
                           Padding(
                             padding: EdgeInsets.only(left: 6),
-                            child: Icon(Icons.auto_awesome_outlined,
-                                size: 13, color: AppTheme.warning),
+                            child: Icon(
+                              Icons.auto_awesome_outlined,
+                              size: 13,
+                              color: AppTheme.warning,
+                            ),
                           ),
                       ],
                     ),
@@ -353,29 +337,32 @@ class _LibraryEditScreenState extends State<LibraryEditScreen> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                          color: AppTheme.textSecondary, fontSize: 11),
+                        color: AppTheme.textSecondary,
+                        fontSize: 11,
+                      ),
                     ),
                     const SizedBox(height: 2),
                     Row(
                       children: [
                         Icon(
-                          Icons.play_circle_outline,
+                          Icons.description_outlined,
                           size: 12,
-                          color: _emulatorFor(platform) == null
-                              ? AppTheme.warning
-                              : AppTheme.success,
+                          color: platform.hasToml
+                              ? AppTheme.success
+                              : AppTheme.warning,
                         ),
                         const SizedBox(width: 3),
                         Expanded(
                           child: Text(
-                            _emulatorFor(platform) == null
-                                ? '默认模拟器：未设置'
-                                : '默认模拟器：${_emulatorFor(platform)!.label}'
-                                    '${_emulatorFor(platform)!.core == null ? '' : ' · ${_emulatorFor(platform)!.core}'}',
+                            platform.hasToml
+                                ? 'savedeck.toml 已就绪'
+                                : '无 savedeck.toml，条目由 ROM 自动识别',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                                color: AppTheme.textSecondary, fontSize: 11),
+                              color: AppTheme.textSecondary,
+                              fontSize: 11,
+                            ),
                           ),
                         ),
                       ],
@@ -386,8 +373,11 @@ class _LibraryEditScreenState extends State<LibraryEditScreen> {
               PopupMenuButton<String>(
                 tooltip: '排序',
                 enabled: !_busy,
-                icon: Icon(Icons.swap_vert,
-                    size: 20, color: AppTheme.textSecondary),
+                icon: Icon(
+                  Icons.swap_vert,
+                  size: 20,
+                  color: AppTheme.textSecondary,
+                ),
                 onSelected: (value) {
                   if (value == 'up') {
                     _movePlatform(index, -1);
@@ -417,21 +407,21 @@ class _LibraryEditScreenState extends State<LibraryEditScreen> {
             children: [
               TextButton.icon(
                 onPressed: _busy ? null : () => _editPlatform(platform),
-                icon: Icon(Icons.drive_file_rename_outline,
-                    size: 16, color: AppTheme.accent),
+                icon: Icon(
+                  Icons.drive_file_rename_outline,
+                  size: 16,
+                  color: AppTheme.accent,
+                ),
                 label: const Text('重命名 / 排序'),
               ),
               TextButton.icon(
                 onPressed: _busy ? null : () => _importRom(platform),
-                icon: Icon(Icons.videogame_asset_outlined,
-                    size: 16, color: AppTheme.accent),
+                icon: Icon(
+                  Icons.videogame_asset_outlined,
+                  size: 16,
+                  color: AppTheme.accent,
+                ),
                 label: const Text('导入 ROM'),
-              ),
-              TextButton.icon(
-                onPressed: _busy ? null : () => _pickEmulator(platform),
-                icon: Icon(Icons.memory_outlined,
-                    size: 16, color: AppTheme.accent),
-                label: Text(_emulatorFor(platform) == null ? '设置模拟器' : '更换模拟器'),
               ),
             ],
           ),
@@ -448,27 +438,23 @@ class _LibraryEditScreenState extends State<LibraryEditScreen> {
       context: context,
       builder: (context) => AlertDialog(
         backgroundColor: AppTheme.surface,
-        title: Text('编辑平台',
-            style: TextStyle(color: AppTheme.textPrimary, fontSize: 17)),
+        title: Text(
+          '编辑平台',
+          style: TextStyle(color: AppTheme.textPrimary, fontSize: 17),
+        ),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            TextField(
+            FocusEditField(
               controller: nameController,
-              style: TextStyle(color: AppTheme.textPrimary),
-              decoration: const InputDecoration(
-                labelText: '平台名称',
-                hintText: '例如：GBA、PS2',
-              ),
+              label: '平台名称',
+              hint: '例如：GBA、PS2',
             ),
             const SizedBox(height: 12),
-            TextField(
+            FocusEditField(
               controller: sortController,
-              style: TextStyle(color: AppTheme.textPrimary),
-              decoration: const InputDecoration(
-                labelText: '排序',
-                hintText: '例如：001，留空则不设置',
-              ),
+              label: '排序',
+              hint: '例如：001，留空则不设置',
             ),
           ],
         ),
@@ -514,15 +500,14 @@ class _LibraryEditScreenState extends State<LibraryEditScreen> {
       context: context,
       builder: (context) => AlertDialog(
         backgroundColor: AppTheme.surface,
-        title: Text('添加平台',
-            style: TextStyle(color: AppTheme.textPrimary, fontSize: 17)),
-        content: TextField(
+        title: Text(
+          '添加平台',
+          style: TextStyle(color: AppTheme.textPrimary, fontSize: 17),
+        ),
+        content: FocusEditField(
           controller: controller,
-          style: TextStyle(color: AppTheme.textPrimary),
-          decoration: const InputDecoration(
-            labelText: '平台目录名称',
-            hintText: '例如：GBA、FC、PSX',
-          ),
+          label: '平台目录名称',
+          hint: '例如：GBA、FC、PSX',
         ),
         actions: [
           TextButton(
@@ -530,8 +515,7 @@ class _LibraryEditScreenState extends State<LibraryEditScreen> {
             child: const Text('取消'),
           ),
           TextButton(
-            onPressed: () =>
-                Navigator.pop(context, controller.text.trim()),
+            onPressed: () => Navigator.pop(context, controller.text.trim()),
             child: const Text('创建'),
           ),
         ],
@@ -569,7 +553,7 @@ class _LibraryEditScreenState extends State<LibraryEditScreen> {
           initialPath: platform.directory,
           mode: FileBrowserMode.file,
           title: '选择要导入的 ROM',
-          extensions: _romExtensions,
+          extensions: LibraryService.romExtensions,
         ),
       ),
     );
@@ -577,18 +561,22 @@ class _LibraryEditScreenState extends State<LibraryEditScreen> {
 
     setState(() => _busy = true);
     try {
-      final relative =
-          await LibraryService.copyRomToPlatform(romPath, platform);
+      final relative = await LibraryService.copyRomToPlatform(
+        romPath,
+        platform,
+      );
       if (platform.games.any((game) => game.file == relative)) {
         if (mounted) _showMessage('该 ROM 已在平台中，无需重复导入');
         return;
       }
       final generateId = await PreferencesService.autoId;
-      platform.games.add(GameEntry(
-        name: LibraryService.gameNameFromRom(romPath),
-        file: relative,
-        id: generateId ? LibraryService.newId() : null,
-      ));
+      platform.games.add(
+        GameEntry(
+          name: LibraryService.gameNameFromRom(romPath),
+          file: relative,
+          id: generateId ? LibraryService.newId() : null,
+        ),
+      );
       await TomlService.save(platform);
       _notifyChanged();
       await _load(silent: true);

@@ -545,6 +545,40 @@ class LibraryService {
     return library;
   }
 
+  /// 可导入的 ROM 扩展名（游戏库管理与编辑视图「新增游戏」共用）。
+  static const List<String> romExtensions = <String>[
+    'nes',
+    'fc',
+    'sfc',
+    'snes',
+    'gb',
+    'gbc',
+    'gba',
+    'n64',
+    'nds',
+    '3ds',
+    'zip',
+    '7z',
+    'iso',
+    'bin',
+    'cue',
+    'chd',
+    'pbp',
+    'cso',
+    'md',
+    'gen',
+    'sms',
+    'gg',
+    'pce',
+    'gcm',
+    'rvz',
+    'a26',
+    'vpk',
+    'wbfs',
+    'gdi',
+    'fds',
+  ];
+
   /// 将 ROM 复制到平台目录，返回相对路径（ retroengine.toml 的 file 字段值）。
   static Future<String> copyRomToPlatform(
     String sourcePath,
@@ -830,6 +864,17 @@ class LibraryService {
   static String _safeName(String name) {
     return name.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_').trim();
   }
+
+  /// 把任意游戏名转成可用作文件/目录名的安全形式（替换 Windows 非法字符）。
+  static String sanitizeName(String name) => _safeName(name);
+
+  /// 公开版的媒体目录移动：把 `media/<from>` 移到 `media/<to>`。
+  /// 目标已存在时合并，同名保留目标侧。
+  static Future<void> moveMediaFolder(
+    PlatformLibrary platform,
+    String from,
+    String to,
+  ) => _moveMediaDirectory(platform, from, to);
 
   /// 删除游戏对应的媒体目录。
   static Future<void> removeMedia(

@@ -1,5 +1,4 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:tools="http://schemas.android.com/tools">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- 同步结果通知（Android 13+ 需运行时授权，未授权时静默跳过） -->
@@ -11,30 +10,6 @@
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
-    <!-- 枚举已安装的模拟器，供手动选择启动应用 -->
-    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
-    <!-- 游玩计时：判断模拟器是否仍在前台，用户切走时立即结算时长。
-         特殊权限，需用户在系统「使用情况访问」页面手动授予。 -->
-    <uses-permission
-        android:name="android.permission.PACKAGE_USAGE_STATS"
-        tools:ignore="ProtectedPermissions" />
-    <!-- 双屏异显依赖系统支持「在副屏启动 Activity」，缺失时功能自动降级 -->
-    <uses-feature
-        android:name="android.software.activities_on_secondary_displays"
-        android:required="false" />
-
-    <!-- Android 11+ 包可见性：查询桌面应用与可打开 ROM 的应用 -->
-    <queries>
-        <intent>
-            <action android:name="android.intent.action.MAIN" />
-            <category android:name="android.intent.category.LAUNCHER" />
-        </intent>
-        <intent>
-            <action android:name="android.intent.action.VIEW" />
-            <data android:scheme="content" />
-            <data android:mimeType="*/*" />
-        </intent>
-    </queries>
 
     <application
         android:label="RetroEngine"
@@ -44,7 +19,8 @@
         android:requestLegacyExternalStorage="true"
         android:allowBackup="false"
         android:fullBackupContent="@xml/backup_rules"
-        android:dataExtractionRules="@xml/data_extraction_rules">
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:enableOnBackInvokedCallback="true">
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -62,35 +38,6 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
-        <!--
-            副屏容器：由 DualScreenBridge 通过 ActivityOptions#setLaunchDisplayId
-            在第二块屏幕上启动，承载复用缓存引擎的副屏 Flutter 界面。
-
-            resizeableActivity 必须显式为 true：Android 12L 起，非可调整尺寸的
-            Activity 不允许显示在副屏上，系统会静默把它丢回主屏。
-            独立 task + 不进最近任务，避免「最近使用」里出现第二份界面。
-        -->
-        <activity
-            android:name=".SecondaryDisplayActivity"
-            android:exported="false"
-            android:launchMode="singleTop"
-            android:taskAffinity="com.retroengine.app.secondary"
-            android:excludeFromRecents="true"
-            android:resizeableActivity="true"
-            android:theme="@style/SecondaryDisplayTheme"
-            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
-            android:hardwareAccelerated="true"
-            android:windowSoftInputMode="adjustResize" />
-        <!-- 以 content:// 形式把 ROM 交给外部模拟器读取 -->
-        <provider
-            android:name="androidx.core.content.FileProvider"
-            android:authorities="${applicationId}.fileprovider"
-            android:exported="false"
-            android:grantUriPermissions="true">
-            <meta-data
-                android:name="android.support.FILE_PROVIDER_PATHS"
-                android:resource="@xml/file_paths" />
-        </provider>
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />

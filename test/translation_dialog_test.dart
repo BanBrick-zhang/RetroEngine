@@ -20,13 +20,15 @@ Widget _host(void Function(BuildContext) onOpen) {
 void main() {
   testWidgets('取消翻译弹窗不应用结果', (tester) async {
     String? result;
-    await tester.pumpWidget(_host((context) async {
-      result = await showTranslationResultDialog(
-        context,
-        original: 'Hello',
-        translated: '你好',
-      );
-    }));
+    await tester.pumpWidget(
+      _host((context) async {
+        result = await showTranslationResultDialog(
+          context,
+          original: 'Hello',
+          translated: '你好',
+        );
+      }),
+    );
 
     await tester.tap(find.text('open'));
     await tester.pumpAndSettle();
@@ -40,17 +42,22 @@ void main() {
 
   testWidgets('修改译文后应用返回编辑后的内容', (tester) async {
     String? result;
-    await tester.pumpWidget(_host((context) async {
-      result = await showTranslationResultDialog(
-        context,
-        original: 'Hello',
-        translated: '你好',
-      );
-    }));
+    await tester.pumpWidget(
+      _host((context) async {
+        result = await showTranslationResultDialog(
+          context,
+          original: 'Hello',
+          translated: '你好',
+        );
+      }),
+    );
 
     await tester.tap(find.text('open'));
     await tester.pumpAndSettle();
 
+    // FocusEditField：先点击进入编辑态，输入法才会接管。
+    await tester.tap(find.byType(TextField));
+    await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), '您好');
     await tester.tap(find.text('应用翻译'));
     await tester.pumpAndSettle();

@@ -7,8 +7,9 @@ void main() {
   tearDown(() {
     AppTheme.backgroundMotion.value = true;
     AppTheme.reduceMotion.value = false;
-    TestWidgetsFlutterBinding.instance
-        .handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    TestWidgetsFlutterBinding.instance.handleAppLifecycleStateChanged(
+      AppLifecycleState.resumed,
+    );
   });
 
   Future<void> pumpBackdrop(WidgetTester tester) async {

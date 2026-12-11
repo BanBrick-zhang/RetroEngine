@@ -106,9 +106,7 @@ class _KeyboardEchoHostState extends State<KeyboardEchoHost> {
           decoration: BoxDecoration(
             color: AppTheme.surface,
             borderRadius: BorderRadius.circular(14),
-            border: Border.all(
-              color: AppTheme.accent.withValues(alpha: 0.6),
-            ),
+            border: Border.all(color: AppTheme.accent.withValues(alpha: 0.6)),
             boxShadow: <BoxShadow>[
               BoxShadow(
                 color: Colors.black.withValues(alpha: 0.28),

@@ -19,8 +19,10 @@ void main() {
     final Directory dir = Directory.systemTemp.createTempSync('edit_layout_');
     addTearDown(() => dir.deleteSync(recursive: true));
 
-    final PlatformLibrary platform =
-        PlatformLibrary(directory: dir.path, platform: 'GBA');
+    final PlatformLibrary platform = PlatformLibrary(
+      directory: dir.path,
+      platform: 'GBA',
+    );
     final GameEntry game = GameEntry(
       name: '测试游戏',
       file: 'roms/game.gba',
@@ -63,18 +65,12 @@ void main() {
 
     final Rect leftCard = tester.getRect(
       find
-          .ancestor(
-            of: find.text('基本信息'),
-            matching: find.byType(Container),
-          )
+          .ancestor(of: find.text('基本信息'), matching: find.byType(Container))
           .last,
     );
     final Rect rightCard = tester.getRect(
       find
-          .ancestor(
-            of: find.text('详情信息'),
-            matching: find.byType(Container),
-          )
+          .ancestor(of: find.text('详情信息'), matching: find.byType(Container))
           .last,
     );
     expect((leftCard.width - rightCard.width).abs(), lessThan(2));
@@ -86,7 +82,7 @@ void main() {
 
     final List<String> titles = <String>[
       '基本信息',
-      '启动设置',
+      'ROM 文件',
       '详情信息',
       '封面与视频',
       '其它媒体资源',
@@ -98,8 +94,11 @@ void main() {
       expect(rect.top, greaterThan(lastTop), reason: '$title 应在上一个分组之下');
       lastTop = rect.top;
       columnLeft ??= rect.left;
-      expect(rect.left, moreOrLessEquals(columnLeft, epsilon: 1),
-          reason: '$title 与其它分组左对齐');
+      expect(
+        rect.left,
+        moreOrLessEquals(columnLeft, epsilon: 1),
+        reason: '$title 与其它分组左对齐',
+      );
     }
   });
 }

@@ -56,7 +56,7 @@ class _LogViewerSheet extends StatelessWidget {
                               entries.isEmpty
                                   ? '暂无记录'
                                   : '最近 ${entries.length} 条，含 '
-                                      '${AppLogService.instance.errorCount} 条错误',
+                                        '${AppLogService.instance.errorCount} 条错误',
                               style: TextStyle(
                                 color: AppTheme.textSecondary,
                                 fontSize: 11.5,
@@ -71,9 +71,11 @@ class _LogViewerSheet extends StatelessWidget {
                         onPressed: entries.isEmpty
                             ? null
                             : () async {
-                                await Clipboard.setData(ClipboardData(
-                                  text: AppLogService.instance.exportText(),
-                                ));
+                                await Clipboard.setData(
+                                  ClipboardData(
+                                    text: AppLogService.instance.exportText(),
+                                  ),
+                                );
                                 if (!context.mounted) return;
                                 AppToast.show(context, '日志已复制到剪贴板');
                               },
@@ -122,8 +124,7 @@ class _LogViewerSheet extends StatelessWidget {
                               AppLogLevel.info => AppTheme.textSecondary,
                             };
                             return Padding(
-                              padding:
-                                  const EdgeInsets.symmetric(vertical: 8),
+                              padding: const EdgeInsets.symmetric(vertical: 8),
                               child: Row(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [

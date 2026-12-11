@@ -8,18 +8,18 @@ import '../models/library.dart';
 /// 支持：顶层键值、`[[games]]` 表、基本/字面字符串、多行字符串、
 /// 整数、布尔与简单数组；未识别字段会原样保留，避免回写丢失配置。
 class TomlService {
-  /// 当前品牌使用的库配置文件名。
-  static const fileName = 'retroengine.toml';
+  /// 当前使用的库配置文件名：本工具以 savedeck.toml 为基础维护游戏库。
+  static const fileName = 'savedeck.toml';
 
-  /// 旧版本（SaveDeck）文件名。
+  /// 旧版本（RetroEngine 品牌期）文件名。
   ///
   /// 仍可读写：同一目录下已存在旧文件时继续沿用，避免一次升级把
   /// 已有游戏库「一分为二」——新版另写一份配置，旧工具再改动就看不到了。
-  static const legacyFileName = 'savedeck.toml';
+  static const legacyFileName = 'retroengine.toml';
 
   /// 目录内实际使用的配置文件。
   ///
-  /// 优先级：新文件名 > 旧文件名 > 新文件名（不存在时作为新建目标）。
+  /// 优先级：savedeck.toml > retroengine.toml（旧版兼容）> savedeck.toml（新建目标）。
   static File fileFor(String directory) {
     final primary = File('$directory${Platform.pathSeparator}$fileName');
     if (primary.existsSync()) return primary;
@@ -58,7 +58,10 @@ class TomlService {
   static String _decodeTolerant(List<int> bytes) {
     var data = bytes;
     // 去除 UTF-8 BOM
-    if (data.length >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF) {
+    if (data.length >= 3 &&
+        data[0] == 0xEF &&
+        data[1] == 0xBB &&
+        data[2] == 0xBF) {
       data = data.sublist(3);
     }
     try {
@@ -78,8 +81,8 @@ class TomlService {
 
   /// 将平台配置写回磁盘（UTF-8）。
   ///
-  /// 沿用目录内已有的配置文件名（可能是旧版 `savedeck.toml`），
-  /// 只有全新目录才会创建 `retroengine.toml`。
+  /// 沿用目录内已有的配置文件名（可能是旧版 `retroengine.toml`），
+  /// 只有全新目录才会创建 `savedeck.toml`。
   static Future<void> save(PlatformLibrary library) async {
     final file = fileFor(library.directory);
     await file.parent.create(recursive: true);
@@ -94,7 +97,8 @@ class TomlService {
     if (!await file.exists()) return true;
     final current = await file.lastModified();
     final known = library.tomlModified;
-    return known == null || current.microsecondsSinceEpoch != known.microsecondsSinceEpoch;
+    return known == null ||
+        current.microsecondsSinceEpoch != known.microsecondsSinceEpoch;
   }
 
   /// 解析 TOML 文本。
@@ -160,7 +164,9 @@ class TomlService {
       } else {
         switch (key) {
           case 'format_version':
-            doc.formatVersion = value is int ? value : int.tryParse(value.toString()) ?? 1;
+            doc.formatVersion = value is int
+                ? value
+                : int.tryParse(value.toString()) ?? 1;
             break;
           case 'platform':
             doc.platform = value.toString();
@@ -243,7 +249,42 @@ class TomlService {
     return buffer.toString();
   }
 
-  static void _writeField(StringBuffer buffer, String key, dynamic value, {bool skipNull = false}) {
+  /// 序列化单个游戏条目为 `[[games]]` 区块文本（与 [serialize] 的字段顺序一致）。
+  ///
+  /// 供编辑模式的 TOML 实时面板展示 / 定位当前选中游戏。
+  static String serializeGameBlock(GameEntry game) {
+    final buffer = StringBuffer();
+    final map = game.toMap();
+    buffer.writeln('[[games]]');
+    _writeField(buffer, 'name', map['name']);
+    _writeField(buffer, 'file', map['file']);
+    _writeField(buffer, 'sort', map['sort'], skipNull: true);
+    _writeField(buffer, 'id', map['id'], skipNull: true);
+    _writeField(buffer, 'description', map['description'], skipNull: true);
+    _writeField(buffer, 'cover', map['cover'], skipNull: true);
+    _writeField(buffer, 'video', map['video'], skipNull: true);
+    _writeField(buffer, 'developpeur', map['developpeur'], skipNull: true);
+    _writeField(buffer, 'dates', map['dates'], skipNull: true);
+    _writeField(buffer, 'wheel', map['wheel'], skipNull: true);
+    _writeField(buffer, 'box-texture', map['box-texture'], skipNull: true);
+    _writeField(buffer, 'box-3D', map['box-3D'], skipNull: true);
+    _writeField(buffer, 'support-2D', map['support-2D'], skipNull: true);
+    _writeField(buffer, 'fanart', map['fanart'], skipNull: true);
+    _writeField(buffer, 'mixrbv', map['mixrbv'], skipNull: true);
+    _writeField(buffer, 'launch', map['launch'], skipNull: true);
+    for (final entry in game.extras.entries) {
+      if (entry.value == null) continue;
+      _writeField(buffer, entry.key, entry.value, skipNull: true);
+    }
+    return buffer.toString();
+  }
+
+  static void _writeField(
+    StringBuffer buffer,
+    String key,
+    dynamic value, {
+    bool skipNull = false,
+  }) {
     if (skipNull && (value == null || value.toString().isEmpty)) return;
     buffer.writeln('$key = ${formatValue(value ?? '')}');
   }
@@ -330,7 +371,8 @@ class TomlService {
   ) {
     final buffer = StringBuffer(firstLine);
     var i = start;
-    while (!buffer.toString().trimRight().endsWith(delimiter) && i + 1 < lines.length) {
+    while (!buffer.toString().trimRight().endsWith(delimiter) &&
+        i + 1 < lines.length) {
       i++;
       buffer.writeln();
       buffer.write(lines[i]);
@@ -341,7 +383,10 @@ class TomlService {
       text = text.substring(0, text.length - delimiter.length);
     }
     if (delimiter == '"""') {
-      text = text.replaceAll('\\n', '\n').replaceAll('\\"', '"').replaceAll('\\\\', '\\');
+      text = text
+          .replaceAll('\\n', '\n')
+          .replaceAll('\\"', '"')
+          .replaceAll('\\\\', '\\');
     }
     return _MultilineResult(text, i);
   }
@@ -364,9 +409,7 @@ class TomlService {
     if (raw.startsWith('[') && raw.endsWith(']')) {
       final inner = raw.substring(1, raw.length - 1).trim();
       if (inner.isEmpty) return <String>[];
-      return _splitTopLevel(inner)
-          .map((e) => _parseValue(e.trim()))
-          .toList();
+      return _splitTopLevel(inner).map((e) => _parseValue(e.trim())).toList();
     }
     if (raw.startsWith('{') && raw.endsWith('}')) {
       final inner = raw.substring(1, raw.length - 1).trim();

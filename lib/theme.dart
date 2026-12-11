@@ -7,8 +7,8 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
 import 'models/gamepad_binding.dart';
-import 'services/dual_screen_service.dart';
 import 'services/gamepad_binding_service.dart';
+import 'widgets/gamepad_navigation.dart';
 
 /// 全局路由观察者：供 [GlassBackdrop] 判断自己所在页面是否仍可见。
 final RouteObserver<Route<dynamic>> appRouteObserver =
@@ -909,7 +909,7 @@ class GlassCard extends StatefulWidget {
   final double blur;
   final VoidCallback? onTap;
 
-  /// 长按回调（目前在游戏生涯页用于快速切换通关标记）。
+  /// 长按回调（可选，供需要长按交互的卡片使用）。
   final VoidCallback? onLongPress;
   final Color? borderColor;
 
@@ -1123,26 +1123,177 @@ class FocusScrollAnchor extends StatelessWidget {
     if (FocusManager.instance.highlightMode != FocusHighlightMode.traditional) {
       return;
     }
-    final box = context.findRenderObject();
-    if (box is! RenderBox || !box.hasSize) return;
-    final viewport = RenderAbstractViewport.maybeOf(box);
-    final position = Scrollable.maybeOf(context)?.position;
-    if (viewport == null || position == null || !position.hasPixels) return;
-    final leading = viewport.getOffsetToReveal(box, 0).offset;
-    final trailing = viewport.getOffsetToReveal(box, 1).offset;
-    final current = position.pixels;
-    // trailing ≤ current ≤ leading 才算「整块在可视区内」：
-    // current 比 leading 大说明这块已经滚到视口上方，比 trailing 小说明还在下方。
-    if (current <= leading + 0.5 && current >= trailing - 0.5) return;
-    // 比视口还高时居中没有意义，贴顶更能保住开头几项可读。
-    final fits = (leading - trailing) <= position.viewportDimension;
-    // 展开动画与内容高度变化都在同一帧，带动画的滚动会被随后的
-    // beginActivity 顶掉（表现为列表根本不滚），这里直接跳到目标偏移。
-    final target = (fits
-            ? (leading + trailing) / 2
-            : leading)
-        .clamp(position.minScrollExtent, position.maxScrollExtent);
-    position.jumpTo(target);
+    // 跟随「真正获得焦点的控件」而不是整张卡片：卡片比视口高时按卡片对齐,
+    // 焦点控件仍可能留在屏幕外；控件本来就可见时也不会有多余跳动。
+    final primary = FocusManager.instance.primaryFocus;
+    revealInViewport(primary?.context ?? context);
+  }
+}
+
+/// 设置页 / 编辑面板通用的「先聚焦、确认后再编辑」输入框。
+///
+/// 掌机上方向键一路走过输入框就一路弹输入法，界面被键盘挡得只剩一条缝，
+/// 还没法先看清框里的现值。这里把「聚焦」和「编辑」分开：
+/// - 方向键 / 分组进入时只亮边框（只读态），不弹输入法；
+/// - 按 A / Enter（或手指点击）进入编辑态，此时才弹出输入法；
+/// - 编辑态按 B / Esc 收起键盘退出编辑，焦点仍留在本框；
+/// - 焦点离开时自动退出编辑态。
+/// [obscure] 的字段默认掩码显示，右侧眼睛按钮临时查看明文（明文不占焦点
+/// 停靠点，方向键不会多停一次）。
+class FocusEditField extends StatefulWidget {
+  const FocusEditField({
+    super.key,
+    required this.controller,
+    this.label,
+    this.hint,
+    this.icon,
+    this.obscure = false,
+    this.maxLines = 1,
+    this.keyboardType,
+    this.textStyle,
+    this.decoration,
+    this.trailing,
+    this.onChanged,
+    this.onSubmitted,
+  });
+
+  final TextEditingController controller;
+  final String? label;
+  final String? hint;
+  final IconData? icon;
+
+  /// 密码 / API KEY 类字段：默认掩码显示，可临时切换明文。
+  final bool obscure;
+  final int maxLines;
+  final TextInputType? keyboardType;
+  final TextStyle? textStyle;
+
+  /// 需要自定义外观（如顶栏胶囊搜索框）时传入的基础装饰；
+  /// label / hint / icon / trailing 仍由组件自身参数接管。
+  final InputDecoration? decoration;
+
+  /// 行尾操作按钮（如翻译）。不参与焦点遍历：整框是一个停靠点，
+  /// 按钮只留给手指点击。
+  final Widget? trailing;
+
+  /// 编辑态内容变化回调（搜索框即输即滤）。
+  final ValueChanged<String>? onChanged;
+
+  /// 编辑态按回车 / 键盘「完成」时回调（先于自动退出编辑态）。
+  final ValueChanged<String>? onSubmitted;
+
+  @override
+  State<FocusEditField> createState() => _FocusEditFieldState();
+}
+
+class _FocusEditFieldState extends State<FocusEditField> {
+  final FocusNode _node = FocusNode(debugLabel: 'focus-edit-field');
+  bool _editing = false;
+  bool _revealed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _node.addListener(() {
+      // 焦点一走就收起键盘、回到只读态，密码也重新掩码。
+      if (!_node.hasFocus && (_editing || _revealed)) {
+        setState(() {
+          _editing = false;
+          _revealed = false;
+        });
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _node.dispose();
+    super.dispose();
+  }
+
+  KeyEventResult _onKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    final bindings = GamepadBindingService.instance.bindings;
+    final key = event.logicalKey;
+    final isConfirm =
+        key == bindings.keyOf(GamepadAction.open) ||
+        key == LogicalKeyboardKey.enter ||
+        key == LogicalKeyboardKey.numpadEnter;
+    final isBack =
+        key == bindings.keyOf(GamepadAction.back) ||
+        key == LogicalKeyboardKey.escape ||
+        key == LogicalKeyboardKey.goBack;
+    if (!_editing && isConfirm) {
+      setState(() => _editing = true);
+      return KeyEventResult.handled;
+    }
+    // 只读态的方向键 / B 交回给遍历策略与页面处理；
+    // 编辑态的 B / Esc 先收键盘，不让它直接把焦点弹回分组栏。
+    if (_editing && isBack) {
+      setState(() => _editing = false);
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final revealed = !widget.obscure || _revealed;
+    // 外层 Focus 只做按键拦截（A/Enter 进编辑、B/Esc 收键盘），
+    // 焦点节点归 TextField 自己：两个 FocusScope 共用同一节点会形成
+    // 「子节点是父节点」的自环断言。
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onKeyEvent: _onKey,
+      child: TextField(
+        focusNode: _node,
+        controller: widget.controller,
+        readOnly: !_editing,
+        showCursor: _editing,
+        obscureText: widget.obscure && !revealed,
+        maxLines: widget.obscure ? 1 : widget.maxLines,
+        keyboardType: widget.obscure
+            ? (widget.keyboardType ?? TextInputType.visiblePassword)
+            : widget.keyboardType,
+        textInputAction: TextInputAction.done,
+        cursorColor: AppTheme.accent,
+        style:
+            widget.textStyle ??
+            TextStyle(color: AppTheme.textPrimary, fontSize: 14),
+        onTap: _editing ? null : () => setState(() => _editing = true),
+        onChanged: widget.onChanged,
+        onSubmitted: (value) {
+          widget.onSubmitted?.call(value);
+          if (_editing) setState(() => _editing = false);
+        },
+        decoration: (widget.decoration ?? const InputDecoration()).copyWith(
+          labelText: widget.label,
+          hintText: widget.hint,
+          isDense: true,
+          prefixIcon: widget.icon == null
+              ? widget.decoration?.prefixIcon
+              : Icon(widget.icon, size: 18, color: AppTheme.textSecondary),
+          suffixIcon: widget.obscure
+              ? ExcludeFocus(
+                  child: IconButton(
+                    tooltip: revealed ? '隐藏' : '显示明文',
+                    icon: Icon(
+                      revealed
+                          ? Icons.visibility_off_outlined
+                          : Icons.visibility_outlined,
+                      size: 18,
+                      color: AppTheme.textSecondary,
+                    ),
+                    onPressed: () => setState(() => _revealed = !_revealed),
+                  ),
+                )
+              : widget.trailing == null
+              ? null
+              : ExcludeFocus(child: widget.trailing!),
+        ),
+      ),
+    );
   }
 }
 
@@ -1486,12 +1637,6 @@ class GlassExpansionCard extends StatefulWidget {
   /// 折叠时右侧显示的当前值（如「深色」「标准」），让整行选项不展开也能读数。
   final String? summary;
 
-  /// 双屏异显时副屏展示的补充条目（默认只展示标题 + 当前值）。
-  final List<String> secondaryFacts;
-
-  /// 双屏异显时副屏展示的说明文字。
-  final String secondaryBody;
-
   /// 页面首次构建时是否自动聚焦本卡片标题行
   /// （主界面固定第一项，让手柄一进来就有落点）。
   final bool autofocus;
@@ -1504,8 +1649,6 @@ class GlassExpansionCard extends StatefulWidget {
     this.icon,
     this.initiallyExpanded = false,
     this.summary,
-    this.secondaryFacts = const <String>[],
-    this.secondaryBody = '',
     this.autofocus = false,
     this.contentPadding = const EdgeInsets.fromLTRB(16, 0, 16, 14),
   });
@@ -1538,37 +1681,10 @@ class _GlassExpansionCardState extends State<GlassExpansionCard> {
   void initState() {
     super.initState();
     _expanded = widget.initiallyExpanded;
-    if (_expanded) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _publishSecondary();
-      });
-    }
-  }
-
-  /// 双屏异显：把当前设置项（标题 + 当前值 + 展开说明）投放到副屏。
-  ///
-  /// 设置项内容本身是交互式 Widget，无法跨引擎传递，因此这里传的是
-  /// 结构化的文字摘要；选中 / 展开哪一项，副屏就同步显示哪一项。
-  void _publishSecondary() {
-    final body = widget.secondaryBody.isNotEmpty
-        ? widget.secondaryBody
-        : (_expanded
-              ? '已展开「${widget.title}」，可在主屏直接调整其中的选项。'
-              : '聚焦「${widget.title}」，在主屏展开后可调整其中的选项。');
-    DualScreenService.instance.claim(
-      this,
-      SecondaryPanel.settingsDetail(
-        title: widget.title,
-        subtitle: widget.summary ?? '',
-        body: body,
-        facts: widget.secondaryFacts,
-      ),
-    );
   }
 
   @override
   void dispose() {
-    DualScreenService.instance.release(this);
     _titleNode.dispose();
     _cardNode.dispose();
     super.dispose();
@@ -1582,7 +1698,6 @@ class _GlassExpansionCardState extends State<GlassExpansionCard> {
   void _onTitleTap() {
     final expand = !_expanded;
     setState(() => _expanded = expand);
-    _publishSecondary();
     if (!expand) return;
     if (FocusManager.instance.highlightMode != FocusHighlightMode.traditional) {
       return;
@@ -1652,7 +1767,6 @@ class _GlassExpansionCardState extends State<GlassExpansionCard> {
       return KeyEventResult.ignored;
     }
     setState(() => _expanded = false);
-    _publishSecondary();
     _titleNode.requestFocus();
     return KeyEventResult.handled;
   }
@@ -1680,7 +1794,6 @@ class _GlassExpansionCardState extends State<GlassExpansionCard> {
               onTap: _onTitleTap,
               onFocusChange: (focused) {
                 setState(() => _focused = focused);
-                if (focused) _publishSecondary();
               },
               // 焦点底色交给 InkWell 之外的这层统一上色，和 AppFocusRow 一致。
               focusColor: Colors.transparent,

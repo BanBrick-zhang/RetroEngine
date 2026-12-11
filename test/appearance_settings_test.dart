@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:retroengine/screens/settings_screen.dart';
 import 'package:retroengine/theme.dart';
+import 'package:retroengine/widgets/settings/settings_nav.dart';
 import 'package:retroengine/widgets/accent_color_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -32,12 +33,11 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
   }
 
-  /// 设置页每个子项都是独立的一行折叠项，先展开目标行再断言内容。
+  /// 设置项是内容常驻的卡片：把目标卡片标题滚入可视区即可断言并操作内容。
   Future<void> expandRow(WidgetTester tester, String title) async {
     final Finder finder = find.text(title);
     await tester.ensureVisible(finder);
     await tester.pump(const Duration(milliseconds: 200));
-    await tester.tap(finder);
     await tester.pump(const Duration(milliseconds: 300));
   }
 
@@ -154,7 +154,7 @@ void main() {
     // 主题色一排预设后面跟着「自定义」入口。
     expect(find.text('自定义'), findsOneWidget);
     expect(find.textContaining('当前：'), findsOneWidget);
-    // 详情页背景是独立的一行折叠项。
+    // 详情页背景是独立的一张卡片。
     expect(find.text('详情页背景'), findsOneWidget);
 
     final Finder customChip = find.text('自定义');
@@ -168,7 +168,8 @@ void main() {
     expect(find.text('自定义主题色'), findsOneWidget);
   });
 
-  testWidgets('设置分组统一为整行折叠列表，左右对齐', (tester) async {
+  // 设置页统一为卡片式：内容常驻、无折叠 / 展开，整行等宽左右对齐。
+  testWidgets('设置分组统一为卡片式列表，内容常驻，左右对齐', (tester) async {
     tester.view.physicalSize = const Size(800, 900);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -176,27 +177,24 @@ void main() {
     await pumpSettings(tester);
     await openGroup(tester, '外观与动效');
 
-    final Finder cards = find.byType(GlassExpansionCard);
+    final Finder cards = find.byType(SettingsCard);
     expect(cards.evaluate().length, greaterThanOrEqualTo(10));
 
-    // 每个子项一整行：左右边缘、宽度全部一致，不再混排双列。
+    // 每张卡片一整行：左右边缘、宽度全部一致。
     final Rect first = tester.getRect(cards.first);
     for (var i = 0; i < cards.evaluate().length; i++) {
       final Rect rect = tester.getRect(cards.at(i));
-      expect(rect.left, closeTo(first.left, 0.5), reason: '第 $i 行左边缘应对齐');
-      expect(rect.width, closeTo(first.width, 0.5), reason: '第 $i 行应整行等宽');
+      expect(rect.left, closeTo(first.left, 0.5), reason: '第 $i 张卡左边缘应对齐');
+      expect(rect.width, closeTo(first.width, 0.5), reason: '第 $i 张卡应整行等宽');
     }
-    // 默认全部折叠：只剩 expand_more，没有展开态。
+    // 无折叠交互：不再出现展开 / 收起箭头。
+    expect(find.byIcon(Icons.expand_more), findsNothing);
     expect(find.byIcon(Icons.expand_less), findsNothing);
-    expect(
-      find.byIcon(Icons.expand_more).evaluate().length,
-      cards.evaluate().length,
-    );
 
-    await expandRow(tester, '网格视图密度');
-    expect(find.byIcon(Icons.expand_less), findsOneWidget);
+    // 内容常驻：未做任何点击，卡片里的控件与说明已在树中。
+    expect(find.text('手柄按键提示'), findsOneWidget);
+    expect(find.text('始终显示'), findsOneWidget);
   });
-
   testWidgets('搜刮进度条可在外观设置里关闭', (tester) async {
     tester.view.physicalSize = const Size(800, 900);
     tester.view.devicePixelRatio = 1.0;
@@ -207,7 +205,8 @@ void main() {
     await openGroup(tester, '外观与动效');
     await expandRow(tester, '后台任务提示');
 
-    final Finder tile = find.text('右侧显示搜刮进度条');
+    // 进度条已从屏幕右侧竖条移到顶栏（搜索框左侧），标签随之改为「顶部」。
+    final Finder tile = find.text('顶部显示搜刮进度条');
     expect(tile, findsOneWidget);
 
     final Finder switchTile = find.descendant(
@@ -221,7 +220,7 @@ void main() {
     await tester.tap(switchTile);
     await tester.pump(const Duration(milliseconds: 200));
 
-    expect(AppTheme.scrapeRail.value, isFalse, reason: '关闭后主界面不再显示进度竖条');
+    expect(AppTheme.scrapeRail.value, isFalse, reason: '关闭后主界面不再显示进度胶囊');
   });
 
   testWidgets('轮播背景跟随同人图可在外观设置里关闭', (tester) async {
@@ -300,9 +299,9 @@ void main() {
     await openGroup(tester, '外观与动效');
     await expandRow(tester, '主界面背景图');
 
-    // 没有自定义背景图时，这一行里仍然要有模糊度滑块。
-    // 折叠卡片的内容始终在树里（AnimatedCrossFade 只是把高度收到 0），
-    // 所以按卡片 key 限定查找范围，避免把详情页背景的滑块也算进来。
+    // 没有自定义背景图时，这张卡里仍然要有模糊度滑块。
+    // 卡片内容常驻，按卡片 key 限定查找范围，
+    // 避免把详情页背景的滑块也算进来。
     final Finder card = find.byKey(const ValueKey('settings-main-background'));
     expect(
       find.descendant(of: card, matching: find.text('模糊度')),

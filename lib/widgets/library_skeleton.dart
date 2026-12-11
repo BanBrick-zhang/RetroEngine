@@ -127,11 +127,7 @@ class _LibrarySkeletonState extends State<LibrarySkeleton>
     );
   }
 
-  Widget _card({
-    required Color fill,
-    required Color line,
-    required int index,
-  }) {
+  Widget _card({required Color fill, required Color line, required int index}) {
     // 每行稍微错开，避免整屏像一块静止的色板。
     final offset = (index % 4) * 0.04;
     final cardFill = Color.lerp(fill, AppTheme.border, offset)!;

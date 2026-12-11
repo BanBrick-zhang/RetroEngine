@@ -166,8 +166,10 @@ void main() {
         AppLogService.instance.info('测试', '第 $i 条');
       }
       expect(AppLogService.instance.entries.length, AppLogService.maxEntries);
-      expect(AppLogService.instance.entries.first.message,
-          '第 ${AppLogService.maxEntries + 19} 条');
+      expect(
+        AppLogService.instance.entries.first.message,
+        '第 ${AppLogService.maxEntries + 19} 条',
+      );
       expect(AppLogService.instance.entries.last.message, '第 20 条');
     });
   });

@@ -31,8 +31,8 @@ class _VideoPreviewState extends State<VideoPreview>
   Timer? _autoPlayTimer;
   bool _failed = false;
 
-  /// 本引擎是否处于前台（主屏就是 App 是否可见，副屏就是这个副屏 Activity
-  /// 是否可见）。与 [AudioPreferences.hostForeground] 任一为 false 都要暂停。
+  /// 本页面是否处于前台（App 可见）。与 [AudioPreferences.hostForeground]
+  /// 任一为 false 都要暂停。
   bool _lifecycleActive = true;
 
   /// 是否是「因为后台而没在播」（切后台暂停 / 自动播放到点时人在后台）。
@@ -78,8 +78,7 @@ class _VideoPreviewState extends State<VideoPreview>
 
   /// 前台状态变化：离开前台就暂停，回来后恢复「因后台暂停」的播放。
   ///
-  /// 这是「进模拟器后媒体视频还在后台出声」的修复点：主屏拉起模拟器后
-  /// 会进入 paused，副屏引擎则由主屏通过原生通道通知，两边都会停。
+  /// 这是「退到后台后媒体视频还在出声」的修复点：进入 paused 后即停。
   void _applyPlayback() {
     final controller = _controller;
     if (controller == null || !controller.value.isInitialized) return;
@@ -155,7 +154,7 @@ class _VideoPreviewState extends State<VideoPreview>
     width: double.infinity,
     height: widget.placeholderHeight,
     decoration: BoxDecoration(
-      // 视频窗口一律黑底：副屏整块是黑的，占位与播放画面同色，
+      // 视频窗口一律黑底：占位与播放画面同色，
       // 切换游戏时不会闪出一块白/灰的方片。
       color: Colors.black,
       borderRadius: BorderRadius.circular(12),
@@ -165,10 +164,7 @@ class _VideoPreviewState extends State<VideoPreview>
       children: <Widget>[
         const Icon(Icons.movie_outlined, size: 26, color: Colors.white38),
         const SizedBox(height: 6),
-        Text(
-          text,
-          style: const TextStyle(color: Colors.white54, fontSize: 12),
-        ),
+        Text(text, style: const TextStyle(color: Colors.white54, fontSize: 12)),
       ],
     ),
   );
@@ -193,7 +189,7 @@ class _VideoPreviewState extends State<VideoPreview>
     if (controller == null) {
       if (_failed) return _placeholder('视频无法播放');
       // 有片源但还没接手（刚切换游戏 / 正在初始化）：保持黑块，
-      // 不要退回「暂无视频」——那一帧在副屏就是一块亮色遮罩。
+      // 不要退回「暂无视频」——那一帧会是一块突兀的亮色遮罩。
       if ((widget.path ?? '').isNotEmpty) return _blank();
       return _placeholder('暂无视频（搜刮后自动显示）');
     }

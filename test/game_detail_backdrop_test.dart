@@ -54,10 +54,7 @@ void main() {
         theme: AppTheme.theme,
         darkTheme: AppTheme.darkTheme,
         themeMode: ThemeMode.dark,
-        home: GameDetailScreen(
-          platform: platform,
-          game: platform.games.first,
-        ),
+        home: GameDetailScreen(platform: platform, game: platform.games.first),
       ),
     );
     for (var i = 0; i < 6; i++) {

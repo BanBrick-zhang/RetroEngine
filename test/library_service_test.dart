@@ -17,7 +17,8 @@ void main() {
   });
 
   test('无 savedeck.toml 的平台目录按扩展名识别 ROM', () async {
-    final gba = Directory(p.join(root.path, 'GBA'))..createSync(recursive: true);
+    final gba = Directory(p.join(root.path, 'GBA'))
+      ..createSync(recursive: true);
     File(p.join(gba.path, 'Mario Advance.gba')).writeAsStringSync('rom');
     File(p.join(gba.path, 'Pokemon Emerald.gba')).writeAsStringSync('rom');
     File(p.join(gba.path, 'readme.txt')).writeAsStringSync('note');
@@ -51,7 +52,8 @@ void main() {
   });
 
   test('有 savedeck.toml 时读取配置并保留媒体资源路径', () async {
-    final dir = Directory(p.join(root.path, 'GBA'))..createSync(recursive: true);
+    final dir = Directory(p.join(root.path, 'GBA'))
+      ..createSync(recursive: true);
     File(p.join(dir.path, 'savedeck.toml')).writeAsStringSync('''
 format_version = 1
 platform = "GBA"
@@ -81,7 +83,8 @@ video = "media/示例游戏/video.mp4"
   });
 
   test('同名 bin 与 cue 只保留 cue 条目', () async {
-    final dir = Directory(p.join(root.path, 'PSX'))..createSync(recursive: true);
+    final dir = Directory(p.join(root.path, 'PSX'))
+      ..createSync(recursive: true);
     File(p.join(dir.path, 'Game.bin')).writeAsStringSync('data');
     File(p.join(dir.path, 'Game.cue')).writeAsStringSync('cue');
 
@@ -91,7 +94,8 @@ video = "media/示例游戏/video.mp4"
   });
 
   test('识别 ES-DE 平台扩展名与压缩格式', () async {
-    final dir = Directory(p.join(root.path, 'NES'))..createSync(recursive: true);
+    final dir = Directory(p.join(root.path, 'NES'))
+      ..createSync(recursive: true);
     File(p.join(dir.path, 'Game1.unif')).writeAsStringSync('rom');
     File(p.join(dir.path, 'Game2.fig')).writeAsStringSync('rom');
     File(p.join(dir.path, 'Game3.zip')).writeAsStringSync('rom');
@@ -105,18 +109,23 @@ video = "media/示例游戏/video.mp4"
   });
 
   test('识别罕见扩展名（兜底）但忽略文档与媒体文件', () async {
-    final dir = Directory(p.join(root.path, 'MyRoms'))..createSync(recursive: true);
+    final dir = Directory(p.join(root.path, 'MyRoms'))
+      ..createSync(recursive: true);
     File(p.join(dir.path, 'Game.unknownFormat')).writeAsStringSync('rom');
     File(p.join(dir.path, 'readme.txt')).writeAsStringSync('doc');
     File(p.join(dir.path, 'cover.png')).writeAsBytesSync(<int>[1, 2, 3]);
 
-    final roms = await LibraryService.scanRomFiles(dir.path, platformName: 'MyRoms');
+    final roms = await LibraryService.scanRomFiles(
+      dir.path,
+      platformName: 'MyRoms',
+    );
 
     expect(roms, <String>['Game.unknownFormat']);
   });
 
   test('诊断方法返回 ROM 与忽略的扩展名统计', () async {
-    final dir = Directory(p.join(root.path, 'GBA'))..createSync(recursive: true);
+    final dir = Directory(p.join(root.path, 'GBA'))
+      ..createSync(recursive: true);
     File(p.join(dir.path, 'Game.gba')).writeAsStringSync('rom');
     File(p.join(dir.path, 'note.txt')).writeAsStringSync('doc');
 
@@ -128,7 +137,8 @@ video = "media/示例游戏/video.mp4"
   });
 
   test('改名后同步重命名 ROM 与 media 目录并修正路径', () async {
-    final dir = Directory(p.join(root.path, 'GBA'))..createSync(recursive: true);
+    final dir = Directory(p.join(root.path, 'GBA'))
+      ..createSync(recursive: true);
     File(p.join(dir.path, 'Old Name.gba')).writeAsStringSync('rom');
     final media = Directory(p.join(dir.path, 'media', 'Old Name'))
       ..createSync(recursive: true);
@@ -167,7 +177,8 @@ video = "media/示例游戏/video.mp4"
   });
 
   test('媒体目录按 cover 实际路径迁移（旧名已失配时）', () async {
-    final dir = Directory(p.join(root.path, 'GBA'))..createSync(recursive: true);
+    final dir = Directory(p.join(root.path, 'GBA'))
+      ..createSync(recursive: true);
     File(p.join(dir.path, 'Game.gba')).writeAsStringSync('rom');
     final media = Directory(p.join(dir.path, 'media', '刮削后的名字'))
       ..createSync(recursive: true);
@@ -181,11 +192,7 @@ video = "media/示例游戏/video.mp4"
       cover: 'media/刮削后的名字/cover.png',
     );
 
-    final updated = await LibraryService.syncGameName(
-      platform,
-      game,
-      '最终名称',
-    );
+    final updated = await LibraryService.syncGameName(platform, game, '最终名称');
 
     expect(updated.cover, 'media/最终名称/cover.png');
     expect(Directory(p.join(dir.path, 'media', '最终名称')).existsSync(), true);
@@ -193,7 +200,8 @@ video = "media/示例游戏/video.mp4"
   });
 
   test('改名时按附加资源路径迁移媒体目录并修正所有引用', () async {
-    final dir = Directory(p.join(root.path, 'GBA'))..createSync(recursive: true);
+    final dir = Directory(p.join(root.path, 'GBA'))
+      ..createSync(recursive: true);
     File(p.join(dir.path, 'Game.gba')).writeAsStringSync('rom');
     final media = Directory(p.join(dir.path, 'media', 'Old Game'))
       ..createSync(recursive: true);
@@ -228,7 +236,8 @@ video = "media/示例游戏/video.mp4"
   });
 
   test('cue 改名时同步重命名 bin 并修正引用', () async {
-    final dir = Directory(p.join(root.path, 'PSX'))..createSync(recursive: true);
+    final dir = Directory(p.join(root.path, 'PSX'))
+      ..createSync(recursive: true);
     File(p.join(dir.path, 'Old.cue'))
         .writeAsStringSync('FILE "Old.bin" BINARY\n  TRACK 01 MODE2/2352');
     File(p.join(dir.path, 'Old.bin')).writeAsStringSync('data');
@@ -262,10 +271,13 @@ video = "media/示例游戏/video.mp4"
 
     LibraryService.reorderGamesBySort(platform);
 
-    expect(
-      platform.games.map((game) => game.name).toList(),
-      <String>['C', 'B', 'A', '无排序1', '无排序2'],
-    );
+    expect(platform.games.map((game) => game.name).toList(), <String>[
+      'C',
+      'B',
+      'A',
+      '无排序1',
+      '无排序2',
+    ]);
   });
 
   test('排序值相同（含补零写法）时保持原有先后顺序', () {
@@ -280,15 +292,17 @@ video = "media/示例游戏/video.mp4"
 
     LibraryService.reorderGamesBySort(platform);
 
-    expect(
-      platform.games.map((game) => game.name).toList(),
-      <String>['前者', '后者'],
-    );
+    expect(platform.games.map((game) => game.name).toList(), <String>[
+      '前者',
+      '后者',
+    ]);
   });
 
   test('跳过 media 目录与隐藏 ROM 文件', () async {
-    final dir = Directory(p.join(root.path, 'GBA'))..createSync(recursive: true);
-    final media = Directory(p.join(dir.path, 'media'))..createSync(recursive: true);
+    final dir = Directory(p.join(root.path, 'GBA'))
+      ..createSync(recursive: true);
+    final media = Directory(p.join(dir.path, 'media'))
+      ..createSync(recursive: true);
     File(p.join(media.path, 'cover.gba')).writeAsStringSync('fake');
     File(p.join(dir.path, '.hidden.gba')).writeAsStringSync('hidden');
     File(p.join(dir.path, 'Real Game.gba')).writeAsStringSync('rom');

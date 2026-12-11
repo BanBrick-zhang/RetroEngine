@@ -4,16 +4,16 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
-import 'package:retroengine/screens/library_screen.dart';
+import 'package:retroengine/app_mode.dart';
+import 'package:retroengine/screens/app_shell.dart';
+import 'package:retroengine/services/gamepad_binding_service.dart';
 import 'package:retroengine/services/library_controller.dart';
 import 'package:retroengine/theme.dart';
+import 'package:retroengine/theme_controller.dart';
 import 'package:retroengine/widgets/gamepad_navigation.dart';
-import 'package:retroengine/widgets/library/game_card.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// 十字键被手柄报成 `AXIS_HAT_X/Y`（只有原生轴事件、没有 KeyEvent）时，
-/// 主界面的方向键语义必须和真按键一致：轮播左右翻页、网格移动焦点、
-/// 从选项栏返回后仍然可用。
+/// 展示模式轮播的轴方向语义：左右累积翻页，上下不翻页（退回方向遍历）。
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -23,14 +23,20 @@ void main() {
   late Directory root;
   final GlobalKey<NavigatorState> navKey = GlobalKey<NavigatorState>();
 
-  setUp(() {
+  setUp(() async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    await SharedPreferences.getInstance();
+    await ThemeController.instance.load();
+    await GamepadBindingService.instance.load();
+    await AppModeController.instance.load();
     root = Directory.systemTemp.createTempSync('retro_axis_');
-    final dir = Directory(p.join(root.path, 'GBA'))
+    final gba = Directory(p.join(root.path, 'GBA'))
       ..createSync(recursive: true);
     for (var i = 0; i < 8; i++) {
-      File(p.join(dir.path, 'Game$i.gba')).writeAsStringSync('rom');
+      File(p.join(gba.path, 'Game$i.gba')).writeAsStringSync('rom');
     }
     LibraryController.instance.clear();
+    AppModeController.instance.setMode(AppMode.showcase);
   });
 
   tearDown(() {
@@ -44,14 +50,13 @@ void main() {
     }
   }
 
-  /// 模拟原生 `GamepadAxisBridge` 送上来的一次方向事件。
   Future<void> sendAxis(WidgetTester tester, String direction) async {
     await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .handlePlatformMessage(
-      axisChannel,
-      codec.encodeMethodCall(MethodCall('direction', direction)),
-      (_) {},
-    );
+          axisChannel,
+          codec.encodeMethodCall(MethodCall('direction', direction)),
+          (_) {},
+        );
     await warmUp(tester);
   }
 
@@ -61,18 +66,7 @@ void main() {
     return tester.widget<PageView>(pages.first).controller?.page;
   }
 
-  String? focusedGame(WidgetTester tester) {
-    final context = FocusManager.instance.primaryFocus?.context;
-    return context
-        ?.findAncestorWidgetOfExactType<GameGridCard>()
-        ?.game
-        .file;
-  }
-
-  Future<void> pumpLibrary(WidgetTester tester, String viewMode) async {
-    SharedPreferences.setMockInitialValues(<String, Object>{
-      'library_view_mode': viewMode,
-    });
+  Future<void> pumpShell(WidgetTester tester) async {
     tester.view.physicalSize = const Size(1280, 800);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -84,11 +78,7 @@ void main() {
           navigatorKey: navKey,
           child: child ?? const SizedBox.shrink(),
         ),
-        home: FocusTraversalGroup(
-          child: Scaffold(
-            body: LibraryScreen(libraryPath: root.path, onReload: () {}),
-          ),
-        ),
+        home: const Scaffold(body: AppShell()),
       ),
     );
     await warmUp(tester);
@@ -99,45 +89,25 @@ void main() {
     await warmUp(tester);
   }
 
-  testWidgets('轮播视图：轴方向左右翻页', (tester) async {
-    await pumpLibrary(tester, 'carousel');
-    final start = carouselPage(tester);
-    expect(start, isNotNull);
-
+  testWidgets('左右轴翻页可累积', (tester) async {
+    await pumpShell(tester);
+    expect(carouselPage(tester), 0.0);
     await sendAxis(tester, 'right');
-    expect(carouselPage(tester), start! + 1, reason: '轴 → 应与方向键一样翻到下一款');
-
+    expect(carouselPage(tester), 1.0);
+    await sendAxis(tester, 'right');
+    expect(carouselPage(tester), 2.0);
+    await sendAxis(tester, 'right');
+    expect(carouselPage(tester), 3.0);
     await sendAxis(tester, 'left');
-    expect(carouselPage(tester), start, reason: '轴 ← 应翻回上一款');
+    expect(carouselPage(tester), 2.0, reason: '← 应回退一页');
   });
 
-  testWidgets('网格视图：轴方向移动焦点', (tester) async {
-    await pumpLibrary(tester, 'grid');
-    final first = focusedGame(tester);
-    expect(first, isNotNull, reason: '启动后焦点应落在第一张卡片上');
-
+  testWidgets('上下轴不翻动轮播页', (tester) async {
+    await pumpShell(tester);
     await sendAxis(tester, 'right');
-    final afterRight = focusedGame(tester);
-    expect(afterRight, isNotNull);
-    expect(afterRight, isNot(first), reason: '轴 → 应把焦点移到右侧卡片');
-
-    await sendAxis(tester, 'down');
-    final afterDown = focusedGame(tester);
-    expect(afterDown, isNotNull);
-    expect(afterDown, isNot(afterRight), reason: '轴 ↓ 应把焦点移到下一行');
-  });
-
-  testWidgets('START 进选项栏再 BA 返回后，轴方向仍然可用', (tester) async {
-    await pumpLibrary(tester, 'carousel');
-    await tester.sendKeyEvent(LogicalKeyboardKey.gameButtonStart);
-    await warmUp(tester);
-    await sendAxis(tester, 'down');
-    await tester.sendKeyEvent(LogicalKeyboardKey.gameButtonB);
-    await warmUp(tester);
-
     final before = carouselPage(tester);
-    await sendAxis(tester, 'right');
-    expect(carouselPage(tester), before! + 1,
-        reason: '从选项栏回到主界面后，轴 → 仍应能切换游戏');
+    await sendAxis(tester, 'up');
+    await sendAxis(tester, 'down');
+    expect(carouselPage(tester), before, reason: '上下轴不应改变轮播页码');
   });
 }

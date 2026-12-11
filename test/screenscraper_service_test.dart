@@ -3,10 +3,10 @@ import 'package:retroengine/services/screenscraper_service.dart';
 
 void main() {
   test('buildApiUrl 使用 %20 编码空格而非 +', () {
-    final uri = ScreenscraperService.buildApiUrl('jeuRecherche.php', <String, String>{
-      'recherche': 'Super Mario Bros.',
-      'sspassword': 'a b+c',
-    });
+    final uri = ScreenscraperService.buildApiUrl(
+      'jeuRecherche.php',
+      <String, String>{'recherche': 'Super Mario Bros.', 'sspassword': 'a b+c'},
+    );
 
     expect(uri.toString(), contains('jeuRecherche.php'));
     expect(uri.toString(), contains('recherche=Super%20Mario%20Bros.'));
@@ -66,8 +66,10 @@ void main() {
 
   group('搜索结果封面兜底', () {
     test('没有 medias 时用 image.php 生成 box-2D 地址', () {
-      final url =
-          ScreenscraperService.boxArtUrl(gameId: '12345', systemId: '75');
+      final url = ScreenscraperService.boxArtUrl(
+        gameId: '12345',
+        systemId: '75',
+      );
       expect(url, isNotNull);
       expect(url!, contains('gameid=12345'));
       expect(url, contains('media=box-2D'));
@@ -204,36 +206,30 @@ void main() {
   group('附加媒体类型映射', () {
     test('整体包装兼容 box-2D-texture 写法', () {
       final types = ScreenscraperService.resourceMediaTypes['box-texture']!;
-      final picked = ScreenscraperService.pickMedia(
-        <dynamic>[
-          <String, dynamic>{
-            'type': 'box-2D-texture',
-            'region': 'wor',
-            'url': 'https://example.com/box-texture.png',
-          },
-        ],
-        types,
-      );
+      final picked = ScreenscraperService.pickMedia(<dynamic>[
+        <String, dynamic>{
+          'type': 'box-2D-texture',
+          'region': 'wor',
+          'url': 'https://example.com/box-texture.png',
+        },
+      ], types);
       expect(picked?['url'], 'https://example.com/box-texture.png');
     });
 
     test('全家福按 mixrbv -> mixrbv2 -> mixrbv1 优先级选取', () {
       final types = ScreenscraperService.resourceMediaTypes['mixrbv']!;
-      final picked = ScreenscraperService.pickMedia(
-        <dynamic>[
-          <String, dynamic>{
-            'type': 'mixrbv1',
-            'region': 'wor',
-            'url': 'https://example.com/mix1.png',
-          },
-          <String, dynamic>{
-            'type': 'mixrbv2',
-            'region': 'wor',
-            'url': 'https://example.com/mix2.png',
-          },
-        ],
-        types,
-      );
+      final picked = ScreenscraperService.pickMedia(<dynamic>[
+        <String, dynamic>{
+          'type': 'mixrbv1',
+          'region': 'wor',
+          'url': 'https://example.com/mix1.png',
+        },
+        <String, dynamic>{
+          'type': 'mixrbv2',
+          'region': 'wor',
+          'url': 'https://example.com/mix2.png',
+        },
+      ], types);
       expect(picked?['url'], 'https://example.com/mix2.png');
     });
 
@@ -253,54 +249,45 @@ void main() {
 
   group('视频默认选用归一化版本', () {
     test('同时存在 video 与 video-normalized 时选 video-normalized', () {
-      final picked = ScreenscraperService.pickMedia(
-        <dynamic>[
-          <String, dynamic>{
-            'type': 'video',
-            'region': 'wor',
-            'url': 'https://example.com/video.mp4',
-          },
-          <String, dynamic>{
-            'type': 'video-normalized',
-            'region': 'wor',
-            'url': 'https://example.com/video-normalized.mp4',
-          },
-        ],
-        ScreenscraperService.preferredVideoTypes,
-      );
+      final picked = ScreenscraperService.pickMedia(<dynamic>[
+        <String, dynamic>{
+          'type': 'video',
+          'region': 'wor',
+          'url': 'https://example.com/video.mp4',
+        },
+        <String, dynamic>{
+          'type': 'video-normalized',
+          'region': 'wor',
+          'url': 'https://example.com/video-normalized.mp4',
+        },
+      ], ScreenscraperService.preferredVideoTypes);
       expect(picked?['url'], 'https://example.com/video-normalized.mp4');
     });
 
     test('没有归一化视频时回退到 video', () {
-      final picked = ScreenscraperService.pickMedia(
-        <dynamic>[
-          <String, dynamic>{
-            'type': 'video',
-            'region': 'wor',
-            'url': 'https://example.com/video.mp4',
-          },
-        ],
-        ScreenscraperService.preferredVideoTypes,
-      );
+      final picked = ScreenscraperService.pickMedia(<dynamic>[
+        <String, dynamic>{
+          'type': 'video',
+          'region': 'wor',
+          'url': 'https://example.com/video.mp4',
+        },
+      ], ScreenscraperService.preferredVideoTypes);
       expect(picked?['url'], 'https://example.com/video.mp4');
     });
 
     test('类型大小写/下划线写法归一化后仍优先命中', () {
-      final picked = ScreenscraperService.pickMedia(
-        <dynamic>[
-          <String, dynamic>{
-            'type': 'video',
-            'region': 'wor',
-            'url': 'https://example.com/video.mp4',
-          },
-          <String, dynamic>{
-            'type': 'VIDEO_NORMALIZED',
-            'region': 'wor',
-            'url': 'https://example.com/video-normalized.mp4',
-          },
-        ],
-        ScreenscraperService.preferredVideoTypes,
-      );
+      final picked = ScreenscraperService.pickMedia(<dynamic>[
+        <String, dynamic>{
+          'type': 'video',
+          'region': 'wor',
+          'url': 'https://example.com/video.mp4',
+        },
+        <String, dynamic>{
+          'type': 'VIDEO_NORMALIZED',
+          'region': 'wor',
+          'url': 'https://example.com/video-normalized.mp4',
+        },
+      ], ScreenscraperService.preferredVideoTypes);
       expect(picked?['url'], 'https://example.com/video-normalized.mp4');
     });
   });
